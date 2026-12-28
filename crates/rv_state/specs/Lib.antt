@@ -8,7 +8,7 @@ pub from native.Bool use eqb
 from native.List use get_or, length, set
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
-from std.Logic use ◌⊎◌
+from std.Logic use ◌⊎◌, ◌≢◌
 from std.Path use ◌≡◌
 
 abbrev pub at : List ℕ → ℕ → ℕ
@@ -29,6 +29,7 @@ ProfileFits p = (at p 0 ≡ 1) × (at p 1 % 2 ≡ 1) × (32 ≤ at p 4) × (at p
   × ((i : ℕ) → i < 64 → (at p (8 + i) ≡ 0)
       ⊎ ((2 ≤ i) × (576 ≤ at p (8 + i) / 4294967296) × (at p (8 + i) / 4294967296 % 8 ≡ 0) × (at p (8 + i) % 4294967296 % 8 ≡ 0)
           × (at p (8 + i) / 4294967296 + at p (8 + i) % 4294967296 ≤ 4096)))
+  × ((i : ℕ) → 72 + at p 7 * 3 ≤ i → i < 512 → at p i ≡ 0)
 
 -- No bit but those of a mask.
 abbrev pub In : ℕ → ℕ → Type 0
@@ -147,6 +148,14 @@ rate_ok source ratio crystal khz now_source now_ratio now_crystal now_khz =
            (not (eqb (ratio % 4294967296) 0) && not (eqb (ratio / 4294967296) 0) && not (eqb crystal 0) && eqb ratio now_ratio && eqb crystal now_crystal)
            (eqb source 2 && leb (khz * 1000000) (khz * 1000 + now_khz * 1000000) && leb (now_khz * 1000000) (khz * 1000 + khz * 1000000))
 
+-- And as a header has it (docs/STATE.md, "The rate"): by the stub, with no ratio and no crystal; or by the processor, and then it is the crystal
+-- times EBX by EAX, in kHz.
+unfoldable pub RateIs : ℕ → ℕ → ℕ → ℕ → Type 0
+RateIs source ratio crystal khz = (1 ≤ khz) × (khz < 4294967296)
+  × (((source ≡ 2) × (ratio ≡ 0) × (crystal ≡ 0))
+      ⊎ ((source ≡ 1) × (1 ≤ ratio % 4294967296) × (1 ≤ ratio / 4294967296) × (1000 ≤ crystal) × (crystal < 4294967296)
+          × (khz ≡ crystal * (ratio / 4294967296) / (ratio % 4294967296) / 1000)))
+
 -- CRC32C (RFC 3720, B.4), a bit at a time, the lowest first.
 abbrev pub crc_bit : ℕ → ℕ
 crc_bit c = cond (eqb (c % 2) 1) (bit_xor (c / 2) 2197175160) (c / 2)
@@ -183,9 +192,13 @@ SegmentFits r i = (at r (25 + i) < 65536) × In (at r (49 + i)) 127231 × Canoni
 abbrev pub head_crc : List ℕ → ℕ
 head_crc h = crc_end (crc_words (set h 27 0) 4294967295)
 
+-- A machine has a root of its own with some sectors, or none, which is said in one way only.
+unfoldable pub RootFits : ℕ → ℕ → ℕ → Type 0
+RootFits root state sectors = ((root ≡ 128) × (sectors ≡ 0)) ⊎ ((root < 128) × (root ≢ state) × (1 ≤ sectors) × (sectors ≤ 33554432))
+
 unfoldable pub HeadFits : List ℕ → Type 0
 HeadFits h = (at h 0 ≡ 3559379042420618866) × (at h 1 ≡ 1) × (at h 2 ≡ 0) × (1 ≤ at h 13) × (at h 13 ≤ 64) × (1 ≤ at h 12) × (at h 12 ≤ 15360)
-  × (at h 11 < 64) × (at h 5 < 128) × (at h 6 < 128) × ((at h 16 ≡ 1) ⊎ (at h 16 ≡ 2)) × (1 ≤ at h 19) × (at h 19 < 4294967296)
+  × (at h 11 < 64) × (at h 5 < 128) × RootFits (at h 6) (at h 5) (at h 14) × RateIs (at h 16) (at h 17) (at h 18) (at h 19)
   × (at h 20 ≡ 524288) × (at h 21 ≡ 516096) × (at h 22 ≡ at h 12 * 1048576)
   × ((i : ℕ) → 28 ≤ i → i < 512 → at h i ≡ 0) × (at h 27 ≡ head_crc h)
 
@@ -216,3 +229,38 @@ KeysFit typed k word = (typed ≤ k * 8 → word ≡ 0) × (k * 8 < typed → ty
 unfoldable pub DevicesFit : List ℕ → Type 0
 DevicesFit d = (at d 0 ≡ 1) × (at d 1 ≤ 32768) × ((i : ℕ) → 2 ≤ i → i < 8 → at d i < 65536) × ((i : ℕ) → 8 ≤ i → i < 64 → at d i ≡ 0)
   × ((n : ℕ) → n < 64 → In (at d (64 + n)) (device_mask n)) × ((k : ℕ) → k < 4096 → KeysFit (at d 1) k (at d (128 + k)))
+
+-- ---- Who the machine is and how it is plugged in (docs/STATE.md, "Who it is").
+
+-- Tag `i` of a port that has `count`: a number of a VLAN, or 0 behind the last.
+abbrev pub TagFits : List ℕ → ℕ → Type 0
+TagFits w i = (i < at w 1 → (1 ≤ at w (2 + i)) × (at w (2 + i) ≤ 4094)) × (at w 1 ≤ i → at w (2 + i) ≡ 0)
+
+-- None is there twice.
+abbrev pub TagAlone : List ℕ → ℕ → ℕ → Type 0
+TagAlone w i j = at w (2 + i) ≢ 0 → at w (2 + j) ≢ at w (2 + i)
+
+unfoldable pub TagsFit : List ℕ → Type 0
+TagsFit w = (at w 1 ≤ 8) × ((i : ℕ) → i < 8 → TagFits w i) × ((i j : ℕ) → i < 8 → j < i → TagAlone w i j)
+
+-- 10.213.N.1 is the router of machine N's private network, and N + 2 the last byte of its address in a segment of ratvisor's.
+unfoldable pub PlanFits : List ℕ → ℕ → Type 0
+PlanFits w slot = (slot < 64)
+  × (((at w 0 ≡ 0) × (at w 15 ≡ 1) × (at w 17 ≡ 181731329 + slot * 256) × (at w 16 ≡ at w 17 + 1) × (at w 18 ≡ 0))
+      ⊎ (((1 ≤ at w 0) × (at w 15 ≡ 0) × (at w 16 ≡ 0) × (at w 17 ≡ 0) × (at w 18 ≡ 0))
+          ⊎ ((at w 0 ≡ 2) × (at w 15 ≡ 2) × (at w 17 < 4294967296) × (at w 17 % 256 ≡ 1) × (at w 17 / 65536 ≢ 2773)
+              × (at w 16 ≡ at w 17 + 1 + slot) × (at w 18 ≤ 3))))
+
+unfoldable pub WhoFits : List ℕ → List ℕ → Type 0
+WhoFits w h = (at w 0 ≤ 3) × TagsFit w × PlanFits w (at h 11)
+  × (at w 0 < 2 → (at w 1 ≡ 0) × (at w 10 ≡ 0)) × (2 ≤ at w 0 → (1 ≤ at w 1) × (1 ≤ at w 10)) × (at w 0 ≡ 2 → at w 1 ≡ 1)
+  × (at w 11 < 281474976710656) × (at w 11 % 4 ≡ 2) × ((at w 12 ≡ 1) ⊎ (at w 12 ≡ 2))
+  × (1 ≤ at w 19) × (1 ≤ at w 20) × (at w 20 ≡ at h 9) × (at w 21 ≡ at h 10) × ((i : ℕ) → 24 ≤ i → i < 512 → at w i ≡ 0)
+
+-- The network where a machine goes on is the one that it was saved in: port, VLANs and switch, and the same network of ratvisor's or none; in its
+-- private network another machine has other addresses.
+unfoldable pub Stays : List ℕ → List ℕ → Type 0
+Stays was now = ((i : ℕ) → i < 11 → at was i ≡ at now i) × (at was 15 ≡ at now 15) × ((at was 0 ≡ 0) ⊎ (at was 17 ≡ at now 17))
+
+unfoldable pub SameMachine : List ℕ → List ℕ → Type 0
+SameMachine was now = (at was 11 ≡ at now 11) × (at was 16 ≡ at now 16) × (at was 17 ≡ at now 17) × (at was 19 ≡ at now 19)

@@ -139,6 +139,14 @@ pub fn profile_check(p: &Profile) -> bool
         }
         i += 1;
     }
+    // Nothing is behind the last leaf.
+    let mut n = 72 + p[PROFILE_COUNT] as usize * 3;
+    while n < 512 {
+        if p[n] != 0 {
+            return false;
+        }
+        n += 1;
+    }
     true
 }
 
@@ -510,6 +518,25 @@ pub fn rate_fits(source: u64, ratio: u64, crystal: u64, khz: u64, now_source: u6
     source == RATE_STUB && apart * 1000000 <= khz * RATE_BOUND
 }
 
+/// Whether a rate is one that a machine can have been told, as a header has it. If the processor said it, then as `rv_vm` works it out: the
+/// crystal, times EBX, by EAX, in kHz; and if the stub did, there is no ratio and no crystal.
+pub fn rate_is(source: u64, ratio: u64, crystal: u64, khz: u64) -> bool
+    ensures { result ≡ true → specs.RateIs source ratio crystal khz }
+{
+    if khz == 0 || khz >= 0x1_0000_0000 {
+        return false;
+    }
+    if source == RATE_STUB {
+        return ratio == 0 && crystal == 0;
+    }
+    let by = ratio % 0x1_0000_0000;
+    let times = ratio / 0x1_0000_0000;
+    if source != RATE_CPUID || by == 0 || times == 0 || crystal < 1000 || crystal >= 0x1_0000_0000 {
+        return false;
+    }
+    khz == crystal * times / by / 1000
+}
+
 // ------------------------------------------------------------------------------------------------
 // The checksum: CRC32C, in the low 32 bits of a word.
 // ------------------------------------------------------------------------------------------------
@@ -553,8 +580,8 @@ pub fn crc_end(crc: u64) -> u64
 
 /// "rvstate1", and `STATE_ABI`.
 pub const HEAD_MAGIC: u64 = 0x3165_7461_7473_7672;
-/// The area and the image that it belongs to, the hidden volumes of the state and of the root, and the names (two words
-/// each) of the image and of the machine, whose slot is next.
+/// The area and the image that it belongs to, the hidden volumes of the state and of the root (`NO_ROOT` if the machine has no disk),
+/// and the names (two words each) of the image and of the machine, whose slot is next.
 pub const HEAD_AREA: usize = 3;
 pub const HEAD_IMAGE: usize = 4;
 pub const HEAD_STATE: usize = 5;
@@ -579,6 +606,17 @@ pub const HEAD_CRCS: usize = 23;
 pub const HEAD_CRC: usize = 27;
 pub const HEAD_WORDS: usize = 28;
 
+/// What `HEAD_ROOT` says of a machine without a disk, whose `HEAD_SECTORS` is 0 then; and the most sectors that a root has.
+pub const NO_ROOT: u64 = 128;
+pub const ROOT_SECTORS: u64 = 0x200_0000;
+
+/// Whether the root and its sectors go together: another volume than the state's with some, or none with none.
+fn root_fits(root: u64, state: u64, sectors: u64) -> bool
+    ensures { result ≡ true → specs.RootFits root state sectors }
+{
+    if root == NO_ROOT { sectors == 0 } else { root < NO_ROOT && root != state && sectors != 0 && sectors <= ROOT_SECTORS }
+}
+
 /// The checksum of a header.
 fn head_crc(h: &[u64; 512]) -> u64
     ensures { result ≡ specs.head_crc h.now }
@@ -593,11 +631,12 @@ pub fn head_check(h: &[u64; 512]) -> bool
     ensures { result ≡ true → specs.HeadFits h.now }
 {
     if h[0] != HEAD_MAGIC || h[1] != STATE_ABI || h[2] != 0 || h[HEAD_CPUS] == 0 || h[HEAD_CPUS] > STATE_CPUS
-        || h[HEAD_MIB] == 0 || h[HEAD_MIB] > STATE_MIB || h[HEAD_SLOT] >= 64 || h[HEAD_STATE] >= 128 || h[HEAD_ROOT] >= 128
+        || h[HEAD_MIB] == 0 || h[HEAD_MIB] > STATE_MIB || h[HEAD_SLOT] >= 64 || h[HEAD_STATE] >= 128
+        || !root_fits(h[HEAD_ROOT], h[HEAD_STATE], h[HEAD_SECTORS])
     {
         return false;
     }
-    if h[HEAD_RATE] != RATE_CPUID && h[HEAD_RATE] != RATE_STUB || h[HEAD_KHZ] == 0 || h[HEAD_KHZ] >= 0x1_0000_0000 {
+    if !rate_is(h[HEAD_RATE], h[HEAD_RATIO], h[HEAD_CRYSTAL], h[HEAD_KHZ]) {
         return false;
     }
     if h[20] != STATE_DEVICES - STATE_RECORDS || h[21] != STATE_HEAD - STATE_DEVICES || h[22] != h[HEAD_MIB] * 0x10_0000 {
@@ -634,7 +673,7 @@ pub fn head_seal(h: &mut [u64; 512])
 }
 
 // ------------------------------------------------------------------------------------------------
-// The devices, of which the first 4224 words say something; all others are 0.
+// The devices: 4224 words, then who the machine is (below), 512 words; all others are 0.
 // ------------------------------------------------------------------------------------------------
 
 /// The version of the machine's devices, and how many bytes were typed that it has not read.
@@ -710,6 +749,133 @@ pub fn devices_check(d: &[u64; 4224]) -> bool
         k += 1;
     }
     true
+}
+
+// ------------------------------------------------------------------------------------------------
+// Who the machine is and how it is plugged in: the 512 words of the devices' part behind the first `DEVICE_USED`.
+// ------------------------------------------------------------------------------------------------
+
+pub type Who = [u64; 512];
+
+/// The port: private 0, unplugged 1, access 2 or trunk 3; how many VLANs, and up to eight; and the stable ID of the switch.
+pub const WHO_MODE: usize = 0;
+pub const WHO_COUNT: usize = 1;
+pub const WHO_VLANS: usize = 2;
+pub const WHO_SWITCH: usize = 10;
+/// The address of the card that the guest has read, its first byte lowest, and the link that it saw: 1 up, 2 down.
+pub const WHO_MAC: usize = 11;
+pub const WHO_LINK: usize = 12;
+/// The generations of the port's binding and of the network's policy, which say whether either was edited since.
+pub const WHO_BINDING: usize = 13;
+pub const WHO_POLICY: usize = 14;
+/// The plan of its addresses: how it has them (0 not from ratvisor, 1 as given in its private network, 2 by DHCP), its address, its
+/// router's, and the mode of that gateway.
+pub const WHO_HOW: usize = 15;
+pub const WHO_ADDRESS: usize = 16;
+pub const WHO_ROUTER: usize = 17;
+pub const WHO_GATEWAY: usize = 18;
+/// The machine's stable ID, its name, and the identifier of 128 bits that its guest was told.
+pub const WHO_ID: usize = 19;
+pub const WHO_NAME: usize = 20;
+pub const WHO_GUEST: usize = 22;
+pub const WHO_WORDS: usize = 24;
+
+/// Whether the VLANs are some that a port can have: as many as it says, each a number of one, none twice, and nothing behind them.
+fn tags_fit(w: &Who) -> bool
+    ensures { result ≡ true → specs.TagsFit w.now }
+{
+    let count = w[WHO_COUNT];
+    if count > 8 {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < 8 {
+        let tag = w[2 + i];
+        if i as u64 >= count && tag != 0 || (i as u64) < count && (tag == 0 || tag > 4094) {
+            return false;
+        }
+        let mut j: usize = 0;
+        while j < i {
+            if tag != 0 && w[2 + j] == tag {
+                return false;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether the plan is one that ratvisor makes for a machine in place `slot` with such a port (`rv_switch::plan`): in its private network the
+/// address and the router of its number; in a segment of ratvisor's, which only an access port can be in, the address of its number behind the router; and
+/// otherwise nothing.
+fn plan_fits(w: &Who, slot: u64) -> bool
+    ensures { result ≡ true → specs.PlanFits w.now slot }
+{
+    let how = w[WHO_HOW];
+    let own = w[WHO_ADDRESS];
+    let router = w[WHO_ROUTER];
+    if slot >= 64 {
+        return false;
+    }
+    if w[WHO_MODE] == 0 {
+        return how == 1 && router == 0x0ad5_0001 + slot * 256 && own == router + 1 && w[WHO_GATEWAY] == 0;
+    }
+    if how == 0 {
+        return own == 0 && router == 0 && w[WHO_GATEWAY] == 0;
+    }
+    how == 2 && w[WHO_MODE] == 2 && router < 0x1_0000_0000 && router % 256 == 1 && router / 0x1_0000 != 0x0ad5 && own == router + 1 + slot && w[WHO_GATEWAY] <= 3
+}
+
+/// Whether these words are of the machine that the header `h` names, and are ones that a machine can have. That its switch and gateway are still
+/// there is for `who_stays`.
+pub fn who_check(w: &Who, h: &[u64; 512]) -> bool
+    ensures { result ≡ true → specs.WhoFits w.now h.now }
+{
+    let mode = w[WHO_MODE];
+    let count = w[WHO_COUNT];
+    if mode > 3 || !tags_fit(w) || !plan_fits(w, h[HEAD_SLOT]) {
+        return false;
+    }
+    // A switch and VLANs, or neither; and an access port has one.
+    if (mode >= 2) != (count != 0) || (mode >= 2) != (w[WHO_SWITCH] != 0) || mode == 2 && count != 1 {
+        return false;
+    }
+    // One card's address, given locally: bit 1 of its first byte, and not bit 0.
+    if w[WHO_MAC] >= 0x1_0000_0000_0000 || w[WHO_MAC] % 4 != 2 || w[WHO_LINK] != 1 && w[WHO_LINK] != 2 {
+        return false;
+    }
+    if w[WHO_ID] == 0 || w[WHO_NAME] == 0 || w[WHO_NAME] != h[HEAD_SOURCE] || w[WHO_NAME + 1] != h[HEAD_SOURCE + 1] {
+        return false;
+    }
+    let mut i = WHO_WORDS;
+    while i < 512 {
+        if w[i] != 0 {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether a machine that was saved as `was` finds its network where it goes on as `here`: the same kind of port on the same switch, by the
+/// switch's ID and not by its name, with the same VLANs, and in the same network of ratvisor's, or in none as before. If it is to be the `same` machine,
+/// its ID, its card and its address are the same too. That a generation is another one, or what a gateway leads to, is no reason against it.
+pub fn who_stays(was: &Who, here: &Who, same: bool) -> bool
+    ensures { result ≡ true → specs.Stays was.now here.now }
+    ensures same { result ≡ true → same ≡ true → specs.SameMachine was.now here.now }
+{
+    let mut i: usize = 0;
+    while i < 11 {
+        if was[i] != here[i] {
+            return false;
+        }
+        i += 1;
+    }
+    if was[WHO_HOW] != here[WHO_HOW] || was[WHO_MODE] != 0 && was[WHO_ROUTER] != here[WHO_ROUTER] {
+        return false;
+    }
+    !same || was[WHO_MAC] == here[WHO_MAC] && was[WHO_ADDRESS] == here[WHO_ADDRESS] && was[WHO_ROUTER] == here[WHO_ROUTER] && was[WHO_ID] == here[WHO_ID]
 }
 
 /// Whether these are zeros, all of them.

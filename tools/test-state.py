@@ -65,8 +65,15 @@ pub extern "C" fn s_do(op: u64, r: &mut Record, p: &mut Profile, v: &mut Values,
         crc_end(crc_more(CRC_START, &*r))
     } else if op == 11 {
         profile_same(p, h) as u64
-    } else {
+    } else if op == 12 {
         device_mask(a[0])
+    } else if op == 13 {
+        who_check(p, h) as u64
+    } else if op == 14 {
+        who_stays(p, h, a[0] != 0) as u64
+    } else {
+        // The checksum so far, with 512 words more.
+        crc_more(a[0], &*h)
     }
 }
 """
@@ -139,7 +146,7 @@ def build():
 
 
 SIZES = dict(r=1024, p=512, v=613, h=512, d=4224, a=16)
-WRITE, READ, CHECK, PROFILE, NORMAL, SEAL, HEAD, DEVICES, RATE, CRC_D, CRC_R, SAME, MASK = range(13)
+WRITE, READ, CHECK, PROFILE, NORMAL, SEAL, HEAD, DEVICES, RATE, CRC_D, CRC_R, SAME, MASK, WHO, STAYS, CRC_MORE = range(16)
 
 
 class Code:
@@ -414,7 +421,7 @@ def vector_state(code):
 def profiles(code):
     expect("the profile", code(PROFILE, p=profile())[0], 1)
     for at, value in ((0, 2), (1, 0x2E6), (4, 31), (4, 53), (5, 575), (5, 4097), (7, 147), (8, 8 | 576 << 32), (9, 8 | 576 << 32), (10, 8 | 568 << 32), (10, 8 | 4096 << 32), (10, 4 | 576 << 32),
-                      (10, 8 | 580 << 32), (20, 576 << 32), (71, 0xFFFFFFFF | 0xFFFFFFFF << 32)):
+                      (10, 8 | 580 << 32), (20, 576 << 32), (78, 1), (511, 1 << 63), (71, 0xFFFFFFFF | 0xFFFFFFFF << 32)):
         p = profile()
         p[at] = value
         expect("profile word %d as %#x" % (at, value), code(PROFILE, p=p)[0], 0)
@@ -430,6 +437,50 @@ def head():
     h[3:20] = [0xA1, 7, 126, 127, 0x7465736C6F67, 0, 0x626577, 0, 63, 512, 4, 0x1000000, 0x123456789A, 2, 0, 0, 1190481]
     h[23:27] = [1, 2, 3, 4]
     return h
+
+
+def sealed(h):
+    """A header's 4096 bytes, from the caller's words, by the document."""
+    out = bytearray(bytes_of(h))
+    out[0:24] = b"rvstate1" + struct.pack("<QQ", 1, 0)
+    struct.pack_into("<QQQ", out, 160, 524288, 516096, h[12] << 20)
+    struct.pack_into("<Q", out, 216, 0)
+    struct.pack_into("<Q", out, 216, crc32c(out))
+    return bytes(out)
+
+
+def heads_that_go_together(code, keep):
+    """The root and its sectors, and the rate with where it is from: each alone is a number that is allowed."""
+    def one(what, want, **change):
+        h = head()
+        for at, value in change.items():
+            h[int(at[1:])] = value
+        expect("a header: " + what, code(HEAD, h=words(sealed(h)))[0], want)
+    one("without a root", 1, w6=128, w14=0)
+    keep["head-diskless"] = sealed([128 if i == 6 else 0 if i == 14 else v for i, v in enumerate(head())])
+    one("without a root, with sectors", 0, w6=128, w14=4)
+    one("a root of no sectors", 0, w14=0)
+    one("a root in the state's volume", 0, w6=126)
+    one("a root in volume 129", 0, w6=129, w14=0)
+    one("a root in volume 0", 1, w6=0)
+    one("the largest root", 1, w14=0x2000000)
+    one("a larger one", 0, w14=0x2000001)
+    one("the stub's rate with a ratio", 0, w17=2 | 62 << 32)
+    one("the stub's rate with a crystal", 0, w18=38400000)
+    said = dict(w16=1, w17=2 | 62 << 32, w18=38400000, w19=1190400)
+    one("the processor's rate", 1, **said)
+    one("one kHz more than it said", 0, **dict(said, w19=1190401))
+    one("one kHz less", 0, **dict(said, w19=1190399))
+    one("the stub's number as the processor's", 0, **dict(said, w19=1190481))
+    one("rounded down, twice", 1, **dict(said, w17=7 | 100 << 32, w18=24999999, w19=357142))
+    one("rounded up", 0, **dict(said, w17=7 | 100 << 32, w18=24999999, w19=357143))
+    one("no crystal", 0, **dict(said, w18=0))
+    one("a crystal of 999 Hz", 0, **dict(said, w18=999, w19=30))
+    one("a crystal of 1000 Hz", 1, **dict(said, w18=1000, w19=31))
+    one("a crystal of 33 bits", 0, **dict(said, w18=1 << 32, w17=2 | 2 << 32, w19=4294967))
+    one("no EAX", 0, **dict(said, w17=62 << 32))
+    one("no EBX", 0, **dict(said, w17=2, w19=0))
+    one("the largest product", 0, **dict(said, w17=0xFFFFFFFF << 32 | 1, w18=0xFFFFFFFF, w19=0xFFFFFFFF))
 
 
 def headers(code, keep):
@@ -489,6 +540,98 @@ def devices(code, keep):
         d = part(b"\0" * n)
         d[at] = value
         expect("something behind %d bytes" % n, code(DEVICES, d=d)[0], 0)
+
+
+PRIVATE = dict(mode=0, mac=0x337674617202, link=1, binding=1, policy=4, how=1, router=0x0AD50301, address=0x0AD50302, id=9)
+ACCESS = dict(mode=2, count=1, tags=[10], switch=3, mac=0x030000005652, link=1, binding=2, policy=5, how=2, router=0x0A090901, address=0x0A090905, gateway=3, id=9)
+TRUNK = dict(mode=3, count=3, tags=[7, 4094, 1], switch=3, mac=0x0000000000FE, link=2, binding=2, policy=0, id=2**64 - 1)
+WORD = dict(mode=0, count=1, switch=10, mac=11, link=12, binding=13, policy=14, how=15, address=16, router=17, gateway=18, id=19)
+
+
+def who(fields, **change):
+    """The 512 words of a machine `web` in slot 3, as the header of `head` with that slot."""
+    w = [0] * 512
+    w[20], w[21], w[22], w[23] = 0x626577, 0, 0x1122334455667788, 0x99AABBCCDDEEFF00
+    for name, value in dict(fields, **change).items():
+        if name == "tags":
+            w[2:2 + len(value)] = value
+        elif name[0] == "w" and name[1:].isdigit():
+            w[int(name[1:])] = value
+        else:
+            w[WORD[name]] = value
+    return w
+
+
+def whose(code, keep):
+    h = head()
+    h[11] = 3
+    def fits_as(what, fields, want, head=h, **change):
+        expect("who it is: " + what, code(WHO, p=who(fields, **change), h=head)[0], want)
+    kinds = dict(private=PRIVATE, access=ACCESS, trunk=TRUNK, plain=dict(ACCESS, how=0, router=0, address=0, gateway=0),
+                 unplugged=dict(mode=1, mac=PRIVATE["mac"], link=2, binding=7, policy=1, id=1))
+    for name, fields in kinds.items():
+        fits_as(name, fields, 1)
+        keep["who-" + name] = bytes_of(who(fields))
+        for at in range(24, 512, 61):
+            fits_as("%s, something in word %d" % (name, at), fields, 0, **{"w%d" % at: 1 << at % 64})
+        fits_as(name + ", something in the last word", fields, 0, w511=1)
+        for what, change in (("no ID", dict(id=0)), ("no name", dict(w20=0)), ("another name", dict(w20=0x626578)), ("a longer name", dict(w21=0x61)), ("no address", dict(mac=0)),
+                             ("a group's address", dict(mac=0x337674617203)), ("an address from a maker", dict(mac=0x337674617200)), ("an address of 49 bits", dict(mac=1 << 48 | 2)),
+                             ("no link", dict(link=0)), ("a third link", dict(link=3)), ("mode 4", dict(mode=4)), ("nine VLANs", dict(count=9)), ("a way of 3", dict(how=3))):
+            fits_as("%s, %s" % (name, what), fields, 0, **change)
+        for what, change in (("any binding", dict(binding=ALL)), ("any policy", dict(policy=ALL)), ("the other link", dict(link=3 - fields["link"])), ("no identifier", dict(w22=0, w23=0))):
+            fits_as("%s, %s" % (name, what), fields, 1, **change)
+    fits_as("private with a VLAN", PRIVATE, 0, count=1, tags=[5])
+    fits_as("private on a switch", PRIVATE, 0, switch=3)
+    fits_as("private without addresses", PRIVATE, 0, how=0, router=0, address=0)
+    fits_as("private with another place's addresses", PRIVATE, 0, router=0x0AD50401, address=0x0AD50402)
+    fits_as("private with a gateway's mode", PRIVATE, 0, gateway=1)
+    fits_as("access without a VLAN", ACCESS, 0, count=0, tags=[0])
+    fits_as("access with two", ACCESS, 0, count=2, tags=[10, 11])
+    fits_as("access without a switch", ACCESS, 0, switch=0)
+    fits_as("a number behind the last VLAN", ACCESS, 0, w3=11)
+    fits_as("VLAN 0", ACCESS, 0, tags=[0])
+    fits_as("VLAN 4095", ACCESS, 0, tags=[4095])
+    fits_as("VLAN 4094", ACCESS, 1, tags=[4094])
+    fits_as("a gateway of 4", ACCESS, 0, gateway=4)
+    fits_as("a router that ends in 2", ACCESS, 0, router=0x0A090902, address=0x0A090906)
+    fits_as("a router in the private networks", ACCESS, 0, router=0x0AD50901, address=0x0AD50905)
+    fits_as("a router of 33 bits", ACCESS, 0, router=1 << 32 | 0x0A090901, address=1 << 32 | 0x0A090905)
+    fits_as("the address of the place before", ACCESS, 0, address=0x0A090904)
+    fits_as("a router that nobody has", ACCESS, 0, how=0)
+    fits_as("a trunk with a gateway", TRUNK, 0, how=2, router=0x0A090901, address=0x0A090905)
+    fits_as("a trunk with one VLAN twice", TRUNK, 0, tags=[7, 4094, 7])
+    fits_as("a trunk with a gap", TRUNK, 0, tags=[7, 0, 1])
+    fits_as("a trunk of eight", TRUNK, 1, count=8, tags=[1, 2, 3, 4, 5, 6, 7, 8])
+    fits_as("a trunk with less than it says", TRUNK, 0, count=4)
+    other = list(h)
+    other[11] = 4
+    fits_as("the header of another place", PRIVATE, 0, head=other)
+    fits_as("the header of another place, for a segment", ACCESS, 0, head=other)
+    fits_as("the header of another place, for a trunk", TRUNK, 1, head=other)
+    # Where it goes on: `same` or as another machine.
+    def stays(what, was, here, same, other):
+        expect("it stays: " + what, (code(STAYS, p=was, h=here, a=[1])[0], code(STAYS, p=was, h=here, a=[0])[0]), (same, other))
+    for name, fields in kinds.items():
+        stays(name, who(fields), who(fields), 1, 1)
+        for word in (13, 14, 18, 12, 20, 22, 23):
+            stays("%s, word %d is another" % (name, word), who(fields), who(fields, **{"w%d" % word: 77}), 1, 1)
+        for word in list(range(11)) + [15]:
+            stays("%s, word %d is another" % (name, word), who(fields), who(fields, **{"w%d" % word: 77}), 0, 0)
+        for word in (11, 16, 19):
+            stays("%s, word %d is another" % (name, word), who(fields), who(fields, **{"w%d" % word: 77}), 0, 1)
+        stays(name + ", another router", who(fields), who(fields, router=77), 0, 1 if name == "private" else 0)
+    stays("a switch that was made again", who(ACCESS), who(ACCESS, switch=8), 0, 0)
+    stays("a segment that has lost its gateway", who(ACCESS), who(kinds["plain"]), 0, 0)
+    stays("a segment that has one now", who(kinds["plain"]), who(ACCESS), 0, 0)
+    # The checksum is of the whole part, zeros too, in windows as whoever writes it has them.
+    whole = keep["devices"] + bytes_of(who(ACCESS)) + bytes(516096 - 33792 - 4096)
+    keep["devices-whole"] = whole
+    for what, data in (("the devices", whole), ("the devices with the last bit on", whole[:-1] + b"\x80")):
+        crc = 0xFFFFFFFF
+        for at in range(0, len(data), 4096):
+            crc = code(CRC_MORE, h=words(data[at:at + 4096]), a=[crc])[0]
+        expect("the checksum of " + what, crc ^ 0xFFFFFFFF, crc32c(data))
 
 
 def rates(code):
@@ -637,6 +780,10 @@ def document():
                                ("es", "25–32", "selectors"), ("es_base", "33–40", "bases"), ("es_limit", "41–48", "limits"), ("es_rights", "49–56", "rights"), ("rax", "2–16", "RAX")):
         expect("the word of %s" % name, OFFSET[name] // 8, int(re.match(r"\d+", words_).group()))
         row(words_, what)
+    part = text[text.index("### Who it is"):text.index("### What else")]
+    for name, what in dict(mode="port", count="how many VLANs", switch="switch's stable ID", mac="card's address", link="link", binding="binding generation", policy="policy generation",
+                           how="how it has its address", address="its IPv4 address", router="router's", gateway="what the gateway does", id="machine's stable ID").items():
+        expect("STATE.md has %s in word %d of who it is" % (what, WORD[name]), bool(re.search(r"\| %d \| [^|\n]*%s" % (WORD[name], re.escape(what)), part)), True)
 
 
 def main():
@@ -647,7 +794,9 @@ def main():
     vector_state(code)
     profiles(code)
     headers(code, keep)
+    heads_that_go_together(code, keep)
     devices(code, keep)
+    whose(code, keep)
     rates(code)
     checksums(code)
     places()
@@ -658,6 +807,11 @@ def main():
         (OUT / (name + ".bin")).write_bytes(keep[name])
         lines.append("%s  %s.bin  %d bytes\n" % (hashlib.sha256(keep[name]).hexdigest(), name, len(keep[name])))
     (OUT / "fixtures.txt").write_text("".join(lines))
+    text = (ROOT / "docs/STATE.md").read_text()
+    table = ["| `%s` | %d | `%08x` | `%s` |" % (n, len(keep[n]), crc32c(keep[n]), hashlib.sha256(keep[n]).hexdigest()[:16]) for n in sorted(keep)]
+    (OUT / "golden.md").write_text("\n".join(["| What | Bytes | CRC of all | SHA-256 starts with |", "|---|---|---|---|"] + table) + "\n")
+    for line in table:
+        expect("the golden value %s of STATE.md" % line.split("`")[1], line in text, True)
     print("test-state.py: %d checks, %d failed; fixtures in %s" % (checks, failed, OUT))
     sys.exit(1 if failed else 0)
 
