@@ -7,7 +7,7 @@ use rv_exit::guest_cpuid;
 use rv_hw::{Config, GuestRegs, Hw, Layout, hw_nic_profile, hw_ring_put};
 use rv_net::{NO_TALK, NO_TALK_SIX, Talk, TalkSix, stage_of};
 use rv_shell::{Report, Shell, admit, job_report, job_step, new_shell, settle_places, take_key, tend_uplink, shut_in_doubt, test_area, test_graph, test_way};
-use rv_vm::{TestAp, Turns, adopt, export, import, set_cut, stop, test_ap, test_ap_do, test_new_place, cut, cut_time, disk_step, exit_vm_cpuid, has, identity_ask, identity_said, job_at, mail_at, net_give, net_give_wide, net_take, net_take_wide, new_turns, output, owner_at, owner_begin, owner_of, park, park_refused, parked, release, released, virtio_read, virtio_write, vm_cpuid};
+use rv_vm::{TestAp, Turns, adopt, reserve, test_aside, export, import, set_cut, stop, test_ap, test_ap_do, test_new_place, cut, cut_time, disk_step, exit_vm_cpuid, has, identity_ask, identity_said, job_at, mail_at, net_give, net_give_wide, net_take, net_take_wide, new_turns, output, owner_at, owner_begin, owner_of, park, park_refused, parked, release, released, virtio_read, virtio_write, vm_cpuid};
 
 unsafe extern "C" {
     safe fn calls(hw: &mut Hw, layout: &Layout, ap: &mut TestAp, turns: &mut Turns, disks: &mut Disks);
@@ -230,9 +230,9 @@ pub extern "C" fn t_report(shell: &mut Shell, generation: u64, what: u64, bytes:
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn t_job_step(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096]) -> u64
+pub extern "C" fn t_job_step(hw: &mut Hw, config: &Config, layout: &Layout, shell: &mut Shell, disks: &mut Disks, turns: &mut Turns, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096]) -> u64
 {
-    job_step(hw, layout, shell, disks, fours, sixes) as u64
+    job_step(hw, config, layout, shell, disks, turns, fours, sixes) as u64
 }
 
 /// Whether what the drive keeps is not settled.
@@ -372,6 +372,15 @@ pub extern "C" fn t_settle(hw: &mut Hw, shell: &mut Shell, disks: &mut Disks, fo
     settle_places(hw, shell, disks, fours, sixes);
 }
 
+/// Whether a place is held; 2 has it held first, and 3 lets it go.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_hold(shell: &mut Shell, what: u64, vm: u64) -> u64
+{
+    if what == 2 { rv_net::keep_shut(&mut shell.wires, vm); }
+    if what == 3 { rv_net::release(&mut shell.wires, vm); }
+    rv_net::held(&shell.wires, vm) as u64
+}
+
 /// A processor that serves machines, as the script says.
 #[unsafe(no_mangle)]
 pub extern "C" fn t_ap(hw: &mut Hw, config: &Config, layout: &Layout, ap: &mut TestAp, cpu: u64, what: u64, a: u64, b: u64) -> u64
@@ -379,7 +388,8 @@ pub extern "C" fn t_ap(hw: &mut Hw, config: &Config, layout: &Layout, ap: &mut T
     test_ap_do(hw, config, layout, ap, cpu, what, a, b)
 }
 
-/// And the shell's side of a record: 0 takes it out, 1 puts it in, 2 stops the machine, 3 makes room for one, 4 says when it was cut.
+/// And the shell's side of a record: 0 takes it out, 1 puts it in, 2 stops the machine, 3 makes room for one and has its places wait for
+/// records, 4 says when it was cut, 5 only makes room, for `k` processors, 6 only has place `k` wait, and 7 gives up mailbox `k`.
 #[unsafe(no_mangle)]
 pub extern "C" fn t_record(hw: &mut Hw, layout: &Layout, what: u64, p: &[u64; 512], r: &mut [u64; 1024], vm: u64, k: u64, job: u64) -> u64
 {
@@ -390,7 +400,15 @@ pub extern "C" fn t_record(hw: &mut Hw, layout: &Layout, what: u64, p: &[u64; 51
     } else if what == 2 {
         stop(hw, vm) as u64
     } else if what == 3 {
-        adopt(hw, layout, vm, 0x4000_0000, 0x1000_0000, 2, job)
+        // Its memory and places first, and then, if there is no other job, a mailbox for each.
+        let why = reserve(hw, layout, p, vm, 0x1_3000_0000, 0x1000_0000, 2, job);
+        if why == 0 && (!adopt(hw, vm, 0, job) || !adopt(hw, vm, 1, job)) { 9 } else { why }
+    } else if what == 5 {
+        reserve(hw, layout, p, vm, 0x1_3000_0000, 0x1000_0000, k, job)
+    } else if what == 6 {
+        adopt(hw, vm, k, job) as u64
+    } else if what == 7 {
+        test_aside(hw, vm, k, job) as u64
     } else {
         set_cut(hw, vm, job, k);
         0

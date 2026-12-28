@@ -1647,7 +1647,7 @@ rv_nic ¦ nic-registers-past ¦     while i < 128 {⏎        hw_nic_put(hw, MTA
 # pass.
 ~rv_vm ¦ x-baseline-vm ¦ /// Waits about `count` ms. ¦ /// Waits for `count` ms or so.
 # A machine is entered though its VMCS was not made ready.
-rv_vm ¦ vm-entered-not-ready ¦ if !become_vm(hw, config, layout, base, size, 0) { ¦ let _ = become_vm(hw, config, layout, base, size, 0);⏎    if false {
+rv_vm ¦ vm-entered-not-ready ¦     hw_slot_load(hw, slot);⏎    if !become_vm(hw, config, layout, base, size, 0) { ¦     hw_slot_load(hw, slot);⏎    let _ = become_vm(hw, config, layout, base, size, 0);⏎    if false {
 # A machine whose state could not be put back is entered.
 rv_vm ¦ vm-load-ignored ¦ || !load(hw, &mut saved, regs, config, layout, base, size, chosen) { ¦ || (!load(hw, &mut saved, regs, config, layout, base, size, chosen) && false) {
 # The processor may not take the XCR0 that a virtual processor had.
@@ -3995,9 +3995,9 @@ rv_net ¦ wires-none-unplugged ¦         graph.ports[vm as usize].mac = turned(
 # Outside the proofs: the generation of a place's owner is in memory shared with others, of which nothing is known.
 # net-switch.py's "clone" and "shut" see it.
 ~rv_net ¦ gate-any-owner ¦ if g.owner == hw_word_get(hw, owner_at(vm, OWNER_GENERATION)) && g.binding ¦ if g.owner <= g.owner && g.binding
-# Outside the proofs: a fresh machine's frames are not looked at for its old address. What `configures` says is proved, not where
-# it is asked. net-switch.py's "clone" sees it.
-~rv_net ¦ gate-fresh-sends-all ¦ stage == SHUT || v.why != 0 || stage == FRESH && !introduces(&wires.graph, vm, &f, &v) { ¦ stage == SHUT || v.why != 0 || stage == SHUT && !introduces(&wires.graph, vm, &f, &v) {
+# A fresh machine's frames are not looked at for its old address: `Introduced` in the step's theorem (`Switched`) says that they are.
+# net-switch.py's "clone" and vm-clone.py see it too.
+rv_net ¦ gate-fresh-sends-all ¦ stage == SHUT || v.why != 0 || stage == FRESH && !introduces(&wires.graph, vm, &f, &v) { ¦ stage == SHUT || v.why != 0 || stage == SHUT && !introduces(&wires.graph, vm, &f, &v) {
 
 # ---- Who a machine's guest is (C1's leaf, H1's rows) ----
 # An answer to any challenge counts.
@@ -4648,7 +4648,7 @@ rv_nic ¦ ask-nic-sent-untold ¦     send(hw, from, len, SWITCH, generation);⏎
 # Outside the proofs: that the command asks `may_start`, whose own contract is proved. A suspended machine starts, or one that a change is about.
 ~rv_shell ¦ start-unasked ¦         if !may_start(hw, &shell.vms, disks, vm) { ¦         if false {
 # Outside the proofs: gates. The start itself does not open the gate, so the machine's first frames are lost.
-~rv_shell ¦ start-gate-late ¦     let_through(wires, number, next_owner(vms.owner[slot]), forgotten); ¦
+~rv_shell ¦ start-gate-late ¦     let_through(wires, number, next_owner(vms.owner[slot]), forgotten, OPEN); ¦
 # Outside the proofs: gates. After a start that failed the gate stays as it was opened for it.
 ~rv_shell ¦ start-stuck-open ¦     wires.gates[slot].stage = SHUT;⏎    if status == STUCK { ¦     if status == STUCK {
 # Outside the proofs: which command is refused. A suspended machine's cable is taken out.
@@ -4793,6 +4793,93 @@ rv_shell ¦ graph-gateway-other-word ¦ fits = fits && (row[0] == 0 || row[3] ==
 rv_shell ¦ graph-uplink-other-row ¦ graph.uplink = uplink_from(&row_at(bank, 6208)); ¦ graph.uplink = uplink_from(&row_at(bank, 6144));
 # Every machine without a card address of its own gets the first place's.
 rv_shell ¦ graph-port-first-card ¦ port.mac = turned(card_mac(vm as u64)); ¦ port.mac = turned(card_mac(0));
+# ---- C3: the clone of a machine that runs.
+# The copy's memory comes from one window further on.
+rv_vm ¦ c3-window-next ¦ fork.to_base, fork.size, done + n * 0x8000, window, 4096); ¦ fork.to_base, fork.size, done + (n + 1) % 4 * 0x8000, window, 4096);
+# A step copies three windows of its four, and says that all are there.
+rv_vm ¦ c3-window-few ¦     while n < 4 {⏎        copy_window(hw, layout, fork.from, ¦     while n < 3 {⏎        copy_window(hw, layout, fork.from,
+# The copy is made the other way round: over the machine's own memory.
+rv_vm ¦ c3-window-back ¦         copy_window(hw, layout, fork.from, fork.from_base, fork.to, fork.to_base, ¦         copy_window(hw, layout, fork.to, fork.to_base, fork.from, fork.from_base,
+# It is copied while the machine may still run.
+rv_vm ¦ c3-copy-unparked ¦ || fork.size - done < FORK_BYTES || !parked(hw, fork.from, fork.job) { ¦ || fork.size - done < FORK_BYTES || !parked(hw, fork.from, fork.job) && fork.job == 0 {
+# It says that all is copied when there is still a step to go.
+rv_vm ¦ c3-copy-ends-early ¦     if done >= fork.size {⏎        return FORK_DONE; ¦     if done + FORK_BYTES >= fork.size {⏎        return FORK_DONE;
+# What is taken back goes on before the copy is known to be stopped.
+rv_vm ¦ c3-back-copy-runs ¦         if !stop(hw, fork.to) {⏎            return FORK_WAITS;⏎        }⏎        fork.at = 1; ¦         let _ = stop(hw, fork.to);⏎        fork.at = 1;
+# The machine goes on in the same step in which the copy is stopped, and nobody was asked whether it still runs.
+rv_vm ¦ c3-back-at-once ¦         fork.at = 1;⏎        return FORK_MORE;⏎    }⏎    if fork.at == 1 { ¦         fork.at = 1;⏎    }⏎    if fork.at == 1 {
+# The machine goes on instead of its copy, which is told as begun.
+rv_vm ¦ c3-go-other-first ¦     let vm = if fork.at < 2 { fork.to } else { fork.from }; ¦     let vm = if fork.at < 2 { fork.from } else { fork.to };
+# A place next to the one that was found free is kept.
+rv_vm ¦ c3-place-beside ¦     1 + slot + 16 * cpu ¦     2 + slot + 16 * cpu
+# The working memory is not wiped to its end: a part of a machine's memory stays.
+rv_vm ¦ c3-wipe-short ¦     while i < 16384 { ¦     while i < 16383 {
+# A held place is let go although the job has the machine there.
+rv_shell ¦ c3-held-let-go ¦         if !runs && !its {⏎            release( ¦         if !runs {⏎            release(
+# A place that the job has is opened, as its machine counts as running.
+rv_shell ¦ c3-held-opened ¦         if runs && !its && !place_held( ¦         if runs && !place_held(
+# Only the machine that is copied counts as the job's, not the copy.
+rv_shell ¦ c3-stands-not-copy ¦ job.kind <= JOB_FORK && (vm + 1 == job.source || vm + 1 == job.target) ¦ job.kind <= JOB_FORK && (vm + 1 == job.source || vm + 1 == job.source)
+# The copy's gate is open for all from its first instruction.
+rv_shell ¦ c3-open-for-all ¦     let_through(wires, to, owner, forgotten, FRESH); ¦     let_through(wires, to, owner, forgotten, OPEN);
+# The gate that is opened for the copy is the machine's own.
+rv_shell ¦ c3-open-the-others ¦     let_through(wires, to, owner, forgotten, FRESH); ¦     let_through(wires, task.source % 64, owner, forgotten, FRESH);
+# The copy came up although its guest said something else, or nothing.
+rv_shell ¦ c3-up-unsaid ¦     said == SAID_DONE && rv_net::settle(hw, wires, to) ¦     said != SAID_READY && rv_net::settle(hw, wires, to)
+# A guest that only said `ready` counts as done.
+rv_shell ¦ c3-up-ready ¦     said == SAID_DONE && rv_net::settle(hw, wires, to) ¦     said == SAID_READY && rv_net::settle(hw, wires, to)
+# The job tells of a clone that came up although its gate did not open.
+rv_shell ¦ c3-up-shut ¦         if comes_up(hw, wires, to as u64, said) {⏎            return WENT; ¦         if comes_up(hw, wires, to as u64, said) || said == SAID_DONE {⏎            return WENT;
+# The copy is marked as stopped before the processors say that they left it.
+rv_shell ¦ c3-undo-marked-early ¦     if task.fork.at != 0 && vms.state[to] == RUNNING {⏎        mark(vms, to, STOPPED); ¦     if vms.state[to] == RUNNING {⏎        mark(vms, to, STOPPED);
+# A machine whose power was cut goes on from the cut.
+rv_shell ¦ c3-undo-thaws-stopped ¦         return if vms.state[from] == RUNNING { fork_back(hw, &mut task.fork) } else { FORK_DONE }; ¦         return if vms.state[from] != ABSENT { fork_back(hw, &mut task.fork) } else { FORK_DONE };
+# The copy's processors are let go although the table has it as stopped.
+rv_shell ¦ c3-go-stopped ¦     if vms.state[to] != RUNNING && task.fork.at < 2 { ¦     if vms.state[to] == ABSENT && task.fork.at < 2 {
+# Its memory is written while it counts as running.
+rv_shell ¦ c3-copy-into-running ¦         if vms.state[to] != STOPPED || hw_vm_long(hw, from as u64) ¦         if vms.state[to] == ABSENT || hw_vm_long(hw, from as u64)
+# The memory that it writes to is what the job noted, whatever the table says.
+rv_shell ¦ c3-copy-base-unasked ¦         || task.fork.to_base != vms.base[to] * 0x10_0000 || ¦         ||
+# A machine that a clone was to copy, and that did not leave its processors, is told as stopped.
+rv_shell ¦ c3-power-stuck ¦     if drained(&disks.slots, vm) && rv_vm::stop(hw, vm) {⏎        mark(&mut shell.vms ¦     if drained(&disks.slots, vm) || rv_vm::stop(hw, vm) {⏎        mark(&mut shell.vms
+# `vm stop` is let through for any job.
+rv_shell ¦ c3-power-any-job ¦     if shell.job.kind != JOB_FORK || shell.job.phase != BLOCKED {⏎        return false; ¦     if shell.job.phase != BLOCKED {⏎        return false;
+# The next question has the number of the last one, so an old answer is one to it.
+rv_shell ¦ c3-question-again ¦     if drawn != before { drawn } else if ¦     if drawn == before { drawn } else if
+# A question to a guest is over as it is asked: the time that it began is taken from an earlier one.
+rv_shell ¦ c3-late-at-once ¦         task.since = now | 1;⏎        return false; ¦         task.since = now | 1;⏎        return now.wrapping_sub(task.since) / (hw_tsc_khz(hw) % 0x1_0000_0000 + 1) >= ms;
+# rv_net lets a place go that is another one.
+rv_net ¦ c3-release-other ¦         wires.held = wires.held ^ 1 << vm % 64;⏎    }⏎}⏎⏎/// Opens the gate of a clone ¦         wires.held = wires.held ^ 1 << (vm + 1) % 64;⏎    }⏎}⏎⏎/// Opens the gate of a clone
+# The gate that opens as a clone has its addresses is another machine's.
+rv_net ¦ c3-settle-other ¦     wires.gates[(vm % 64) as usize].stage = OPEN;⏎    true ¦     wires.gates[((vm + 1) % 64) as usize].stage = OPEN;⏎    true
+# Outside the proofs: shared words, which no contract sees. A new occupant's words take away what the parking noted of the place, and so its closed gate
+# (the compiled test's `a place that a job has` sees it).
+~rv_shell ¦ c3-place-takes-parking ¦ const OWNER_WORDS: u64 = 48; ¦ const OWNER_WORDS: u64 = 64;
+# Outside the proofs: shared words. Room is made after a machine was parked, so one that has none is stood still for nothing (compiled: `nothing else has room`).
+~rv_vm ¦ c3-reserve-while-parked ¦     if generation == 0 || job_busy(hw) || hw_word_get(hw, owner_at(vm, OWNER_GATE)) != 0 {⏎        return NO_ANSWER; ¦     if generation == 0 || hw_word_get(hw, owner_at(vm, OWNER_GATE)) != 0 {⏎        return NO_ANSWER;
+# Outside the proofs: shared words. An import is asked for while an export is not answered (compiled: `nor is a place told to wait`).
+~rv_vm ¦ c3-adopt-over-call ¦         || outstanding(hw) || mail(hw, k, MAIL_JOB) != 0⏎ ¦         || mail(hw, k, MAIL_JOB) != 0⏎
+# Outside the proofs: shared words. The mailbox that the copy gets is still the machine's (compiled: `nobody waits for a record while its mailbox is the machine's`).
+~rv_vm ¦ c3-adopt-taken-mailbox ¦         || outstanding(hw) || mail(hw, k, MAIL_JOB) != 0⏎ ¦         || outstanding(hw)⏎
+# Outside the proofs: shared words. Places on processors of another kind are kept (compiled: `places on another kind are none`).
+~rv_vm ¦ c3-kinds-mixed ¦         if hw_word_get(hw, CPU_KIND + best) == kind {⏎ ¦         if hw_word_get(hw, CPU_KIND + best) != 0 {⏎
+# Outside the proofs: shared words. A machine that is noted as parked is not scrubbed as it is stopped (compiled: `the place is scrubbed`).
+~rv_vm ¦ c3-aside-not-forgotten ¦         if aside && code != 0 && mail( ¦         if aside && code == 0 && mail(
+# A processor says that a record is in though no VMCS could be built of it.
+rv_vm ¦ c3-import-unbuilt ¦             if !builds(hw, saved, config, layout, hw_vm_at(hw, vm), hw_vm_long(hw, vm), slot) {⏎ ¦             if !builds(hw, saved, config, layout, hw_vm_at(hw, vm), hw_vm_long(hw, vm), slot) && job == 0 {⏎
+# Outside the proofs, as what a guest is told is in shared words; vm-clone.py --part private sees each of these. The clone is not told who it is.
+~rv_shell ¦ c3-clone-untold ¦     put_place(hw, &wires.graph, vms, disks, to, owner);⏎    let now = hw_tsc(hw); ¦     put_place(hw, &wires.graph, vms, disks, task.source % 64, owner);⏎    let now = hw_tsc(hw);
+# Outside the proofs: shared words. The clone's card is told to be the other machine's (vm-clone.py --part private).
+~rv_shell ¦ c3-clone-parents-card ¦     let now = hw_tsc(hw);⏎    hw_word_put(hw, owner_at(to, OWNER_GUEST), ¦     hw_word_put(hw, owner_at(to, OWNER_MAC), wires.graph.ports[(task.source % 64) as usize].mac);⏎    let now = hw_tsc(hw);⏎    hw_word_put(hw, owner_at(to, OWNER_GUEST),
+# Outside the proofs: shared words. The place has the generation of the machine that it had before, not the one that the gate is for (vm-clone.py).
+~rv_shell ¦ c3-clone-old-generation ¦     put_place(hw, &wires.graph, vms, disks, to, owner);⏎    let now = hw_tsc(hw); ¦     put_place(hw, &wires.graph, vms, disks, to, vms.owner[to as usize]);⏎    let now = hw_tsc(hw);
+# The clone gets the question that the other machine had already (`fork_open`, `asked`).
+rv_shell ¦ c3-clone-old-question ¦     task.asked = next_challenge(task.asked, now);⏎    identity_ask(hw, to, 3, task.asked); ¦     let _ = next_challenge(task.asked, now);⏎    identity_ask(hw, to, 3, task.asked);
+# Outside the proofs: shared words. The clone is to go on though its last processor's record was not handed over (vm-clone.py).
+~rv_vm ¦ c3-fill-one-less ¦     if fork.at <= fork.count && fork.at <= 64 {⏎ ¦     if fork.at < fork.count && fork.at <= 64 {⏎
+# Outside the proofs, which let the word be taken at either place. The first frame after a driver's reset is lost: that a ring begins anew is only
+# found when the frame was to go into it (compiled: `the first frame after a driver's reset`).
+~rv_vm ¦ c3-first-frame-lost ¦     settle_ring(hw, turns, vm, NET);⏎    give_now( ¦     give_now(
 MUTANTS
 }
 

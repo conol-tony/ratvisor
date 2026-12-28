@@ -7,7 +7,7 @@ pub from Rv.Machine use ShareOnly, Shells
 from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleGenerated.Prelude use true, false, ◌≡◌, ◌≢◌, ◌⊎◌
 from Rattle.rv_term.specs use Fits
-pub from Rattle.rv_net.specs use Closes, NoTalk, NoTalkSix, NoWay, OnlyWay, closed, talk, talk_six, wired
+pub from Rattle.rv_net.specs use Closes, NoTalk, NoTalkSix, NoWay, OnlyWay, closed, gate, talk, talk_six, wired
 from Rattle.rv_net.types use Talk, TalkSix, Ways
 from Rattle.rv_switch.specs use port, switch_at, gateway, uplink, switch_from, gateway_from, uplink_from, port_from
 from Rattle.rv_switch.specs use turned as card_turned
@@ -1744,6 +1744,10 @@ EndedFirst old new area had has = (mid : Shell) × ((i : ℕ) → i < 64 → Sam
 abbrev pub Stirred : Machine → Machine → Type 0
 Stirred old new = new ≡ record old { share = new.share; word = new.word }
 
+-- What a step of the job does to the machine: whose memory is whose, what was copied, and what was taken of the shared words.
+abbrev pub JobMoves : Machine → Machine → Type 0
+JobMoves old new = new ≡ record old { share = new.share; taken = new.taken; takes = new.takes; tells = new.tells; told = new.told }
+
 abbrev pub SharesAndPosts : Machine → Machine → Type 0
 SharesAndPosts old new = new ≡ record old { share = new.share; word = new.word; posts = new.posts; posted = new.posted }
 
@@ -1781,7 +1785,7 @@ Admitted old new v kind source target all =
 -- A command began a job: a cold copy, a recovery or an upgrade, in its first phase.
 abbrev pub JobBegun : Job → Job → Type 0
 JobBegun old new = (old.kind ≡ 0) × (new.generation ≡ old.generation + 1) × (new.phase ≡ first_phase new.kind) × (new.cancel ≡ 0)
-  × ((new.kind ≡ 5) ⊎ ((new.kind ≡ 7) ⊎ (new.kind ≡ 8)))
+  × ((new.kind ≡ 4) ⊎ ((new.kind ≡ 5) ⊎ ((new.kind ≡ 7) ⊎ (new.kind ≡ 8))))
 
 -- Nothing that it did can be on the drive for good yet, and it was not cancelled.
 abbrev pub Early : Job → Type 0
@@ -1814,6 +1818,10 @@ Unrecorded bytes len = (MutatesNames bytes len → No) × (MutatesWays bytes len
 -- Machine `vm` is none that the job is about.
 abbrev pub NotInJob : Job → ℕ → Type 0
 NotInJob job vm = vm < 64 → (vm + 1 ≢ job.source) × (vm + 1 ≢ job.target)
+
+-- The job has the place of machine `vm`: it is of a kind that a machine stands still for, or comes to from values.
+unfoldable pub stands : Job → ℕ → Bool
+stands job vm = leb 1 job.kind && leb job.kind 4 && (eqb (vm + 1) job.source || eqb (vm + 1) job.target)
 
 -- The drive has an inventory, and it is not known what that is: whatever hangs on it stays shut until that was read.
 abbrev pub unavailable : Volumes Token Medium → Bool

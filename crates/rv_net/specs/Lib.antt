@@ -998,6 +998,17 @@ Keeps a b = (b.gates ≡ a.gates) × (b.bound ≡ a.bound) × (b.outside ≡ a.o
 abbrev pub Lets : Rules → ℕ → Type 0
 Lets r vm = let q = get_or r.2 vm (record { stage = 0; owner = 0; binding = 0 }) in (q.stage ≢ 0) × (q.binding ≡ (wired r.0 vm).binding)
 
+-- What machine `vm` sent only gives it its own addresses, or finds out that one is taken: from the card that its port has, and from `own`, which is
+-- the address that is meant for it, or none.
+abbrev pub introduces : Graph → ℕ → Original → ℕ → Bool
+introduces g vm f own = configures f (eqb (wired g vm).mode 3) false (wired g vm).mac own
+
+-- A machine whose gate is only open for its own addresses (`FRESH`), as a clone's is until it said that it has them, sent no other frame than that.
+-- The address that is meant for it is the one of the segment that the frame is of, if ratvisor is the router there.
+abbrev pub Introduced : Rules → ℕ → Original → Type 0
+Introduced r vm f = (get_or r.2 vm (record { stage = 0; owner = 0; binding = 0 })).stage ≡ 1
+  → introduces r.0 vm f (assigned_in r.0 vm (entry r.0 vm).switch (vlan_at (entry r.0 vm) f) 16) ≡ true
+
 -- The way over the uplink is open, for the uplink that the graph has.
 abbrev pub Opens : Rules → Type 0
 Opens r = (r.1.stage ≡ 3) × (r.1.wanted ≡ uplink r.0)
@@ -1100,7 +1111,7 @@ Outward old new r ways vm f a b out =
   (h : Head) × HeadOf f h × Leaves r.0 vm f × (test_bit ways.out vm ≡ true) × FourGoes old new b.2 ways a.0 b.0 vm h out
 
 -- One step of the switches: frames are only taken, none goes outside, and nothing that is known changes; or the last was taken from machine `vm`,
--- whose gate lets it; then the router may do its part; and then the frame goes to those that get it without a tag, and to those that get it with
+-- whose gate lets it, and lets this frame of it (`Introduced`); then the router may do its part; and then the frame goes to those that get it without a tag, and to those that get it with
 -- one. No port is both. At the end the card may be given it, which no machine gets: only if the uplink is one of those that get it, and the way
 -- over it is open (`OnWire`). Or `out` goes outside through NAT, for this frame (`Outward`).
 unfoldable pub Switched : Machine → Machine → Rules → Ways → Flows → Flows → Frame → Type 0
@@ -1109,7 +1120,7 @@ Switched old new r ways a b out = (OutOnly old new × SameFlows a b × (out.len 
       × CopiesOnlyIn m q × CopiesOnlyIn q d × CopiesOnlyIn d e × CopiesOnlyIn e new × OutOnly old m × CameFrom old.share m.share vm 133120
       × Routed m q r vm f × Spread q d r vm f false 64 × Spread d e r vm f true 64
       × (Unasked e new ⊎ ((uplinked r.0 vm f ≡ true) × Opens r × OnWire e new r vm f))
-      × Lets r vm × KeptFor a b vm × (out.len ≢ 0 → Outward m new r ways vm f a b out))
+      × Lets r vm × Introduced r vm f × KeptFor a b vm × (out.len ≢ 0 → Outward m new r ways vm f a b out))
 
 -- The frame `out` of a step is given to the card or lost: no machine gets it, and nothing is written but the card's own buffers. If there is
 -- none, the card is given nothing. If it is given, the driver was asked for this very frame, from its first byte to its last, as NAT's.
