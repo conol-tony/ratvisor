@@ -119,10 +119,10 @@ class Run:
             if given:
                 self.b.ok(f"{name} has an address", re.match(r"\d", self.g.where(name)[0]) is not None)
 
-    def begins(self, line):
-        """Types a command that begins a job, and does not wait for more than what it says at once."""
+    def begins(self, line, seconds=15.0):
+        """Types a command that begins a job, and does not wait for more than what it says at once. The shell has to give an echo within `seconds`."""
         self.sh._sync_stale_prompt(); self.sh._typed = ""
-        self.sh.send_keys(line, wait_redraw=True, timeout=15.0)
+        self.sh.send_keys(line, wait_redraw=True, timeout=seconds)
         got = self.sh.enter(timeout=20)[1]
         self.note(f"{time.monotonic():.2f} ratvisor> {line}\n{got}")
         return got
@@ -550,20 +550,23 @@ def drive(b):
     file = drive_file(b, "drive")
     with b.runs("drive", disk=file, usb=True) as run:
         run.ask("stor format"); run.makes("web", mib=1536); run.works("web")   # so much memory that the copy can be hit
-        pull = lambda: run.qmp("device_del", id="stick")
+        def pull(after):
+            """A command that is under way when the drive goes has 30 s (`LATE` in rv_usb), and until then the shell gives no echo."""
+            run.qmp("device_del", id="stick"); time.sleep(after); start = time.monotonic(); run.begins("vm job", 45)
+            if (took := time.monotonic() - start) > 5: b.say(f"  the shell stood still for {after + took:.0f} s: a command of the drive's was under way")
         back = lambda: run.qmp("device_add", driver="usb-storage", bus="xhci.0", drive="stick", id="stick")
         def blocks(what, early):
             """Pulls the drive out: `early`, while the machine is asked, so that the job is blocked before anything is published; or while the memory
             is copied, which needs no drive, so that it is blocked at the publication. In both the machine stands still by then."""
             if early:
                 # Nobody gets to the console of a machine that a job is about, so it wakes its helper by itself.
-                run.g.at("web", f"pkill -STOP -f 'perl {HELPER}'; (sleep 3; pkill -CONT -f 'perl {HELPER}') > /dev/null 2>&1 &"); run.begins("vm clone web web2"); time.sleep(0.7); pull(); time.sleep(6)
+                run.g.at("web", f"pkill -STOP -f 'perl {HELPER}'; (sleep 3; pkill -CONT -f 'perl {HELPER}') > /dev/null 2>&1 &"); run.begins("vm clone web web2"); time.sleep(0.7); pull(6)
                 said = run.ask("vm job"); return b.ok(what, re.search(r"blocked while (?!undoing|publishing|reserving|giving)", said) is not None, said)
             for n in range(6):
                 run.begins("vm clone web web2")
                 end = time.monotonic() + 30
                 while "copying" not in (said := run.ask("vm job")) and "no job" not in said and time.monotonic() < end: pass
-                pull(); time.sleep(4)
+                pull(4)
                 said = run.ask("vm job")
                 if "blocked" in said: return b.ok(what, True)
                 # It was over before. A drive that went without a job is only taken again when that is asked for.
