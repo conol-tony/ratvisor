@@ -5017,8 +5017,8 @@ rv_area ¦ d3-ready-before-flush ¦  || !put_header(disks, hw, vol) || !matches!
 rv_area ¦ d3-header-half-crc ¦     crc(&words[..512])⏎ ¦     crc(&words[..256])⏎
 # Three of a window's four parts are moved, and all four are counted.
 rv_shell ¦ d3-window-short ¦     while n < 4 { ¦     while n < 3 {
-# What the machine had there is counted as saved, and the drive was never told of it.
-rv_shell ¦ d3-window-unsaid ¦         if !zeros(&disks.volumes.work.words) && !put_state( ¦         if zeros(&disks.volumes.work.words) && !put_state(
+# Every window of the memory goes to the place of the first, and is counted as saved.
+rv_shell ¦ d3-window-same-place ¦ !put_state(disks, hw, AT_MEMORY + done / 512, WINDOW) ¦ !put_state(disks, hw, AT_MEMORY, WINDOW)
 # The memory is read while the machine may still write it.
 rv_shell ¦ d3-window-running ¦  || !parked(hw, vm, task.fork.job) {⏎            return WAITS; ¦  {⏎            return WAITS;
 # What is read as the memory is another place of the state.
@@ -5035,6 +5035,18 @@ rv_shell ¦ d3-header-unfit ¦     if !head_check(h) {⏎        return NOT_MADE
 rv_shell ¦ d3-hidden-by-number ¦     if is_hidden(&disks.volumes.work.graph, vol) {⏎        return if classify_word( ¦     if vol >= VOLUMES {⏎        return if classify_word(
 # The memory's checksum is not looked at.
 rv_shell ¦ d3-memory-unchecked ¦         if crc_end(task.image.crc) != task.image.crcs[3] { ¦         if crc_end(task.image.crc) != crc_end(task.image.crc) {
+# The profile's checksum is not looked at.
+rv_shell ¦ d3-profile-unchecked ¦     if crc_end(crc_more(CRC_START, was)) != task.image.crcs[0] || ¦     if
+# The processors' records are given to them before their checksum is looked at.
+rv_shell ¦ d3-records-early ¦             if crc_end(task.image.crc) != task.image.crcs[1] {⏎                return BAD_STATE; ¦             if crc_end(task.image.crc) == 0 {⏎                return BAD_STATE;
+# The records that the processors got were read anew, and nobody looks whether they are those that had the checksum.
+rv_shell ¦ d3-records-unchecked ¦     if crc_end(task.image.crc) != task.image.crcs[1] {⏎        return BAD_STATE;⏎    }⏎ ¦ 
+# The devices that the machine gets were read anew, and may be others than those that had the checksum.
+rv_shell ¦ d3-devices-unchecked ¦     if crc_more(CRC_START, &disks.volumes.work.words[..4736]) != task.image.part { ¦     if false {
+# Outside the proofs: the checksum of the whole devices' part is not looked at (`vm-suspend.py --part damage` flips a bit there).
+~rv_shell ¦ d3-devices-any-sum ¦     if crc_end(crc) == task.image.crcs[2] { WENT } else { BAD_STATE } ¦     if crc != 0x1_0000_0000 { WENT } else { BAD_STATE }
+# Outside the proofs: a machine goes on though its network is another one (`vm-suspend.py --part limits`; what is compared is `Stays`, which is proved).
+~rv_shell ¦ d3-net-unasked ¦         if !who_stays(was, here, true) { ¦         if false && !who_stays(was, here, true) {
 # **A suspended machine's disk is written.**
 rv_shell ¦ d3-write-sealed ¦     let vm = whose(&disks.of, vol);⏎    // A suspended machine has its disk no more as far as `of` goes, and what is on it is to be what the image was made with.⏎    if is_sealed(disks, vol) { ¦     let vm = whose(&disks.of, vol);⏎    if vol >= VOLUMES {
 # A machine whose power was cut goes on from where it was held.

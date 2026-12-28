@@ -20,7 +20,7 @@ tools/build.sh and tools/fetch-guest.sh there, and no root. Drives are scratch f
 
 A flush of the drive's file is not waited for on the host unless `--flush` says so: a QEMU that is killed loses nothing by that. The drive says that it writes
 128 KiB whole when its power goes, unless `--sector` says otherwise: then ratvisor gives it one sector with each command, which is much slower."""
-import argparse, contextlib, importlib.util, json, os, random, re, shutil, stat, struct, subprocess, sys, threading, time, traceback
+import argparse, contextlib, importlib.util, json, os, random, re, shutil, socket, stat, struct, subprocess, sys, tempfile, threading, time, traceback
 from contextlib import contextmanager
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -62,6 +62,51 @@ select(undef, undef, undef, 0.02) } $round++ }' > /dev/null 2>&1 &"""
 READ = r"""echo 3 > /proc/sys/vm/drop_caches; perl -e 'open(my $d, "<", "/dev/vda") or die; my ($all, $bad, $torn, $late, $last) = (0) x 5; for my $n (reverse 0 .. 511) { sysseek($d, $n * 65536, 0);
 sysread($d, my $b, 65536) == 65536 or $bad++; my @w = unpack("Q*", $b); my ($most) = sort { $b <=> $a } @w; $all++ if $most; $bad++ if grep { $_ && ($_ & 0xffffffff) != $n } @w; $torn++ if grep { $_ != $w[0] } @w;
 $late++ if ($most >> 32) < $last; $last = $most >> 32 } print "$all blocks, $bad bad, $torn torn, $late late\n"'"""
+
+
+class Served:
+    """A file as a drive over NBD, whose answers the test has in its hand: `well`; `fails`, each request with an error at once; or `silent`, with an error too, but only
+    after 40 s, when ratvisor has given it up. Not for ever: QEMU stands still as a whole when a controller is stopped that has a request, until that is answered."""
+    def __init__(self, path, file):
+        self.path, self.how, self.failed = path, "well", 0
+        self.file = os.open(file, os.O_RDWR); self.size = os.fstat(self.file).st_size
+        self.door = socket.socket(socket.AF_UNIX); self.door.bind(path); self.door.listen(1)
+        threading.Thread(target=self.runs, daemon=True).start()
+
+    def runs(self):
+        try:
+            line = self.door.accept()[0]
+            def get(n):
+                got = b""
+                while len(got) < n:
+                    more = line.recv(n - len(got))
+                    if not more: raise EOFError
+                    got += more
+                return got
+            line.sendall(b"NBDMAGICIHAVEOPT" + struct.pack(">H", 3)); get(4)
+            while True:
+                option, long = struct.unpack(">8xII", get(16)); get(long)
+                def says(kind, data=b""): line.sendall(struct.pack(">QIII", 0x3e889045565a9, option, kind, len(data)) + data)
+                if option in (6, 7): says(3, struct.pack(">HQH", 0, self.size, 5)); says(1)
+                else: says(1 if option == 2 else 0x80000001)
+                if option == 7: break
+                if option == 2: return
+            while True:
+                _, _, kind, name, at, long = struct.unpack(">IHHQQI", get(28))
+                data = get(long) if kind == 1 else b""
+                if kind == 2: return
+                how, came = self.how, time.monotonic()
+                if how != "well":
+                    self.failed += 1
+                    if how == "silent": time.sleep(max(0, came + 40 - time.monotonic()))
+                    line.sendall(struct.pack(">IIQ", 0x67446698, 5, name)); continue
+                if kind == 1: os.pwrite(self.file, data, at)
+                line.sendall(struct.pack(">IIQ", 0x67446698, 0, name) + (os.pread(self.file, long, at) if kind == 0 else b""))
+        except (EOFError, OSError):
+            pass
+
+    def ends(self):
+        self.door.close(); os.unlink(self.path)
 
 
 class Bench(clone.Bench):
@@ -110,13 +155,12 @@ class Bench(clone.Bench):
             os.path.exists(disk) and os.unlink(disk)
 
     @contextmanager
-    def on(self, name, disk, seconds=170, args=(), smp=None, khz=None):
+    def on(self, name, disk, seconds=170, args=(), smp=None, khz=None, served=None):
         """ratvisor's shell with that file as its drive, which it writes. At the end QEMU is killed."""
         there = f"{self.out}/{name}"; os.makedirs(there, exist_ok=True)
         soon = {} if self.a.flush else {"cache": {"no-flush": True}}
-        # The drive stands still when its group may do nothing (`stands`).
-        node = {"driver": "raw", "node-name": "stick", **soon, "file": {"driver": "throttle", "throttle-group": "speed", **soon, "file": {"driver": "file", "filename": disk, **soon}}}
-        nodes = ["-object", json.dumps({"qom-type": "throttle-group", "id": "speed", "limits": {}}), "-blockdev", json.dumps(node), "-qmp", f"unix:{there}/qmp,server=on,wait=off"]
+        file = {"driver": "nbd", "server": {"type": "unix", "path": served}} if served else {"driver": "file", "filename": disk}
+        nodes = ["-blockdev", json.dumps({"driver": "raw", "node-name": "stick", **soon, "file": {**file, **soon}}), "-qmp", f"unix:{there}/qmp,server=on,wait=off"]
         if self.a.usb:
             nodes += ["-device", "qemu-xhci,id=xhci", "-device", "usb-storage,bus=xhci.0,drive=stick,id=stick"]
         else:
@@ -178,9 +222,9 @@ def mark(run, name, text):
 def marks(run, name): return run.g.at(name, "echo 3 > /proc/sys/vm/drop_caches; cat /run/mark; dd if=/dev/vda bs=512 skip=120000 count=1 2> /dev/null | tr -d ' \\0'; echo").split()
 
 
-def web(b, disk, name="made", net=(), works=True, vcpus=None, mib=None, root=64, seconds=170):
+def web(b, disk, name="made", net=(), works=True, vcpus=None, mib=None, root=64, seconds=170, served=None):
     """A run in which machine web was made, and does something."""
-    run = b.on(name, disk, seconds)
+    run = b.on(name, disk, seconds, served=served)
     it = run.__enter__()
     try:
         it.ask("stor format")
@@ -405,8 +449,11 @@ def damage(b):
 
 def clocks(b):
     """The same computer, but a processor with less, or a counter at another rate (run-qemu.sh takes the processor from CPU)."""
-    disk = b.drive(); was, before = saved(b, disk)
-    khz = b.khz
+    disk = b.drive(); khz = b.khz = getattr(b, "khz", None) or host_khz(b.out)
+    # QEMU says that the counter is invariant when it is told its rate, and that is in the profile. So the machine is saved on such a one too: then the rate is all that differs.
+    os.environ["CPU"] = f"host,tsc-frequency={khz * 1000}"
+    try: was, before = saved(b, disk)
+    finally: del os.environ["CPU"]
     b.say(f"  the counter here: {khz} kHz")
     def other(name, cpu, line, word, khz=None):
         os.environ["CPU"] = cpu
@@ -415,7 +462,7 @@ def clocks(b):
                 has(run, line, word, f"{name}: {line}: {word}"); has(run, "stor images", "image web: ready", "and the image is there still") if "not" in word or "unsupported" in word else goes_on(run, "web", was, before)
         finally:
             del os.environ["CPU"]
-    other("less", "host,-sha-ni", "vm resume web", "unsupported CPU or ABI")
+    other("less", f"host,-sha-ni,tsc-frequency={khz * 1000}", "vm resume web", "unsupported CPU or ABI")
     for name, parts, line, word in (("slower", 998000, "vm resume web", "unsupported CPU or ABI"), ("faster", 1002000, "vm restore web w2 w2", "unsupported CPU or ABI"),
                                     ("near", 1000150, "vm resume web", "resumed vm web")):
         other(name, f"host,tsc-frequency={khz * parts // 1000}", line, word, khz * parts // 1000000)
@@ -512,17 +559,12 @@ def cuts(b, what):
     b.gone(first, disk)
 
 
-def stands(run, still):
-    """The drive answers nothing from now on, or does again."""
-    limits = {"bps-total": 1 if still else 0, "iops-total": 1 if still else 0}
-    run.qmp("qom-set", path="/objects/speed", property="limits", value=limits)
-
-
 def blocked(b):
     disk = b.drive()
     for how in ("goes on", "stopped"):
         name = "blocked-" + how.replace(" ", "-")
-        made, run = web(b, disk, name, seconds=3000) if how == "goes on" else (b.on(name, disk, 3000), None)
+        drive = None if b.a.usb else Served(tempfile.mkdtemp(prefix="rv-nbd-") + "/drive", disk); path = drive and drive.path
+        made, run = web(b, disk, name, seconds=3000, served=path) if how == "goes on" else (b.on(name, disk, 3000, served=path), None)
         if run is None:
             run = made.__enter__(); run.ask("vm start web", timeout=60); run.g.names.append("web"); run.g.login("web"); busy(run, "web")
         try:
@@ -530,7 +572,7 @@ def blocked(b):
             run.begins("vm suspend web"); time.sleep(1.2)
             at = run.ask("vm job")
             if b.a.usb: run.qmp("device_del", id="stick")
-            else: stands(run, True)
+            else: drive.how = "silent" if how == "goes on" else "fails"
             start = time.monotonic(); end = start + 1200
             while "blocked" not in (at := patient(run, "vm job")) and "no job" not in at and time.monotonic() < end: time.sleep(0.3)
             if not ok("the drive is away: the job is blocked, and the machine stands still", "blocked" in at, f"after {time.monotonic() - start:.0f} s" if "blocked" in at else at): continue
@@ -538,7 +580,7 @@ def blocked(b):
             if how == "stopped":
                 said = patient(run, "vm stop web"); ok("vm stop ends it for good", "as if its power went" in said and "outcome unknown until original medium returns" in said, said)
             if b.a.usb: time.sleep(1); run.qmp("device_add", driver="usb-storage", bus="xhci.0", drive="stick", id="stick")
-            else: stands(run, False)
+            else: b.say(f"  ({drive.failed} requests had no other answer)"); drive.how = "well"
             end = time.monotonic() + 900
             while "no job" not in (at := patient(run, "vm job")) and time.monotonic() < end: time.sleep(0.3)
             ok("the drive is back: the job comes to its end", "no job" in at, at)
@@ -551,6 +593,7 @@ def blocked(b):
                 ok("web is suspended", "web: suspended" in left, left); must(run, "vm resume web", "resumed vm web"); c = run.counts("web"); ok("and goes on", c[1] == 0, c)
         finally:
             made.__exit__(None, None, None)
+            if drive: drive.ends(); os.rmdir(os.path.dirname(path))
     b.gone(disk)
 
 

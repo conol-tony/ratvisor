@@ -6365,6 +6365,8 @@ fn load_header(hw: &Hw, task: &mut Task, disks: &mut Disks) -> u64
 fn load_profile(hw: &Hw, config: &Config, task: &Task, disks: &mut Disks) -> u64
     requires { specs.Orderly disks.old }
     ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    // What was compared is what the image has, with the header's checksum.
+    ensures checked { result ≡ 0 → (sum : ℕ) × specs.SumRead disks.old.volumes task.now.image.id 8 8 512 sum × (specs.crc_end sum ≡ get_or task.now.image.crcs 0 0) }
 {
     if !get_state(disks, hw, task.image.id, AT_PROFILE, 8) {
         return or_lost(disks, BAD_STATE);
@@ -6610,6 +6612,13 @@ fn load_part(hw: &mut Hw, config: &Config, layout: &Layout, task: &mut Task, dis
     ensures memory {
         result ≡ 10 → task.old.fork.size ≤ done → task.old.image.at ≡ 0 → specs.crc_end task.old.image.crc ≡ get_or task.old.image.crcs 3 0
     }
+    // So had the processors' records, before any of them is given to its processor, and once more when all of them were.
+    ensures records {
+        result ≡ 10 → task.old.fork.size ≤ done → task.old.image.at ≡ 65 → specs.crc_end task.old.image.crc ≡ get_or task.old.image.crcs 1 0
+    }
+    ensures again { result ≡ 0 → specs.crc_end task.old.image.crc ≡ get_or task.old.image.crcs 1 0 }
+    // And the devices that it has now are the ones whose checksum `load_devices` saw.
+    ensures devices { result ≡ 0 → specs.SumRead disks.old.volumes task.old.image.id 1040 74 4736 task.old.image.part }
 {
     let vm = task.fork.to;
     let id = task.image.id;
@@ -6634,6 +6643,13 @@ fn load_part(hw: &mut Hw, config: &Config, layout: &Layout, task: &mut Task, dis
         return GOES_ON;
     }
     if at <= 128 {
+        // Before the first is given to its processor, all of them had the header's checksum; and so they must have when they were read for that.
+        if at == 65 {
+            if crc_end(task.image.crc) != task.image.crcs[1] {
+                return BAD_STATE;
+            }
+            task.image.crc = CRC_START;
+        }
         let k = (at - 1) % 64;
         if !get_state(disks, hw, id, AT_RECORDS + k * RECORD_SECTORS, RECORD_SECTORS) {
             return or_lost(disks, BAD_STATE);
@@ -6655,14 +6671,11 @@ fn load_part(hw: &mut Hw, config: &Config, layout: &Layout, task: &mut Task, dis
                 return BAD_STATE;
             }
         }
-        if k == 63 {
-            if crc_end(task.image.crc) != task.image.crcs[1] {
-                return BAD_STATE;
-            }
-            task.image.crc = CRC_START;
-        }
         task.image.at = at + 1;
         return GOES_ON;
+    }
+    if crc_end(task.image.crc) != task.image.crcs[1] {
+        return BAD_STATE;
     }
     if !get_state(disks, hw, id, AT_DEVICES, USED_SECTORS) {
         return or_lost(disks, BAD_STATE);
