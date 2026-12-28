@@ -8701,6 +8701,7 @@ fn begin_job(hw: &mut Hw, shell: &mut Shell, kind: u64, source: u64, plan: Plan,
     ensures { (hw.new ≡ hw.old) × specs.Fine shell.new }
     ensures only { specs.OnlyJob (record shell.old { told = shell.new.told }) shell.new }
     ensures begun { (shell.new.job ≡ shell.old.job) ⊎ specs.JobBegun shell.old.job shell.new.job }
+    ensures kind { (shell.new.job ≡ shell.old.job) ⊎ (shell.new.job.kind ≡ kind) }
 {
     let whose = if source < 64 { source + 1 } else { 0 };
     let target = if plan.slot < 64 && kind != JOB_SUSPEND { plan.slot + 1 } else { 0 };
@@ -9110,6 +9111,7 @@ fn look_at_images(hw: &mut Hw, vms: &Vms, graph: &Graph, disks: &mut Disks, byte
     requires { specs.Orderly disks.old × (disks.old.volumes.mounted ≡ true) × (len ≤ 96) }
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
     ensures kind { (kind.old ≡ 0) → kind.new ≤ 8 }
+    ensures live { (kind.old ≡ 0) → (kind.new ≢ 0) → (types.LIVE_SAVE ≡ true) × ((kind.new ≤ 3) ⊎ (kind.new ≡ 6)) }
 {
     let end = word_end(bytes, len, word_start(bytes, len, 0));
     let end1 = word_end(bytes, len, word_start(bytes, len, end));
@@ -9173,6 +9175,7 @@ fn deletes_sealed(hw: &Hw, disks: &mut Disks, bytes: &[u8; 96], len: usize, cmd:
     ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
     ensures same { cmd ≢ 12 → disks.new ≡ disks.old }
     ensures there { result < 64 → disks.new.volumes.mounted ≡ true }
+    ensures live { result < 64 → types.LIVE_SAVE ≡ true }
 {
     if !LIVE_SAVE || cmd != CMD_STOR_DELETE {
         return 64;
@@ -9203,6 +9206,10 @@ fn obey_drive(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks
           × (shell.new.screen ≡ shell.old.screen) × (shell.new.typed ≡ shell.old.typed) × (shell.new.past ≡ shell.old.past)
     }
     ensures job { (shell.new.job ≡ shell.old.job) ⊎ specs.JobBegun shell.old.job shell.new.job }
+    // **A build without the live clone begins none, and one without suspend begins no suspend, resume, restore or discard.**
+    ensures off {
+        (shell.new.job ≡ shell.old.job) ⊎ (shell.new.job.kind ≡ 4 → types.LIVE_FORK ≡ true) × ((shell.new.job.kind ≤ 3) ⊎ (shell.new.job.kind ≡ 6) → types.LIVE_SAVE ≡ true)
+    }
     ensures gone { specs.Disconnected shell.old.vms shell.new.vms fours.new sixes.new }
     ensures connections { cmd ≢ 47 → specs.StaysConnected shell.new.vms fours.old fours.new sixes.old sixes.new }
     ensures formats {
