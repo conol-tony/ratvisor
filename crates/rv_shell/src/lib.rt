@@ -6460,6 +6460,19 @@ fn save_step(hw: &mut Hw, config: &Config, layout: &Layout, trial: &mut Graph, v
         (vms.new ≡ vms.old) ⊎ (disks.old.volumes.mounted ≡ true) × specs.SuspendedBy disks.old.volumes.work.old.graph (task.old.plan.slot % 64) task.old.image.id
     }
     ensures has { phase ≡ 6 → result ≡ 0 → specs.SuspendedBy disks.new.volumes.work.old.graph (task.new.plan.slot % 64) task.new.image.id }
+    // What is counted as saved is what the machine had there while it stood still, the drive has it, and the checksum went on by just that;
+    ensures copied {
+        phase ≡ 5 → result ≡ 12 → specs.Quiet hw.new.share task.old.fork.from
+          × specs.WindowSaved hw.new task.old.fork disks.old.volumes disks.new.volumes job.old.done task.old.image.crc task.new.image.crc
+    }
+    // the checksum of all of it is the one that the header will have;
+    ensures summed { phase ≡ 5 → result ≡ 0 → get_or task.new.image.crcs 3 0 ≡ specs.crc_end task.old.image.crc }
+    // and the machine is suspended only by a generation that has the image with this header, and with these checksums.
+    ensures ready {
+        phase ≡ 6 → result ≡ 0 → (task.new.image ≡ task.old.image) × (((get_or disks.old.volumes.work.old.graph (64 + task.old.plan.slot % 64 * 64 + 6) 0 ≡ 1)
+            × (get_or disks.old.volumes.work.old.graph (64 + task.old.plan.slot % 64 * 64 + 7) 0 ≡ task.old.image.id))
+          ⊎ specs.ImageReady disks.old.volumes disks.new.volumes task.old.image.crcs)
+    }
 {
     if phase == UNDOING || phase > PUBLISH && task.why != 0 {
         return save_undo(hw, vms, task, disks);
@@ -7337,10 +7350,15 @@ fn drop_step(hw: &Hw, trial: &mut Graph, task: &mut Task, disks: &mut Disks, pha
     ensures done { result ≡ 0 → disks.new.volumes.mounted ≡ true }
     // The inventory stays what it is until then.
     ensures only { phase ≡ 4 → disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph }
-    ensures read { phase ≡ 4 → result ≡ 0 → task.old.plan.vol < 64 → specs.AllRead task.new.image }
+    ensures read { phase ≡ 4 → result ≡ 0 → task.old.plan.vol < 128 → specs.AllRead task.new.image }
     ensures checked {
-        phase ≡ 6 → result ≡ 0 → task.old.plan.vol < 64
+        phase ≡ 6 → result ≡ 0 → task.old.plan.vol < 128
           → (get_or disks.old.volumes.work.old.graph (64 + task.old.source % 64 * 64 + 6) 0 ≡ 2) ⊎ specs.AllRead task.old.image
+    }
+    // **What is dropped with its state was read to the last word, and had the checksums of its header**: of the state `s` it is known how far that is, from one step to the next.
+    ensures sums {
+        (s : ℕ → ℕ) → specs.HasState disks.old.volumes task.old.image.id s → phase ≡ 4 → task.old.plan.vol < 128 → (1 ≤ task.old.image.at → specs.ReadTo s task.old.image)
+          → (result ≡ 10 → specs.ReadTo s task.new.image) × (result ≡ 0 → specs.Whole s task.new.image)
     }
 {
     if !disks.volumes.mounted {
@@ -7356,6 +7374,10 @@ fn drop_step(hw: &Hw, trial: &mut Graph, task: &mut Task, disks: &mut Disks, pha
             return if went == WENT { GOES_ON } else { went };
         }
         let went = read_on(hw, task, disks);
+        if went != GOES_ON {
+            // It was a machine's memory.
+            fork_wipe(&mut disks.volumes.work.words);
+        }
         return if went == WENT && !disks.volumes.mounted { LOST_DRIVE } else { went };
     }
     if phase != PUBLISH {
@@ -7734,34 +7756,49 @@ fn cut_power(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &Disks)
     requires {
         specs.Fine shell.old × specs.Linked hw.old shell.old.vms × specs.LayoutFits (specs.layout_of layout.now)
           × specs.PoolIs shell.old.vms layout.now.pool layout.now.pool_end
-          × ((shell.old.job.kind ≡ 4) ⊎ (shell.old.job.kind ≡ 1)) × (shell.old.job.phase ≡ 12)
+          × (1 ≤ shell.old.job.kind) × (shell.old.job.kind ≤ 4) × (shell.old.job.phase ≡ 12)
     }
     ensures { specs.ShareOnly hw.old hw.new × specs.Fine shell.new × specs.Linked hw.new shell.new.vms }
     ensures only {
         shell.new ≡ record shell.old {
-          vms = shell.new.vms; job = shell.new.job; task = record shell.old.task { kind = shell.new.task.kind; over = shell.new.task.over }
+          vms = shell.new.vms; job = shell.new.job; task = record shell.old.task { kind = shell.new.task.kind; over = shell.new.task.over; why = shell.new.task.why }
         }
     }
     ensures pool { specs.SamePool shell.old.vms shell.new.vms }
     ensures stopped { (i : ℕ) → i < 64 → specs.SameOrStopped shell.old.vms shell.new.vms i }
     // **The job is over only with its machine stopped, and without its drive.**
-    ensures over { (shell.new.job ≡ shell.old.job) ⊎ specs.GivenUp shell.old.job shell.new.job shell.new.vms disks.now }
+    ensures over { (shell.new.job ≡ shell.old.job) ⊎ specs.Cancelled shell.old.job shell.new.job ⊎ specs.GivenUp shell.old.job shell.new.job shell.new.vms disks.now }
     // And no copy of it runs that no job would look after.
-    ensures copy { shell.new.job ≢ shell.old.job → shell.old.job.kind ≡ 4 → get_or shell.new.vms.state (shell.old.task.plan.slot % 64) 0 ≢ 2 }
+    ensures copy { shell.new.job.kind ≢ shell.old.job.kind → shell.old.job.kind ≡ 4 → get_or shell.new.vms.state (shell.old.task.plan.slot % 64) 0 ≢ 2 }
 {
-    if shell.job.source == 0 {
+    let loads = shell.job.kind == JOB_RESUME || shell.job.kind == JOB_RESTORE;
+    let whose = if loads { shell.job.target } else { shell.job.source };
+    if whose == 0 {
         return;
     }
-    let vm = shell.job.source - 1;
-    if vm >= 64 || shell.vms.state[vm as usize] != RUNNING {
+    let vm = whose - 1;
+    if vm >= 64 || shell.vms.state[vm as usize] != (if loads { STOPPED } else { RUNNING }) {
+        return;
+    }
+    if loads && disks.volumes.mounted {
+        put_text(hw, b"job busy: vm job says what it does\r\n");
         return;
     }
     let to = (shell.task.plan.slot % 64) as usize;
     let copies = shell.job.kind == JOB_FORK && to as u64 != vm && shell.vms.state[to] == STOPPED;
-    // The copy first, as it may have what the other one's processors are asked with.
-    let quiet = !copies || drained(&disks.slots, to as u64) && rv_vm::stop(hw, to as u64);
-    if !quiet || !drained(&disks.slots, vm) || !rv_vm::stop(hw, vm) {
+    // What may say no without a change is asked first: a copy that was stopped has no place for its processors any more, and can't become one.
+    if !drained(&disks.slots, vm) || copies && !drained(&disks.slots, to as u64) {
         put_text(hw, b"not stopped: source not quiet\r\n");
+        return;
+    }
+    // The copy first, as it may have what the other one's processors are asked with.
+    let quiet = !copies || rv_vm::stop(hw, to as u64);
+    if !quiet || !rv_vm::stop(hw, vm) {
+        put_text(hw, b"not stopped: source not quiet\r\n");
+        if shell.task.why == 0 {
+            shell.task.why = IT_ENDED;
+        }
+        let _ = cancel_job(&mut shell.job);
         return;
     }
     mark(&mut shell.vms, vm as usize, STOPPED);
@@ -7775,6 +7812,10 @@ fn cut_power(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &Disks)
     }
     if copies {
         clear_place(hw, layout, &mut shell.vms, to);
+    }
+    if shell.job.kind != JOB_FORK {
+        // It may be in an image by now, or have come from one: what is in memory is no machine's.
+        clear_place(hw, layout, &mut shell.vms, vm as usize);
     }
     end_job(&mut shell.job);
     shell.task.kind = 0;
@@ -7808,14 +7849,14 @@ fn typed_command(typed: &Line, rest: &mut usize) -> usize
 /// Whether what is typed is the one stop that can be while there is a job: `vm stop` of the machine that a clone or a save which is blocked has, and nothing more.
 fn cuts_power(shell: &Shell) -> bool
     requires { specs.Fine shell.now }
-    ensures { result ≡ true → ((shell.now.job.kind ≡ 4) ⊎ (shell.now.job.kind ≡ 1)) × (shell.now.job.phase ≡ 12) }
+    ensures { result ≡ true → (1 ≤ shell.now.job.kind) × (shell.now.job.kind ≤ 4) × (shell.now.job.phase ≡ 12) }
     ensures typed {
         result ≡ true → specs.Pair shell.now.typed.bytes shell.now.typed.len specs.the_word_vm specs.the_word_stop
           × specs.ArgsOne shell.now.typed.bytes shell.now.typed.len
     }
-    ensures its { result ≡ true → specs.vm_first shell.now.vms shell.now.typed.bytes shell.now.typed.len + 1 ≡ shell.now.job.source }
+    ensures its { result ≡ true → specs.vm_first shell.now.vms shell.now.typed.bytes shell.now.typed.len + 1 ≡ specs.whose_power shell.now.job }
 {
-    if shell.job.kind != JOB_FORK && shell.job.kind != JOB_SUSPEND || shell.job.phase != BLOCKED {
+    if shell.job.kind == 0 || shell.job.kind > JOB_FORK || shell.job.phase != BLOCKED {
         return false;
     }
     let len = shell.typed.len;
@@ -7825,7 +7866,9 @@ fn cuts_power(shell: &Shell) -> bool
     }
     let end = word_end(&shell.typed.bytes, len, start);
     let vm = resolve_vm(&shell.vms, &shell.typed.bytes, start, end);
-    word_start(&shell.typed.bytes, len, end) == len && vm < 64 && vm + 1 == shell.job.source && shell.vms.state[vm as usize] == RUNNING
+    let loads = shell.job.kind == JOB_RESUME || shell.job.kind == JOB_RESTORE;
+    let whose = if loads { shell.job.target } else { shell.job.source };
+    word_start(&shell.typed.bytes, len, end) == len && vm < 64 && vm + 1 == whose && shell.vms.state[vm as usize] == (if loads { STOPPED } else { RUNNING })
 }
 
 /// Whether what is typed is `stor recover`, and nothing more, while a job waits for its drive.

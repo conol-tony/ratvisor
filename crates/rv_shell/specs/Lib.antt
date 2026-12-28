@@ -2173,15 +2173,19 @@ OnDrive old new had has = (old.job.kind ≡ 0) × (new.attached ≡ old.attached
   × (Pair old.typed.bytes old.typed.len the_word_stor the_word_format → new.told ≡ 0 → had.volumes.mounted ≡ false
       → AnywayOrZeros old.typed.bytes old.typed.len (disk_of had.volumes).now)
 
+-- Whose power `vm stop` cuts while a job is blocked, by its place and one more: the machine that is copied or saved, or the one that is to come back.
+abbrev pub whose_power : Job → ℕ
+whose_power j = cond (eqb j.kind 2 || eqb j.kind 3) j.target j.source
+
 -- A clone or a save that was blocked is over, with its machine stopped, while the drive that it waited for is still away.
 unfoldable pub GivenUp : Job → Job → Vms → Disks Token Medium → Type 0
-GivenUp old new v has = (old.phase ≡ 12) × ((old.kind ≡ 1) ⊎ (old.kind ≡ 4)) × (new.kind ≡ 0) × (new.generation ≡ old.generation)
-  × (has.volumes.mounted ≡ false) × (1 ≤ old.source) × (get_or v.state (old.source - 1) 0 ≡ 1)
+GivenUp old new v has = (old.phase ≡ 12) × (1 ≤ old.kind) × (old.kind ≤ 4) × (new.kind ≡ 0) × (new.generation ≡ old.generation)
+  × (has.volumes.mounted ≡ false) × (1 ≤ whose_power old) × (get_or v.state (whose_power old - 1) 0 ≡ 1)
 
 -- The line had to wait, and nothing came of it but the answer; or it was the power of a blocked job's machine. Some machines may have ended just before.
 unfoldable pub Held : Shell → Shell → Disks Token Medium → Disks Token Medium → Type 0
 Held old new had has = ((old.job.kind ≢ 0) ⊎ (old.pending ≡ true)) × (new.told ≡ 4) × (has ≡ had) × (new.ways ≡ old.ways)
-  × (64 ≤ new.attached) × ((i : ℕ) → i < 64 → SameOrStopped old.vms new.vms i) × ((new.job ≡ old.job) ⊎ GivenUp old.job new.job new.vms has)
+  × (64 ≤ new.attached) × ((i : ℕ) → i < 64 → SameOrStopped old.vms new.vms i) × ((new.job ≡ old.job) ⊎ Cancelled old.job new.job ⊎ GivenUp old.job new.job new.vms has)
 
 -- While there is a job no key changes a disk, a volume or a way in, and no machine but one that ends by itself.
 abbrev pub Frozen : Shell → Shell → Disks Token Medium → Disks Token Medium → Type 0
