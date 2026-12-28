@@ -69,7 +69,7 @@ except as the table says.
 | 3 | restore | 1 reserve, 4 stage, 5 copy, 6 publish, 8 clean, 9 release |
 | 4 | fork | 1 reserve, 2 park, 3 sync, 4 stage, 5 copy, 6 publish, 9 release, 10 identity |
 | 5 | cold copy | 1 reserve, 3 sync, 4 stage, 6 publish, 8 clean |
-| 6 | discard | 6 publish, 8 clean |
+| 6 | discard | 4 check, 6 publish, 8 clean |
 | 7 | recover | 6 publish, 8 clean |
 | 8 | upgrade | 4 stage, 6 publish |
 
@@ -108,12 +108,12 @@ runs, is there too, but no command begins it while `LIVE_FORK` in `rv_shell` is 
 | 1 | 4 | the state's volume, all zeros, and a clone of the disk as it is at the cut |
 | 1 | 5 | the profile, the processors' records and the devices, each with its checksum; then the memory, 128 KiB a step, all of it: a window of zeros is written as any other |
 | 1 | 6 | the header, and in the same generation that the image is ready and that the machine is suspended by it |
-| 1 | 7, 8 | the machine is stopped, its memory is cleared, and its place in memory is free |
+| 1 | 7, 8 | the drive is asked once more whether it has the machine as suspended by this image; then the machine is stopped, its memory is cleared, and its place in memory is free. Without the drive the job is blocked here |
 | 2, 3 | 1 | the header, the clock's rate, the profile, the devices and the network are compared with what is here; then the machine has its memory and a place for each processor; for kind 3 with a disk, BUILD of a branch |
 | 2, 3 | 4, 5 | the branch is made; the memory is read, and its checksum compared; the records twice: once for their checksum, once to give each to its processor; the devices; the cut that the clock goes on from |
 | 2 | 6 | in one generation the machine is an ordinary one again, **its image is gone**, and the image's volumes are to be removed |
 | 3 | 6 | the machine is there, on the branch; the image stays as it is |
-| 2, 3 | 8, 9 | nothing is pending; the place's words, the gate and the processors, in this order. For another machine than the one that was saved there is the question of kind 4's phase 10, in phase 9 |
+| 2, 3 | 8, 9 | nothing is pending; the place's words, the gate and the processors, in this order. For another machine than the one that was saved there is the question of kind 4's phase 10, in phase 9. Before its first step phase 9 looks at the drive's inventory, and is blocked without it |
 | 6 | 4 | for a suspended machine's own disk: **all of its image is read**, 128 KiB a step, and each of its checksums compared. One that nobody could go on from stays, and so does the disk. For an image: nothing |
 | 6 | 6, 8 | the image is gone from the inventory, or a suspended machine's own disk is; then the volumes are |
 | 7 | 6, 8 | BUILD becomes CLEAN; the volume is taken away and nothing is pending |
@@ -135,14 +135,23 @@ runs, is there too, but no command begins it while `LIVE_FORK` in `rv_shell` is 
 * **A clone that is given up**: before phase 6 the copy is stopped first and then the machine goes on, and what was made is taken back. From phase 6 on
   the copy stays, stopped, with its definition and its disk, and the machine goes on. If a processor does not answer, the job is blocked and both stay as they are. The one command that can
   change that is `vm stop` of the machine that was to be copied, with nothing typed after its name: that is a cut of its power, and it never goes on from where it was.
-* **`vm stop` of a blocked job's machine ends the job if the drive is away.** The copy's place is stopped and cleared first, then the machine is stopped, and there is no job any more: other commands are taken at once, but none that the
-  inventory has to keep until that very drive is there again. `stor recover` settles then what the drive has of it. If the drive is there, and it is a processor that does not answer, the job goes on to its end by itself.
-* **`stor recover` while a job is blocked** has its drive looked for at once. The job goes on then, and nothing is recovered beside it. Every other command says `job busy`.
+* **`vm stop` of a blocked job's machine ends the job if the drive is away.** For kinds 1 and 4 that is the machine that is saved or copied; for kinds 2 and 3 it is the one that is to come back, which does not
+  run yet. An open request of the machine, or of the copy, is looked for first: then the answer is `not stopped: source not quiet`, and nothing was changed. After that the copy is stopped, and then the machine. If a processor does not leave one
+  of them, the answer is the same, but the copy has no place for its processors any more: the job is given up, and takes back what it made. Only when both are stopped *and* the drive is away is the copy's memory cleared, and that of a machine
+  that was saved or was to come back too, as it may be in an image by now; a start gives it memory again. A machine that was copied keeps its place in memory, stopped. Then there is no job any more: other commands are taken at once, but none that
+  the inventory has to keep until that very drive is there again. `stor recover` settles then what the drive has of it. If the drive is there, the machine is stopped, its memory stays, and the job goes on to its end by itself;
+  for kinds 2 and 3 nothing is stopped then, and the answer is `job busy`. A restore under a new name whose machine has no place yet has no name to type here: it holds nothing, and can only be waited for.
+* **`stor recover` while a job is blocked and its drive is away** has that looked for at once. The job goes on then, and nothing is recovered beside it. If the drive is there, or the job is not blocked, it says `job busy`, as every other
+  command does but the ones that only ask (`vm list`, `vm job`, `net status`, `net list`, `system usb`, `system report` and the help), `vm console` of a machine that the job does not have, and `vm cancel`.
+* **What a job read or wrote is in the work buffer** (`Volumes.work`), and is wiped before the job is over, also when it is taken back. After a power cut that ends a job without its drive it is not: it stays in
+  ratvisor's own memory, which no machine sees, until something else is read or written by way of it.
 * **What a copy has in its ring to send is not its own.** Its memory is the other one's as that was at the cut, and that one sends what it had put in. So as many of the copy's descriptors as were waiting then go back to its driver unsent
-  (`send_from_here`), and the first that leaves is one that it put in itself. A reset of the ring ends that. The same holds for a machine that a restore makes, but not for a resume, which is the machine itself.
+  (`send_from_here`), and the first that leaves is one that it put in itself. A reset of the ring ends that. The same holds for a machine that a restore makes, but not for a resume, nor for a restore that brings back the very machine that
+  was saved (`own`), which sends them itself. The count is in no image: it is made anew from the memory that was read.
 * **A save that is given up** before phase 6 lets the machine go on from the cut, and what was made is taken back. From phase 6 on it is suspended, whatever comes, and what is left of it in
   memory only goes away. **A resume or a restore that is given up** before phase 6 stops what there is of the machine; the image is as it was. After phase 6 a machine that did not
   go on is there, stopped, with its disk as it was at the cut; old memory is never put on a disk that went on.
+* **A save that is given up although the drive has it** ends as a save: the inventory is what counts. If the machine's power was cut in between, it is stopped, its memory was cleared then, and phase 7 has nothing left to do.
 * **A drive that is gone while a machine is saved**: the machine stands still and the job is blocked. The drive comes back, and `stor recover` has it looked for at once: the job ends as the inventory says.
   Or `vm stop` of that one machine, which is a cut of its power and the end of the job. It is done only when no processor is in it, no request of it is open, and nothing of it is offered to anybody, else
   the answer is `source not quiet`; and the machine never goes on from the cut after it. Whether there is an image is what the drive says when it is back.
