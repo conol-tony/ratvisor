@@ -86,14 +86,22 @@ except as the table says.
 
 `vm clone VM NEW cold` (also without `cold` if the machine is stopped), `stor recover` and `stor upgrade` are jobs of kinds 5, 7 and 8. The command looks at
 all that can be known at once, says why not, or `job N has begun: vm job shows it`; what became of it is said above the prompt when it is over, and
-not in the middle of a machine's console. **No command says that something was made before the drive has it.** The other kinds that suspend, resume, restore or fork are
-admitted by nobody yet; one that were would wait in phase 12 at its first step.
+not in the middle of a machine's console. **No command says that something was made before the drive has it.** Kind 4, `vm clone VM NEW` of a machine that
+runs, is there too, but no command begins it while `LIVE_FORK` in `rv_shell` is false: the answer is the one of before. The kinds that suspend, resume and
+restore are admitted by nobody yet; one that were would wait in phase 12 at its first step.
 
 | Kind | Phase | Done |
 |---|---|---|
 | 5 | 1 | the inventory says that a volume is being made (BUILD), with the source's binding and two new IDs. Without a disk: nothing |
 | 5 | 3, 4 | what was written to the volumes is flushed; the volume is made; the whole change is checked, so that phase 6 can fail by the drive only |
 | 5 | 6, 8 | the new machine, stopped and with a binding of its own, is published, and BUILD with it is over |
+| 4 | 1 | the copy has its slot, its memory and a place for each processor (`fork_reserve`), all of it closed and nothing of it running; then BUILD as for kind 5; then the machine's guest is asked whether it can take another identity (status 2) |
+| 4 | 2 | the machine is parked, what it asked of the drives is ended, and it is cut (`fork_hold`) |
+| 4 | 3, 4 | as for kind 5, with the disk as it is at the cut |
+| 4 | 5 | each processor's record is taken out once, to see that it can be; then the memory, 128 KiB a step (`fork_copy`) |
+| 4 | 6 | as for kind 5, but the machine's definition says that it is there and stopped; then it gets its port and its disk |
+| 4 | 9 | the devices, then processor by processor its record (`fork_fill`); the copy gets a new owner's words, is asked with status 3, and its gate is `FRESH`; the copy goes on, and then the machine (`fork_go`) |
+| 4 | 10 | the copy's guest said for this challenge and this owner that it is done: its gate opens |
 | 7 | 6, 8 | BUILD becomes CLEAN; the volume is taken away and nothing is pending |
 | 8 | 4, 6 | the volumes are flushed; sectors 1 and 0 are written |
 
@@ -104,8 +112,16 @@ admitted by nobody yet; one that were would wait in phase 12 at its first step.
 * A drive that does not answer blocks the job (12). It is looked for once a second, and has to be the same one. If the job was before phase 6, it is
   taken back then, since nobody knows how far it came; from phase 6 on the inventory is read, and the phase is done again only if the change is not there.
 * If it cannot be taken back the inventory still says BUILD or CLEAN, the machines go on, and `stor recover` ends it later, after a restart too.
-* **For kinds 1–4**: phases 2, 9 and 10 have no step yet. Whoever adds them reserves the destination's place (`hold` of its gate and `adopt`'s words) in phase 1,
-  before anything is parked; `settle_places` lets go of a held place as soon as the machine in it does not run, so the job has to hold it by its own words.
+* **The order for a copy of a machine that runs**: its room (slot, memory, places) before anything stands still; then `park`; and a mailbox only when the machine's
+  processor has given its record out of it. So one that has no room is refused while everything runs, and no import is asked for while an export is not answered.
+  Phase 9 does that for one processor in one step: out, `set_aside`, `adopt`, in. The record is not kept from turn to turn: nothing of a parked processor
+  changes, so it is taken out again where it is put in.
+* **Who holds a place**: the places of both machines of a job of kinds 1–4 are the job's as long as it is there (`stands`). `settle_places` neither lets go of
+  their gates nor opens them. After the job a held place is let go as any other: once the machine in it does not run.
+* **A clone that is given up**: before phase 6 the copy is stopped first and then the machine goes on, and what was made is taken back. From phase 6 on
+  the copy stays, stopped, with its definition and its disk, and the machine goes on. If a processor does not answer, the job is blocked and both stay as they are. The one command that can
+  change that is `vm stop` of the machine that was to be copied: that is a cut of its power, and it never goes on from where it was.
+* **Limits in time** end only a question to a guest: 5 s for `ready`, 25 s for `done`. The first refuses the clone, the second stops the copy.
 
 ## Shared words
 
@@ -115,7 +131,8 @@ the `.fill` are one number, changed together.
 | Words | Of | What |
 |---|---|---|
 | 0–511, 512–1023, 1024–1535 | `rv_vm` | each processor's order, where it is, its APIC ID |
-| 1536–3999 | | free |
+| 1536–2047 | `rv_vm` | of what kind each processor is, as a number from its CPUID (`kind_of`): 0 until it was here |
+| 2048–3999 | | free |
 | 4000, 4002 | `rv_screen` | hidden, dark |
 | 4004, 4005 | `rv_vm` | whose volume is next, keys that came first |
 | 4108 | `rv_net` | whose turn it is to send |
@@ -163,14 +180,16 @@ Only the BSP writes these, except word 5.
 | 49 | `OWNER_GATE` | the generation of the job that the machine stands still for, or 0 |
 | 50 | `OWNER_CUT` | the machine's counter at the cut |
 | 51 | `OWNER_CUT_OF` | the job whose cut that is, or 0 |
-| 52–63 | | reserved for C1, zero |
+| 52–63 | | reserved for the parking, zero |
+
+**Words 48–63 are the parking's** (`park`, `cut`, `reserve`, `set_cut`, `release`, `stop`): the shell never writes them, so a new occupant's words, 1–47, take nothing away of what a job noted there.
 
 A new occupant's words are written in full before its generation, and its generation before anything lets it run.
 The shell does that (`put_place`), from `Vms.owner`: `rv_vm::owner_begin` (below) is the same rule for a job's destination, and the shell does not call it. The machine's gate opens after its words and before `rv_vm::start`;
 if the start fails or does not end, it is shut again. **Why before:** the same processor starts a machine and moves the frames, and moves none in between, so no frame can use
 the gate before `start` has said how it went; the words and the generation are written, and the connections of whoever had the place are ended, before the first
 instruction; and a `start` that never comes back leaves no machine running behind a gate that nobody had looked at. A gate that is held (`held`: a processor did not say that it stopped) is
-not opened by a start, nor by `settle_places`: only `release` ends that, once the machine in the place does not run. A machine that did not start as it should, and may run, keeps its words, and its gate stays shut until
+not opened by a start, nor by `settle_places`: only `rv_net::release` ends that, once the machine in the place does not run and no job has the place. A machine that did not start as it should, and may run, keeps its words, and its gate stays shut until
 it is stopped. A place whose generation is one of the last four gets no new machine and starts none until ratvisor is started again, so none is given out twice.
 A start that fails takes its generation back, although the words had it for that time; no machine ran with it.
 `rv_vm::owner_begin(hw, vm, words)` does the first two: it takes words 1–47 at once, writes them, and then the generation. It
@@ -180,8 +199,19 @@ for a proof that no processor has anything of the machine. The guest is asked by
 ### The job, `job_at(word)`
 
 0 generation, 1 kind, 2 phase, 3 source slot + 1, 4 destination slot + 1, 5 which of the source's processors the cut takes (a bit each),
-6 whether cancel was asked, 7 bytes done, 8 bytes in all, 9 source's owner generation, 10 destination's. 11–63 are reserved.
-Only the BSP writes them. A processor reads the generation first and last.
+6 whether cancel was asked, 7 bytes done, 8 bytes in all, 9 source's owner generation, 10 destination's.
+Only the BSP writes them. A processor reads the generation first and last. `rv_shell` writes 0–10, `rv_vm` the others:
+
+| Word | Name | What |
+|---|---|---|
+| 11, 12 | `HELD_JOB`, `HELD_VM` | the job that has room reserved, and for which slot + 1; or 0 |
+| 13, 14 | `ASIDE_JOB`, `ASIDE_VM` | the job whose machine gave up mailboxes, and its slot + 1; or 0 |
+| 16–31 | `HELD_PLACES` | where each processor of the reserved machine will be |
+| 32–47 | `ASIDE_PLACES` | where each processor is parked whose mailbox was given up |
+| 15, 48–63 | | reserved, zero |
+
+A place is 16 bits, four to a word, `k % 4` from the lowest: 1 + place + 16 × processor, or 0. While word 11 or 13 is not 0 no machine starts, and no other job
+parks or reserves (`job_busy`). `release` and `stop` clear them, the places first and the job last.
 
 ### Mailboxes, `mail_at(k, word)`
 
@@ -190,7 +220,7 @@ One for each virtual processor `k`, 0–63, not for each real one. There is one 
 | Word | Written by | What |
 |---|---|---|
 | 0 | BSP | generation asked for, last of its four |
-| 1 | BSP | order: 0 none, 1 export, 2 import, 3 release, 4 forget |
+| 1 | BSP | order: 0 none, 1 export, 2 import, 3 release, 4 forget. A mailbox gets the second only from `adopt`: once nobody has it, and no call is open in any |
 | 2 | BSP | slot + 1 |
 | 3 | BSP | the real processor + 1 |
 | 4 | that processor | generation answered, last of its two |
@@ -219,7 +249,8 @@ A record (1024 words) goes through words 16–255 in parts, each with a call of 
 * **Each processor compares the job's profile with its own**, to the last word, before it gives or takes anything. Processors of different
   kinds (the P and E cores of a hybrid one) say different things in CPUID, so a machine on both is refused.
   **That stays so in 0.2.0**: no word of the profile is left out or made alike, since a guest may have read it. A machine that is to be saved or cloned while it runs has to be on cores of one kind.
-  `rv_vm::start` takes processors in their order and knows no kinds yet; until it does, such a machine gets the refusal, and goes on running. Cold copies are not concerned.
+  `rv_vm::start` takes processors in their order and knows no kinds; such a machine gets the refusal before anything stands still (`alike`), and goes on running. `reserve` takes places on processors of
+  the shell's kind only, and says `MIXED` if there would be enough but for that. Cold copies are not concerned.
 * A part is taken only for the job, slot, virtual processor and place that the first part of the job named. Any other, or one out of its turn, is refused,
   and then the job has to begin again with part 32. What was staged is wiped.
 * **A job is over when its processors say so.** `stop`, and `start` before it, ask each for part 48 and wait. If one does not answer, `stop` is false,
@@ -385,8 +416,7 @@ The answer to an answer is EAX 1 if it was taken and 0 if not, and zeros in the 
 * The helper reads subleaf 0, then the others, then 0 again, and starts over if anything in it changed.
 * Taking an answer opens no network. It says what the guest claims, and any program in the guest can claim it. What a
   machine may send is decided from the graph alone.
-* **In this revision the status is always 0**, subleaf 0 has the first two registers and zeros, every other
-  subleaf is zeros, and nothing that a guest asks is kept. C1 turns it on.
+* The shell asks with status 2 before a machine is cut for a copy, and with status 3 the copy. A challenge is not the one before.
 
 ## Commands
 
@@ -423,7 +453,9 @@ These are agreed, and their owners write them. A name may get more contracts, bu
 | Owner | Function | For |
 |---|---|---|
 | C1 | `park(hw, vm, generation) -> bool`, `parked(hw, vm, generation) -> bool`, `release(hw, vm, generation)` in `rv_vm` | G1 |
-| C1 | `adopt(hw, layout, vm, base, long, count, generation) -> u64`, `import`, `set_cut(hw, vm, generation, time)`, then `release`: without a cut `release` does nothing. `adopt` is refused while a job has a parked machine, so a fork's destination needs its places before the source is parked | D2, G1 |
+| C3 | `reserve(hw, layout, p, vm, base, long, count, generation) -> u64`: memory, and a place for each processor, for a machine that comes from values. No mailbox, so **before** `park` if there is a machine to park. 0, or why not; then `stop` ends it | D3 |
+| C3 | `adopt(hw, vm, k, generation) -> bool`: the place that is reserved for processor `k` waits for its record. Only if no call is open and nobody has mailbox `k`. Then `import(hw, p, vm, k, generation, r)`; after all of them `set_cut(hw, vm, generation, time)`; then `release`: without a cut it does nothing | D3 |
+| C3 | `fork_reserve`, `fork_hold`, `fork_copy`, `fork_fill`, `fork_go`, `fork_back` on a `Fork`: each does one bounded step and says `FORK_DONE`, `FORK_MORE`, `FORK_COPIED`, `FORK_WAITS`, `FORK_ENDED` or `FORK_STATE` | the shell |
 | C1 | `owner_begin(hw, vm, words) -> u64`, `owner_of(hw, vm) -> u64`: next and present owner generation | G1, N1 |
 | C1 | `identity_ask(hw, vm, status, challenge)`, `identity_said(hw, vm) -> u64` | G1, H1 |
 | C1 | `hw_nic_profile(hw) -> u64` in `rv_hw`: the profile above | P1 |

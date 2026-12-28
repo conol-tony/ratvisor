@@ -27,9 +27,11 @@ REPO = os.path.dirname(HERE)
 
 CALL = "        *typed = input(hw, regs.rcx);\n"
 HOOK = r'''
-/// ONLY FOR tools/vm-park.py: a job for machine 0, in the job's reserved words 20 to 23 (step, generation, when, kind).
-fn park_word(hw: &Hw, at: u64) -> u64 { hw_word_get(hw, job_at(at)) }
-fn park_set(hw: &Hw, at: u64, value: u64) { hw_word_put(hw, job_at(at), value); }
+/// Words that nothing of ratvisor uses (docs/INTERFACES.md, 2048 to 3999).
+const WORDS: u64 = 2100;
+/// ONLY FOR tools/vm-park.py: a job for machine 0, in free shared words, 20 to 23 from WORDS on (step, generation, when, kind).
+fn park_word(hw: &Hw, at: u64) -> u64 { hw_word_get(hw, WORDS + at) }
+fn park_set(hw: &Hw, at: u64, value: u64) { hw_word_put(hw, WORDS + at, value); }
 /// How many of the processors have another clock than the one that the cut is made by, or, once there is a cut, a last time after
 /// it or a first time before it. `first` says whether the first times count.
 fn park_clocks(hw: &Hw, first: bool) -> u64 {
@@ -217,13 +219,18 @@ fn park_round(hw: &mut Hw, config: &Config, layout: &Layout, turns: &mut Turns, 
     wipe(hw, layout, 0);
     if parked(hw, 0, generation) { return 5; }
     // The same generation is no other job's here, as `stop` made the places forget it.
-    let made = adopt(hw, layout, 0, base, size, count, generation);
+    let made = reserve(hw, layout, &p, 0, base, size, count, generation);
     if made != 0 { return 10 + made; }
     if park_copy(hw, layout, 63, aside, 0, base, size) != sum { return 6; }
     if park_copy(hw, layout, 0, base, 63, aside, size) != sum { return 7; }
     wipe(hw, layout, 63);
     if !park_devices(hw, turns, false, &mut few) { return 8; }
     let mut k: u64 = 0;
+    while k < count {
+        if !adopt(hw, 0, k, generation) || adopt(hw, 0, k, generation) { return 26; }
+        k += 1;
+    }
+    k = 0;
     while k < count {
         park_record(hw, layout, kept, k, &mut r, false);
         if k == 0 {
@@ -258,12 +265,13 @@ fn park_round(hw: &mut Hw, config: &Config, layout: &Layout, turns: &mut Turns, 
 '''
 USES = """use rv_hw::{hw_settle, hw_tsc, hw_tsc_khz, hw_vm_at, hw_vm_long, hw_vm_window, hw_word_get, hw_word_put};
 use rv_state::{CRC_START, Profile, Record, devices_check, profile_check};
-use rv_vm::{adopt, cut, cut_time, device_in, device_out, export, import, job_at, owner_at, park, parked, profile, release, released, set_cut, stop, wipe};
+use rv_vm::{adopt, cut, cut_time, device_in, device_out, export, import, owner_at, park, parked, profile, release, reserve, released, set_cut, stop, wipe};
 """
 
-# In rv_vm: what each entry of machine 0 has, in words 24 to 47 of the job: the VMCS's offset, the guest's time at the last entry and at the
+# In rv_vm: what each entry of machine 0 has, in words 24 to 47 from WORDS on: the VMCS's offset, the guest's time at the last entry and at the
 # first since the cut, and the longest between two; and the longest that a processor took over new places.
 PROBE = r'''
+const WORDS: u64 = 2100;
 fn park_probe(hw: &mut Hw, slot: u64)
     requires { specs.ready ≤ hw.old.mode }
 {
@@ -274,18 +282,18 @@ fn park_probe(hw: &mut Hw, slot: u64)
     if hw_vmread(hw, TSC_OFFSET, &mut ahead) != 0 { ahead = 0xbad; }
     let raw = hw_tsc(hw);
     let time = raw.wrapping_add(ahead);
-    hw_word_put(hw, job_at(24 + k), ahead);
-    hw_word_put(hw, job_at(28 + k), time);
-    if hw_word_get(hw, job_at(32 + k)) == 0 { hw_word_put(hw, job_at(32 + k), time); }
-    let before = hw_word_get(hw, job_at(44 + k));
-    if before != 0 && raw > before && raw - before > hw_word_get(hw, job_at(36 + k)) { hw_word_put(hw, job_at(36 + k), raw - before); }
-    hw_word_put(hw, job_at(44 + k), raw);
+    hw_word_put(hw, (WORDS + 24 + k), ahead);
+    hw_word_put(hw, (WORDS + 28 + k), time);
+    if hw_word_get(hw, (WORDS + 32 + k)) == 0 { hw_word_put(hw, (WORDS + 32 + k), time); }
+    let before = hw_word_get(hw, (WORDS + 44 + k));
+    if before != 0 && raw > before && raw - before > hw_word_get(hw, (WORDS + 36 + k)) { hw_word_put(hw, (WORDS + 36 + k), raw - before); }
+    hw_word_put(hw, (WORDS + 44 + k), raw);
 }
 '''
 READY = "    if !ready(hw, local, slot, cycles) {\n        return VMCS_FAILED;\n    }\n"
 TAKES = "            take_over_and_answer(hw, &mut local, &mut saved, config, layout, &mut stage, cpu);\n"
 TAKES_TIMED = "            let began = hw_tsc(hw);\n" + TAKES + """            let took = hw_tsc(hw).wrapping_sub(began);
-            if took > hw_word_get(hw, job_at(40 + cpu % 4)) { hw_word_put(hw, job_at(40 + cpu % 4), took); }
+            if took > hw_word_get(hw, WORDS + 40 + cpu % 4) { hw_word_put(hw, WORDS + 40 + cpu % 4, took); }
 """
 
 GUEST = r'''
