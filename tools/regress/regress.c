@@ -618,7 +618,7 @@ void calls(void *hw, u64 *layout, void *ap, void *turns, void *disks) {
     is("the processor said of what kind it is", kind != 0, 1);
     shared_words[512] = 1;                                            /* and that it is here */
     shared_words[1536] = kind + 1; is("places on another kind are none", R2(ONLY_ROOM, 2, 5), 5); is("which stop ends", R2(STOP, 0, 0), 1); is("nothing is held", held[0] || held[1] || held[5], 0);
-    shared_words[512] = shared_words[1536] = 0; other_kind = kind + 1; called = comes_other; is("nor on one that comes from the firmware and is of another", R2(ONLY_ROOM, 2, 5), 5); called = 0; is("it came", shared_words[512] == 1 && shared_words[1536] == kind + 1, 1); is("stopped too", R2(STOP, 0, 0), 1);
+    shared_words[512] = shared_words[1536] = 0; other_kind = kind + 1; called = comes_other; is("nor on one that comes from the firmware and is of another", R2(ONLY_ROOM, 1, 5), 5); called = 0; is("it came", shared_words[512] == 1 && shared_words[1536] == kind + 1, 1); is("stopped too", R2(STOP, 0, 0), 1);
     shared_words[1536] = kind; for (int i = 0; i < 15; i++) given_words[i] = 77; is("one place is too few", R2(ONLY_ROOM, 2, 5), 2); is("stopped", R2(STOP, 0, 0), 1); for (int i = 0; i < 16; i++) given_words[i] = 0;
     for (int k = 0; k < 2; k++) given_words[FIRST + k] = order[k];
     is("room", R2(ONLY_ROOM, 2, 5), 0); is("for this job", held[0], 5); is("for this one", held[1], other + 1); is("it is closed", shared_words[t_place(0, other, 49)], 5);
