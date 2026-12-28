@@ -4661,8 +4661,9 @@ rv_shell ¦ may-start-suspended ¦     if bank[at + 6] != 0 {⏎        put_text
 rv_shell ¦ may-start-pending ¦     if bank[12] != 0 && (bank[16] == vm + 1 || bank[19] == vm + 1) { ¦     if bank[12] != 0 && bank[16] == vm + 1 {
 # The graph in use is not the one that was checked: the new one is left out.
 rv_shell ¦ follow-graph-stays ¦     graph_put(&mut shell.wires.graph, &shell.trial);⏎    // `all_good` ¦     // `all_good`
-# Outside the proofs: that a drive which does not answer is asked. `system boot` leaves without knowing that what was written is kept.
-~rv_shell ¦ boot-unflushed ¦         if !kept_all(hw, disks) { ¦         if false {
+# Outside the proofs: that a drive which does not answer is asked. `system boot` leaves without knowing that what was written is kept. The compiled test (`tools/test-regress.sh`)
+# has a drive that does not answer, and sees that the disk is booted all the same.
+~rv_shell ¦ boot-unflushed ¦     if !disks.volumes.usable && !disks.volumes.mounted && disks.volumes.seal.area == 0 {⏎        return true; ¦     if !disks.volumes.usable || !disks.volumes.mounted || disks.volumes.seal.area == 0 {⏎        return true;
 # Outside the proofs: which card there is. An uplink goes on with another card than the one that its inventory names.
 ~rv_shell ¦ uplink-other-card ¦ disks.volumes.work.graph[6220] != profile_now(hw) { ¦ false {
 
