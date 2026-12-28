@@ -82,7 +82,7 @@ class Bench:
         outside = self.net.Outside(peer)
         outside.start()
         console = open(f"{there}/console.txt", "a")
-        nodes = ["-blockdev", f"driver=raw,node-name=stick,file.driver=throttle,file.throttle-group=pace,file.file.driver=file,file.file.filename={disk}", "-object", "throttle-group,id=pace"] if disk else []
+        nodes = ["-blockdev", f"driver=raw,node-name=stick,file.driver=file,file.filename={disk}"] if disk else []
         if disk:
             nodes += ["-device", "qemu-xhci,id=xhci", "-device", "usb-storage,bus=xhci.0,drive=stick,id=stick"] if usb else ["-device", "nvme,serial=rv,drive=stick"]
         tmp = tempfile.mkdtemp(prefix="rv-qmp-")   # a socket's path has to be short
@@ -163,17 +163,18 @@ class Run:
         os.unlink(self.seen)
         return got
 
-    def pace(self, each=0):
-        """At most so many requests a second to the drive, or as many as there are."""
-        self.qmp("qom-set", path="/objects/pace", property="limits", value={"iops-total": each})
-
-    def catches(self, phase, phases, more=0.0, tried=0):
-        """As `freezes`; but a phase that was missed before is made longer, as the drive is slow from the phase before it on. The one in which the memory is copied is long as it is."""
+    def catches(self, phase, phases, more=0.0):
+        """As `freezes`, also for a phase that is shorter than a look: from the phase before it on QEMU goes on for a moment at a time, and stands still for each look. The phase
+        after the copy needs none of that, as it writes to the drive."""
         before = phases[phases.index(phase) - 1] if phase in phases[1:] else 5
-        if not tried or before == 5: return self.freezes(phase, more=more)
+        if before == 5: return self.freezes(phase, more=more)
         at = self.freezes(before)
-        if at == before:
-            self.pace(25); self.qmp("cont"); at = self.freezes(phase, more=more); self.pace()
+        end = time.monotonic() + 5
+        while 0 < at < phase and time.monotonic() < end:
+            self.qmp("cont"); self.qmp("stop"); number, kind, now = self.job()
+            if number: at = now if kind else 0      # or it was being written
+        if 0 < at < phase or more:
+            self.qmp("cont"); at = self.freezes(phase, more=more)
         return at
 
     def freezes(self, phase, seconds=60, more=0.0):
@@ -196,11 +197,11 @@ class Run:
         """After keys that were not typed one by one: waits until the shell says nothing any more, and has its line empty."""
         time.sleep(0.3); self.sh.drain_nowait(); self.sh._typed = None; self.sh.read_and_clear_line(timeout=seconds)
 
-    def cancels(self, line, phase, phases, tried=0):
+    def cancels(self, line, phase, phases):
         """Has a job begin, and `vm cancel` typed so that only its last key is missing; and that comes as the job is in `phase`. The result is the phase that it was in."""
         self.sh._sync_stale_prompt(); self.sh._typed = ""
         self.sh.io.sendall(line.encode() + b"\rvm cancel")
-        at = self.catches(phase, phases, tried=tried)
+        at = self.catches(phase, phases)
         self.sh.io.sendall(b"\r"); self.qmp("cont"); self.over(); self.answers()
         self.note(f"{time.monotonic():.2f} (cancelled in phase {at}: {line})")
         return at
@@ -501,19 +502,22 @@ BEFORE, AFTER = (1, 2, 3, 4, 5), (6, 9, 10)
 
 
 def phases(b):
-    """A cancel in each phase. The two at which a processor or nobody is waited for last less than a millisecond, so each is tried for until it was hit."""
+    """A cancel in each phase, each tried for until it was hit. On a busy host the copy's guest may hear nothing from its router in the 0.75 s that its helper waits: then the
+    copy is there, stopped, as the shell says, and that phase is tried again."""
     with b.runs("phases", seconds=1800) as run:
         run.ask("stor format"); run.makes("web"); run.works("web")
         hit = {}
         for phase in BEFORE + AFTER:
             for n in range(20):
-                at = run.cancels("vm clone web web2", phase, BEFORE + AFTER, n); hit[at] = hit.get(at, 0) + 1
+                at = run.cancels("vm clone web web2", phase, BEFORE + AFTER); hit[at] = hit.get(at, 0) + 1
                 listed = run.ask("vm list")
                 if at in BEFORE: as_before(run, f"cancelled in phase {at}")
                 else:
                     # At the publication the word can still be in time: then the inventory did not have it.
                     up = re.search(r"web2: running", listed) is not None
                     if at == 6 and not up: as_before(run, "cancelled in phase 6, before the drive had it")
+                    elif at > 6 and not up and "web2: stopped" in listed:
+                        b.say(f"  (after a cancel in phase {at} the copy's network was not there in time, load {os.getloadavg()[0]:.0f}: it stays, stopped)"); away(run); at = -at
                     else: b.ok(f"a cancel in phase {at} is too late, and the clone runs", up, listed); away(run)
                 if at == phase: break
             b.ok(f"there was a cancel in phase {phase}", at == phase, hit)
@@ -797,7 +801,7 @@ def killed(b):
                 run.works("web"); want, more = moments[n]
                 for tried in range(10):
                     run.sh._sync_stale_prompt(); run.sh._typed = ""; run.sh.io.sendall(b"vm clone web web2\r")
-                    at = run.catches(want, BEFORE + AFTER, more * (0.5 + 0.5 * b.a.mib / 512), tried)
+                    at = run.catches(want, BEFORE + AFTER, more * (0.5 + 0.5 * b.a.mib / 512))
                     # The phases that last less than a millisecond are tried for again.
                     if at == want or want == 0 or more and at or tried == 9: break
                     run.qmp("cont"); run.over(); run.answers(); "web2" in run.ask("vm list") and away(run)

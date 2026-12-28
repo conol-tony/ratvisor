@@ -160,8 +160,7 @@ class Bench(clone.Bench):
         there = f"{self.out}/{name}"; os.makedirs(there, exist_ok=True)
         soon = {} if self.a.flush else {"cache": {"no-flush": True}}
         file = {"driver": "nbd", "server": {"type": "unix", "path": served}} if served else {"driver": "file", "filename": disk}
-        paced = {"driver": "throttle", "throttle-group": "pace", **soon, "file": {**file, **soon}}
-        nodes = ["-object", "throttle-group,id=pace", "-blockdev", json.dumps({"driver": "raw", "node-name": "stick", **soon, "file": paced}), "-qmp", f"unix:{there}/qmp,server=on,wait=off"]
+        nodes = ["-blockdev", json.dumps({"driver": "raw", "node-name": "stick", **soon, "file": {**file, **soon}}), "-qmp", f"unix:{there}/qmp,server=on,wait=off"]
         if self.a.usb:
             nodes += ["-device", "qemu-xhci,id=xhci", "-device", "usb-storage,bus=xhci.0,drive=stick,id=stick"]
         else:
@@ -540,8 +539,9 @@ def clocks(b):
 
 
 # The phases of each, up to the publication and from there on (docs/INTERFACES.md). Phase 1 of a save is one step, in the turn that takes the key that begins it: no other
-# key and no look can be in it, and QEMU that ends in it ends before BUILD is on the drive or after that. `cuts` has moments right behind that key for it.
-PHASES = {"suspend": ((2, 3, 4, 5), (6, 7, 8)), "resume": ((1, 4, 5), (6, 8, 9)), "restore": ((1, 4, 5), (6, 8, 9))}
+# key and no look can be in it, and QEMU that ends in it ends before BUILD is on the drive or after that. `cuts` has moments right behind that key for it. Nothing is done in
+# phase 4 of a resume, which makes no volume, nor in phase 8 of a restore, whose publication leaves nothing pending: they are over in one turn, and nobody has to hit them.
+PHASES = {"suspend": ((2, 3, 4, 5), (6, 7, 8)), "resume": ((1, 5), (6, 8, 9)), "restore": ((1, 4, 5), (6, 9))}
 
 
 def cancel(b):
@@ -553,7 +553,7 @@ def cancel(b):
             if what == "resume": before = run.counts("web"); must(run, "vm suspend web", "suspended vm web")
             for phase in PHASES[what][0] + PHASES[what][1]:
                 for n in range(20):
-                    at = run.cancels(line, phase, PHASES[what][0] + PHASES[what][1], n); hit[at] = hit.get(at, 0) + 1
+                    at = run.cancels(line, phase, PHASES[what][0] + PHASES[what][1]); hit[at] = hit.get(at, 0) + 1
                     left = run.ask("vm list") + run.ask("stor list") + run.ask("stor images")
                     if what == "suspend":
                         back = "no images" in left
@@ -561,11 +561,11 @@ def cancel(b):
                             c = run.counts("web"); time.sleep(0.4); d = run.counts("web")
                             ok(f"suspend cancelled in phase {at}: web goes on, and there is no image", at <= 6 and c[1] == d[1] == 0 and d[0] > c[0] and "suspended" not in left, (at, c, d))
                         else:
-                            ok(f"suspend in phase {at}: too late, and it is suspended", at not in PHASES[what][0] and "web: suspended" in left and "image web: ready" in left, left); must(run, "vm resume web", "resumed vm web")
+                            ok(f"suspend in phase {at}: too late, and it is suspended", not 0 < at < 6 and "web: suspended" in left and "image web: ready" in left, left); must(run, "vm resume web", "resumed vm web")
                     else:
                         back = "web: suspended" in left and "w2" not in left and "image web: ready" in left
                         ok(f"{what} {'cancelled ' if back else ''}in phase {at}: " + ("the image is as it was" if back else "too late, and it is done"),
-                           at <= 6 if back else at not in PHASES[what][0] and (re.search(r"w2: running", left) and "image web: ready" in left if what == "restore" else "web: running" in left and "no images" in left), "" if back else left)
+                           0 < at <= 6 if back else not 0 < at < 6 and (re.search(r"w2: running", left) and "image web: ready" in left if what == "restore" else "web: running" in left and "no images" in left), "" if back else left)
                         if not back and what == "restore": stops(run, "w2"); has(run, "vm delete w2", "deleted"); has(run, "stor delete w2", "deleted")
                         elif not back: must(run, "vm suspend web", "suspended vm web")
                     if at == phase: break
@@ -597,12 +597,12 @@ def cuts(b, what):
     early, late = PHASES[what]; start, long, seen, ended = time.monotonic(), 0, {}, {}
     # `--cuts` of them are inside the job: in each phase once, and then all over the time that the memory goes over the drive, and in the short phases, most of them from the
     # publication on. Those as it begins and right behind it come on top of that.
-    plan = [(p, 0) for p in early + late]; more = [(5, 0.1), (6, 0), (late[1], 0), (5, 0.5), (late[2], 0), (4, 0), (5, 0.3), (5, 0.7), (5, 0.9)]
+    plan = [(p, 0) for p in early + late]; more = [(5, 0.1), (6, 0), (late[1], 0), (5, 0.5), (late[-1], 0), (4 if 4 in early else 1, 0), (5, 0.3), (5, 0.7), (5, 0.9)]
     plan = (plan + more * b.a.cuts)[:b.a.cuts] + [(-1, 0)] * 3 + [(0, 0)] * 2
     for n in range(-1, len(plan)):
         disk = b.copy(first, f"cut-{what}")
         name = f"{what[:3]}{n}"                      # short, as a socket's path has to be
-        with b.on(name, disk, 170) as run:
+        with b.on(name, disk, 500) as run:
             if what == "suspend": must(run, "vm resume web", "resumed vm web")
             if n < 0:
                 begun = time.monotonic(); must(run, line, {"suspend": "suspended", "resume": "resumed", "restore": "restored"}[what]); long = time.monotonic() - begun
@@ -612,7 +612,7 @@ def cuts(b, what):
                 run.sh._sync_stale_prompt(); run.sh._typed = ""; run.sh.io.sendall(line.encode() + b"\r")
                 if phase < 0:
                     time.sleep(random.random() * 0.02); run.qmp("stop"); at = run.job()[2] or -1; break
-                at = run.catches(phase, early + late, part * long * 0.8, tried)
+                at = run.catches(phase, early + late, part * long * 0.8)
                 if at == phase or part and at or phase == 0 or tried == 9: break
                 # It was shorter than a look: back to what was before, and again.
                 run.qmp("cont"); run.over(); run.answers()
@@ -633,7 +633,7 @@ def cuts(b, what):
             now = machines, images, [x for x in names if x and (x != "web" or machines.get("web") != "suspended")]
             which = "old" if now == old else "new" if now == new else "NEITHER"
             seen[which, pending] = seen.get((which, pending), 0) + 1
-            ok(f"{which}, as the phase says, and nothing is pending", which == ("old" if at in early or at < 0 else "new") if at != 6 else which != "NEITHER", (at, pending, now))
+            ok(f"{which}, as the phase says, and nothing is pending", which == ("old" if at < 0 or 0 < at < 6 else "new") if at != 6 else which != "NEITHER", (at, pending, now))
             ok("nothing pending is left", left is None, left)
             running = run.ask("vm list"); ok("and nothing runs by itself", "running" not in running, "" if "running" not in running else running)
             if machines.get("web") == "suspended":

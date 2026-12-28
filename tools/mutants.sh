@@ -5050,8 +5050,8 @@ rv_shell ¦ d3-records-early ¦             if crc_end(task.image.crc) != task.i
 rv_shell ¦ d3-records-unchecked ¦     if crc_end(task.image.crc) != task.image.crcs[1] {⏎        return BAD_STATE;⏎    }⏎ ¦
 # The devices that the machine gets were read anew, and of who it is and how it is plugged in nobody looks whether it is what had the checksum.
 rv_shell ¦ d3-devices-who-unchecked ¦     if crc_more(CRC_START, &disks.volumes.work.words[..4736]) != task.image.part { ¦     if crc_more(CRC_START, &disks.volumes.work.words[..4224]) != task.image.part {
-# The checksum of the whole devices' part is not looked at.
-rv_shell ¦ d3-devices-any-sum ¦         if crc_end(sum) != task.image.crcs[which] { ¦         if crc_end(sum) != task.image.crcs[which] && which != 2 {
+# The whole devices' part is held against the memory's checksum.
+rv_shell ¦ d3-devices-any-sum ¦ else if end == AT_MEMORY { 2 } else { 3 }; ¦ else if end == AT_MEMORY { 3 } else { 3 };
 # Outside the proofs: a machine goes on in its own place though its network is another one. What is compared is `Stays`, which is proved. It is a second check: nothing that a
 # suspended machine is plugged into can be changed or taken away (`vm-suspend.py --part limits` tries it all), so only an inventory that was changed offline would be seen by it.
 ~rv_shell ¦ d3-net-unasked ¦         if !who_stays(was, here, true) { ¦         if false && !who_stays(was, here, true) {
@@ -5102,8 +5102,8 @@ rv_vm ¦ w3f-inherited-sent ¦     if not_its_own(turns, vm) || len <= FRAME { 0
 rv_vm ¦ w3f-inherited-last ¦     let left = turns.drop[i as usize];⏎    if left == 0 { ¦     let left = turns.drop[i as usize];⏎    if left <= 1 {
 # One frame less is counted than there are.
 rv_vm ¦ w3f-inherited-less ¦ (there + 0x1_0000 - turns.seen[i as usize] % 0x1_0000) % 0x1_0000; ¦ (there + 0xffff - turns.seen[i as usize] % 0x1_0000) % 0x1_0000;
-# The copy's ring is not looked at as it gets its devices.
-rv_vm ¦ w3f-inherited-unasked ¦         send_from_here(hw, layout, turns, fork.to);⏎ ¦         if fork.count == 0 {⏎            send_from_here(hw, layout, turns, fork.to);⏎        }⏎
+# The ring that a copy has is not looked at, and one that it has not is.
+rv_vm ¦ w3f-inherited-unasked ¦     if rings == 0 {⏎        return;⏎    }⏎    let there = ¦     if rings != 0 {⏎        return;⏎    }⏎    let there =
 # It is the other machine's ring that is looked at.
 rv_vm ¦ w3f-inherited-other ¦         send_from_here(hw, layout, turns, fork.to);⏎ ¦         send_from_here(hw, layout, turns, fork.from);⏎
 # An answer to an earlier question is taken.
@@ -5141,8 +5141,8 @@ rv_shell ¦ w3f-drop-unread ¦     if !whole && (task.image.at == 0 || task.imag
 # It goes when only the header was read.
 rv_shell ¦ w3f-drop-header-only ¦     if !whole && (task.image.at == 0 || task.image.at < state_end(task.image.mib)) { ¦     if !whole && task.image.at == 0 {
 # A part whose checksum is wrong counts as read.
-rv_shell ¦ w3f-read-any-sum ¦         if crc_end(sum) != task.image.crcs[which] { ¦         if crc_end(sum) != task.image.crcs[which] && count == 0 {
-# The last part's checksum is not begun anew, so another part is judged with it.
+rv_shell ¦ w3f-read-any-sum ¦         if crc_end(sum) != task.image.crcs[which] { ¦         if crc_end(sum) == task.image.crcs[which] {
+# The devices' part and the memory are held against each other's checksum.
 rv_shell ¦ w3f-read-other-part ¦ else if end == AT_MEMORY { 2 } else { 3 }; ¦ else if end == AT_MEMORY { 3 } else { 2 };
 # What is behind the devices' words is not looked at: a state that nobody could load.
 rv_shell ¦ w3f-read-skips ¦     let next = at + count;⏎    task.image.at = next; ¦     let next = at + count + 1;⏎    task.image.at = next;
