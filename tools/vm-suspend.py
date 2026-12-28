@@ -256,7 +256,8 @@ def whole(run, name, power=False):
     """All that its program wrote is on its disk, and its kernel says nothing of it. After a loss of power what the disk was not told to keep yet may be missing."""
     g, ok = run.g, run.b.ok
     failed = "" if power else g.at(name, "pkill -f '[/]run/wrote'; sleep 0.3; sync; grep -c BAD /run/wrote")
-    said = g.at(name, READ)
+    start = time.monotonic(); said = g.at(name, READ, timeout=240); took = time.monotonic() - start
+    if took > 20: run.b.say(f"  ({name} took {took:.0f} s to read its disk, load {os.getloadavg()[0]:.0f})")
     got = re.search(r"^([1-9]\d*) blocks, 0 bad, (\d+) torn, (\d+) late$", said, re.M)
     ok(f"{name}'s disk has what it wrote" + (", but for what was not to be kept yet" if power else ", all of it"), got is not None and max(int(got[2]), int(got[3])) <= (4 if power else 0) and failed in ("", "0"), (said, failed) if failed not in ("", "0") else said)
     bad = g.at(name, "dmesg | grep -v 'Correctable Errors collector' | grep -iE 'error|corrupt|BUG:|hung|stall|call trace' | head -5")
@@ -479,8 +480,11 @@ def cancel(b):
             at = run.ask("vm job"); word = (re.search(r": ([a-z' ]+)", at) or [0, "no job"])[1]
             said = run.ask("vm cancel"); idle(run)
             return word, "goes back" in said
-        for n in range(b.a.cuts):
-            word, back = one("vm suspend web", (0, 0.1, 0.2, 0.4, 0.7, 1.0, 1.5, 2.2, 3.0)[n % 9])
+        # On a slow host all of these may be in time; then more come that wait longer, until one of each kind was too late.
+        def late(*whats): return all((what, "too late") in hit for what in whats)
+        for n in range(b.a.cuts + 5):
+            if n >= b.a.cuts and late("suspend"): break
+            word, back = one("vm suspend web", (0, 0.1, 0.2, 0.4, 0.7, 1.0, 1.5, 2.2, 3.0)[n % 9] if n < b.a.cuts else 5 * 2 ** (n - b.a.cuts))
             hit["suspend", word if back else "too late"] = hit.get(("suspend", word if back else "too late"), 0) + 1
             if back:
                 c = run.counts("web"); time.sleep(0.4); d = run.counts("web")
@@ -490,9 +494,10 @@ def cancel(b):
                 must(run, "vm resume web", "resumed vm web")
         ok("it is who it was all the time", run.who("web") == was)
         before = run.counts("web"); must(run, "vm suspend web", "suspended vm web")
-        for n in range(b.a.cuts):
+        for n in range(b.a.cuts + 10):
             line = ("vm resume web", "vm restore web w2 w2")[n % 2]
-            word, back = one(line, (0, 0.05, 0.1, 0.2, 0.3, 0.5, 0.8, 1.2, 1.6)[n // 2 % 9])
+            if n >= b.a.cuts and late(line.split()[1]): continue
+            word, back = one(line, (0, 0.05, 0.1, 0.2, 0.3, 0.5, 0.8, 1.2, 1.6)[n // 2 % 9] if n < b.a.cuts else 5 * 2 ** ((n - b.a.cuts) // 2))
             key = line.split()[1], word if back else "too late"; hit[key] = hit.get(key, 0) + 1
             left = run.ask("vm list") + run.ask("stor list") + run.ask("stor images")
             if back:
