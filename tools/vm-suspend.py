@@ -599,7 +599,8 @@ def cuts(b, what):
     # publication on. Those as it begins and right behind it come on top of that.
     plan = [(p, 0) for p in early + late]; more = [(5, 0.1), (6, 0), (late[1], 0), (5, 0.5), (late[-1], 0), (4 if 4 in early else 1, 0), (5, 0.3), (5, 0.7), (5, 0.9)]
     plan = (plan + more * b.a.cuts)[:b.a.cuts] + [(-1, 0)] * 3 + [(0, 0)] * 2
-    for n in range(-1, len(plan)):
+    n = -2
+    while (n := n + 1) < len(plan):
         disk = b.copy(first, f"cut-{what}")
         name = f"{what[:3]}{n}"                      # short, as a socket's path has to be
         with b.on(name, disk, 500) as run:
@@ -620,6 +621,7 @@ def cuts(b, what):
                 elif what == "resume": must(run, "vm suspend web", "suspended vm web")
                 else: stops(run, "w2"); has(run, "vm delete w2", "deleted"); has(run, "stor delete w2", "deleted")
         ended[at] = ended.get(at, 0) + 1
+        if phase > 0 and at <= 0 and len(plan) < 2 * b.a.cuts + 5: plan.append((5, random.uniform(0.1, 0.9)))      # the job was over: another one, while the memory goes
         machines, images, names, pending = outside(b, disk); generation = b.generation
         with b.on(name + "b", disk, 170) as run:
             its = f"{n + 1}: {what} cut {'in phase ' + str(at) if at >= 0 else 'as it begins'}" + (f" at {part * 0.8:.0%} of the whole" if part else "")
