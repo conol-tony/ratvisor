@@ -3797,7 +3797,7 @@ rv_shell ¦ job-lost-is-published ¦         Outcome::Failed => LOST_DRIVE,⏎  
 # What is pending counts as settled, and the drive did not answer.
 rv_shell ¦ job-lost-is-recovered ¦         Outcome::Failed => LOST_DRIVE,⏎        _ => NOT_OVER, ¦         Outcome::Failed => WENT,⏎        _ => NOT_OVER,
 # A new machine from an image gets a disk without the image's contents: nothing is copied, and the job says that it went.
-rv_shell ¦ job-copy-not-made ¦             let went = fill_target(hw, disks, 0, plan.from); ¦             let went = fill_target(hw, disks, 0, plan.from + VOLUMES);
+rv_shell ¦ job-copy-not-made ¦             let went = fill_target(hw, disks, 0, plan.from); ¦             let went = fill_target(hw, disks, 0, VOLUMES);
 # Outside the proofs: a cold copy that goes back leaves on the drive that something is pending. tools/test-regress.sh sees it.
 ~rv_shell ¦ job-undo-forgotten ¦         if job.kind == JOB_UPGRADE {⏎            return UNDONE; ¦         if true {⏎            return UNDONE;
 # Outside the proofs: the drive was away while something was made, and it goes on as if that were known. tools/test-regress.sh sees it.
@@ -3995,9 +3995,9 @@ rv_net ¦ wires-none-unplugged ¦         graph.ports[vm as usize].mac = turned(
 # Outside the proofs: the generation of a place's owner is in memory shared with others, of which nothing is known.
 # net-switch.py's "clone" and "shut" see it.
 ~rv_net ¦ gate-any-owner ¦ if g.owner == hw_word_get(hw, owner_at(vm, OWNER_GENERATION)) && g.binding ¦ if g.owner <= g.owner && g.binding
-# A fresh machine's frames are not looked at for its old address: `Introduced` in the step's theorem (`Switched`) says that they are.
+# What a fresh machine introduces itself by is looked for as another machine's: `Introduced` in the step's theorem (`Switched`) says whose it is.
 # net-switch.py's "clone" and vm-clone.py see it too.
-rv_net ¦ gate-fresh-sends-all ¦ !introduces(&wires.graph, vm, &f, &v) { ¦ !introduces(&wires.graph, vm, &f, &v) && f.len > 60 {
+rv_net ¦ gate-fresh-sends-all ¦ !introduces(&wires.graph, vm, &f, &v) { ¦ !introduces(&wires.graph, (vm + 1) % 64, &f, &v) {
 
 # ---- Who a machine's guest is (C1's leaf, H1's rows) ----
 # An answer to any challenge counts.
@@ -4841,9 +4841,9 @@ rv_shell ¦ c3-copy-into-running ¦         if vms.state[to] != STOPPED || hw_vm
 # The memory that it writes to is what the job noted, whatever the table says.
 rv_shell ¦ c3-copy-base-unasked ¦         || task.fork.to_base != vms.base[to] * 0x10_0000 || ¦         ||
 # A machine that a clone was to copy, and that did not leave its processors, is told as stopped.
-rv_shell ¦ c3-power-stuck ¦     if !quiet || !drained(&disks.slots, vm) || !rv_vm::stop(hw, vm) {⏎        put_text(hw, b"not stopped ¦     if !quiet || !drained(&disks.slots, vm) && !rv_vm::stop(hw, vm) {⏎        put_text(hw, b"not stopped
+rv_shell ¦ c3-power-stuck ¦     if !quiet || !rv_vm::stop(hw, vm) {⏎        put_text(hw, b"not stopped ¦     if !quiet || vm >= 64 {⏎        put_text(hw, b"not stopped
 # `vm stop` is let through for any job.
-rv_shell ¦ c3-power-any-job ¦     if shell.job.kind != JOB_FORK && shell.job.kind != JOB_SUSPEND || shell.job.phase != BLOCKED {⏎        return false; ¦     if shell.job.phase != BLOCKED {⏎        return false;
+rv_shell ¦ c3-power-any-job ¦     if shell.job.kind == 0 || shell.job.kind > JOB_FORK || shell.job.phase != BLOCKED {⏎        return false; ¦     if shell.job.kind == 0 || shell.job.kind > 64 || shell.job.phase != BLOCKED {⏎        return false;
 # The next question has the number of the last one, so an old answer is one to it.
 rv_shell ¦ c3-question-again ¦     if drawn != before { drawn } else if ¦     if drawn == before { drawn } else if
 # A question to a guest is over as it is asked: the time that it began is taken from an earlier one.
@@ -5035,7 +5035,7 @@ rv_shell ¦ d3-retired-early ¦     if phase == 7 {⏎        return save_retire
 # A machine from an image goes on before the inventory says so.
 rv_shell ¦ d3-entered-early ¦     if phase == 9 {⏎        return load_go( ¦     if phase == 5 {⏎        return load_go(
 # **A machine goes on, and its image is not used up**: it could be entered again, on a disk that went on.
-rv_shell ¦ d3-consumed-unsaid ¦ JOB_RESUME);⏎        return if matches!(change, Change::Made) { publish_good(hw, trial, disks) } ¦ JOB_RESUME);⏎        return if matches!(change, Change::Made) { WENT }
+rv_shell ¦ d3-consumed-unsaid ¦ JOB_RESUME);⏎        return if matches!(change, Change::Made) { publish_loaded(hw, trial, task, disks) } ¦ JOB_RESUME);⏎        return if matches!(change, Change::Made) { WENT }
 # A state's header is changed behind its check.
 rv_shell ¦ d3-header-after-check ¦     if !head_check(h) {⏎        return NOT_MADE;⏎    }⏎ ¦     if !head_check(h) {⏎        return NOT_MADE;⏎    }⏎    h[HEAD_MIB] = 0;⏎
 # A volume of an image is reached by its number.
@@ -5096,8 +5096,8 @@ rv_net ¦ w3f-cards-next ¦ own_card(&wires.graph, vm); ¦ own_card(&wires.graph
 rv_vm ¦ w3f-drop-stays ¦     if came != 0 {⏎        turns.drop[i as usize] = 0;⏎ ¦     if came != 0 {⏎
 # The count of frames that are another machine's never gets less: a clone sends nothing, ever.
 rv_vm ¦ w3f-drop-never-less ¦     turns.drop[i as usize] = left - 1;⏎ ¦     turns.drop[i as usize] = left;⏎
-# **A frame that was the other machine's to send leaves by the copy.**
-rv_vm ¦ w3f-inherited-sent ¦     if not_its_own(turns, vm) || len <= FRAME { 0 } ¦     if not_its_own(turns, vm) && len <= FRAME { 0 }
+# **A frame that was the other machine's to send leaves by the copy**: it is asked of another machine's ring whose it is.
+rv_vm ¦ w3f-inherited-sent ¦     if not_its_own(turns, vm) || len <= FRAME { 0 } ¦     if not_its_own(turns, (vm + 1) % 64) || len <= FRAME { 0 }
 # The last of them is said to be the copy's own.
 rv_vm ¦ w3f-inherited-last ¦     let left = turns.drop[i as usize];⏎    if left == 0 { ¦     let left = turns.drop[i as usize];⏎    if left <= 1 {
 # One frame less is counted than there are.
@@ -5157,7 +5157,7 @@ rv_shell ¦ w3f-over-copy-runs ¦     if shell.job.kind == JOB_FORK && shell.vms
 # `vm stop web junk` stops it.
 rv_shell ¦ w3f-stop-more-typed ¦     word_start(&shell.typed.bytes, len, end) == len && vm < 64 ¦     vm < 64
 # The stop is for the machine after the one that is named.
-rv_shell ¦ w3f-stop-next ¦ vm < 64 && vm + 1 == shell.job.source && shell ¦ vm < 64 && vm == shell.job.source && shell
+rv_shell ¦ w3f-stop-next ¦ vm < 64 && vm + 1 == whose && shell ¦ vm < 64 && vm == whose && shell
 # `stor recover now` has the drive looked for.
 rv_shell ¦ w3f-recover-more-typed ¦  == CMD_STOR_RECOVER && start == shell.typed.len⏎ ¦  == CMD_STOR_RECOVER && start <= shell.typed.len⏎
 # A machine runs that the inventory has as suspended, and nobody minds: it is another word of its row that is looked at.
@@ -5190,6 +5190,56 @@ rv_shell ¦ w3f-clone-of-target ¦             let went = fill_target(hw, disks,
 rv_shell ¦ w3f-branch-of-other ¦         return fill_target(hw, disks, 0, task.plan.from); ¦         return fill_target(hw, disks, 0, task.plan.vol);
 # A clone of a volume is made from volume 0 whatever is asked for.
 rv_area ¦ w3f-build-from-first ¦         branch_target(&mut disks.volumes, hw, &mut disks.slots, i, from) ¦         branch_target(&mut disks.volumes, hw, &mut disks.slots, i, from / VOLUMES)
+# ---- The second review of wave 3 ----
+# A machine that the drive still has as suspended counts as one that goes on, so a restore, also under another name, lets its machine go before that.
+rv_shell ¦ w4-restore-unpublished ¦     if bank[at] == 0 || bank[at + 6] != 0 || bank[12] == 1 { ¦     if bank[at] == 0 || bank[at + 6] > 1 || bank[12] == 1 {
+# Nor is it asked whether what it was to be made of is still being made.
+rv_shell ¦ w4-restore-in-building ¦     if bank[at] == 0 || bank[at + 6] != 0 || bank[12] == 1 { ¦     if bank[at] == 0 || bank[at + 6] != 0 || bank[12] == 3 {
+# Whatever disk the drive has for the machine is taken for the branch that was made for it.
+rv_shell ¦ w4-restore-any-disk ¦ (task.plan.from >= VOLUMES || bank[at + 9] == task.plan.id) ¦ (task.plan.from >= VOLUMES || bank[at + 9] != 0)
+# A resume counts as published though its image is still there.
+rv_shell ¦ w4-resume-image-stays ¦ image_of(bank, task.image.id) >= 15488; ¦ image_of(bank, task.image.id) >= 7296;
+# Or with another disk than the machine had.
+rv_shell ¦ w4-resume-any-disk ¦ bank[at + 9] == task.plan.id && image_of ¦ bank[at + 9] != 0 && image_of
+# The entry is by whether the drive has the machine as suspended, which says nothing of whether that was published.
+rv_shell ¦ w4-enter-unasked ¦         if !is_loaded(&disks.volumes.work.graph, task) {⏎            return NOT_TAKEN;⏎        }⏎        load_open( ¦         if disks.volumes.work.graph[64 + to * 64 + 6] != 0 {⏎            return NOT_TAKEN;⏎        }⏎        load_open(
+# The devices' checksum is compared before the zeros behind them were read: `Loads` says of which words it is.
+rv_shell ¦ w4-devices-sum-early ¦ let went = if task.image.at < AT_MEMORY { read_on ¦ let went = if task.image.at < AT_REST { read_on
+# The branch is made of another root than the one that the header names.
+rv_shell ¦ w4-root-not-the-header's ¦     if h[HEAD_ROOT] != task.plan.from { ¦     if h[HEAD_ROOT] > task.plan.from {
+# The memory that is counted is not the one that the machine has.
+rv_shell ¦ w4-size-not-the-header's ¦     if job.all != vms.size[to].wrapping_mul(0x10_0000) { ¦     if job.all > vms.size[to].wrapping_mul(0x10_0000) {
+# The ID that the machine's disk is to have is the one of the volume that it is made of.
+rv_shell ¦ w4-id-of-the-source ¦             task.plan.id = disks.volumes.work.graph[27]; ¦             task.plan.id = disks.volumes.work.graph[17];
+# A volume from 64 on is dropped with an image that nobody looked at.
+rv_shell ¦ w4-drop-high-unread ¦     let whole = task.plan.vol >= VOLUMES;⏎    if phase == 4 { ¦     let whole = task.plan.vol >= 64;⏎    if phase == 4 {
+# The copy comes to run while some of its processors have no record yet.
+rv_shell ¦ w4-copy-let-go-early ¦     if went == FORK_DONE && phase == 9 && task.step != LET_GO { ¦     if went != FORK_WAITS && phase == 9 && task.step != LET_GO {
+# What the copy's guest says counts for whatever it was asked.
+rv_shell ¦ w4-clone-any-answer ¦         if comes_up(hw, wires, to as u64, &task.heard, task.asked) {⏎            return WENT;⏎        }⏎        return if ¦         if comes_up(hw, wires, to as u64, &task.heard, task.heard.challenge) {⏎            return WENT;⏎        }⏎        return if
+# So does what the other one's guest says.
+rv_shell ¦ w4-clone-other-answers ¦     if phase == 10 {⏎        task.heard = identity_said(hw, to as u64); ¦     if phase == 10 {⏎        task.heard = identity_said(hw, from as u64);
+# The question is the one that the machine was asked before, whose answer the copy has in its memory.
+rv_shell ¦ w4-clone-asked-again ¦     task.asked = next_challenge(task.asked, now);⏎    identity_ask(hw, to, 3, task.asked); ¦     task.asked = next_challenge(0, task.asked);⏎    identity_ask(hw, to, 3, task.asked);
+# A power cut is refused only when the copy was stopped already, which then has no place for its processors, and is still what the job goes on with.
+rv_shell ¦ w4-cut-copy-first ¦     if !drained(&disks.slots, vm) || copies && !drained(&disks.slots, to as u64) { ¦     if vm >= 64 || copies && !drained(&disks.slots, to as u64) {
+# The copy is not stopped: what is cleared then is the memory of a machine whose processors may still be asked for.
+rv_shell ¦ w4-cut-copy-runs ¦     let quiet = !copies || rv_vm::stop(hw, to as u64); ¦     let quiet = !copies || to < 64;
+# A blocked resume is ended by the name of another machine.
+rv_shell ¦ w4-cut-load-other ¦     let whose = if loads { shell.job.target } else { shell.job.source };⏎    word_start ¦     let whose = if loads { shell.job.source } else { shell.job.source };⏎    word_start
+# Outside the proofs: that the memory of a machine whose power was cut while it was saved is given up. The compiled test asks whose it is.
+~rv_shell ¦ w4-cut-memory-stays ¦     if shell.job.kind != JOB_FORK {⏎        // It may be in an image ¦     if shell.job.kind == JOB_FORK {⏎        // It may be in an image
+# Outside the proofs: which of a machine's shared words the place of a ring is in, as those have no contract (docs/INTERFACES.md). The compiled test sees that frames of the ring that
+# the machine gets by are counted for the one that it sends by.
+~rv_vm ¦ w4-count-other-ring ¦     let rings = ring_at(hw, vm, size, SENT);⏎    if rings == 0 {⏎        return;⏎    }⏎    let there = hw_vm_ask16 ¦     let rings = ring_at(hw, vm, size, NET);⏎    if rings == 0 {⏎        return;⏎    }⏎    let there = hw_vm_ask16
+# Outside the proofs, for the same reason: no ring is found, so nothing counts as the other machine's. The compiled test sees those frames leave.
+~rv_vm ¦ w4-count-never ¦     let rings = ring_at(hw, vm, size, SENT);⏎    if rings == 0 {⏎        return;⏎    }⏎    let there = hw_vm_ask16 ¦     let rings = ring_at(hw, vm, 0, SENT);⏎    if rings == 0 {⏎        return;⏎    }⏎    let there = hw_vm_ask16
+# The count of the machine that was in the place before stays, so the next one's first frames go nowhere.
+rv_vm ¦ w4-count-stays ¦         turns.drop[ring] = 0;⏎        i += 1; ¦         i += 1;
+# Whose frames they are is found out for another machine than the one that was restored.
+rv_shell ¦ w4-restore-counts-next ¦         send_from_here(hw, layout, turns, vm);⏎    }⏎    set_cut ¦         send_from_here(hw, layout, turns, (vm + 1) % 64);⏎    }⏎    set_cut
+# Outside the proofs: that a save which is on the drive goes on when its machine has gone. The compiled test looks at the job then.
+~rv_shell ¦ w4-save-owner-lost ¦         } else if job.kind != JOB_SUSPEND && source != job.source_owner && job.phase != 10 ¦         } else if source != job.source_owner && job.phase != 10
 MUTANTS
 }
 
