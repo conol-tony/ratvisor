@@ -5216,7 +5216,7 @@ rv_shell ¦ w4-drop-high-unread ¦     let whole = task.plan.vol >= VOLUMES;⏎ 
 # The copy comes to run while some of its processors have no record yet.
 rv_shell ¦ w4-copy-let-go-early ¦     if went == FORK_DONE && phase == 9 && task.step != LET_GO { ¦     if went != FORK_WAITS && phase == 9 && task.step != LET_GO {
 # What the copy's guest says is taken as the answer to another question than the one that it was asked.
-rv_shell ¦ w4-clone-any-answer ¦         if comes_up(hw, wires, to as u64, &task.heard, task.asked) {⏎            return WENT;⏎        }⏎        return if ¦         if comes_up(hw, wires, to as u64, &task.heard, 0) {⏎            return WENT;⏎        }⏎        return if
+rv_shell ¦ w4-clone-any-answer ¦         if comes_up(hw, wires, to as u64, &task.heard, task.asked) {⏎            return WENT;⏎        }⏎        return if ¦         if comes_up(hw, wires, to as u64, &task.heard, task.fork.job) {⏎            return WENT;⏎        }⏎        return if
 # Stricter: an answer says whose it is, and only the copy's own counts, so with the other one's no clone is ever told as done.
 ~rv_shell ¦ w4-clone-other-answers ¦     if phase == 10 {⏎        task.heard = identity_said(hw, to as u64); ¦     if phase == 10 {⏎        task.heard = identity_said(hw, from as u64);
 # The question is the one that the machine was asked before, whose answer the copy has in its memory.
