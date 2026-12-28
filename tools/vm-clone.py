@@ -35,8 +35,8 @@ COUNT = r"""perl -e 'use strict; my $n = 0; my @keep = map { $_ * 7 } 0 .. 99999
 while (1) { $n++; my $t = "\0" x 16; syscall(228, 1, $t); my ($s, $u) = unpack("qq", $t); my $i = $n * 97 %% 100000;
 print "$n $s.", sprintf("%%09d", $u), " ", ($keep[$i] == $i * 7 ? "good" : "BAD"), "\n"; select(undef, undef, undef, 0.02) }' &"""
 # Writes its disk, a block at a time with the block's number and the round in it, and says each that is written; each fourth time it has the disk keep all of them.
-# So there are blocks at any moment that only the machine's memory has. The disk itself: `/` is in memory here, and a file there would say nothing of the disk.
-WRITE = r"""perl -e 'use strict; use IO::Handle; open(my $f, "+<", "/dev/vda") or die; open(my $o, ">", "/run/work"); $o->autoflush(1); sysread($f, my $b, 8); my ($n, $p) = (0, (unpack("Q", $b) >> 32) + 1);
+# So there are blocks at any moment that only the machine's memory has. It ends between two blocks, as Linux cuts a write short in a process that a signal ends. The disk itself: `/` is in memory here, and a file there would say nothing of the disk.
+WRITE = r"""perl -e 'use strict; use IO::Handle; $SIG{TERM} = sub { exit }; open(my $f, "+<", "/dev/vda") or die; open(my $o, ">", "/run/work"); $o->autoflush(1); sysread($f, my $b, 8); my ($n, $p) = (0, (unpack("Q", $b) >> 32) + 1);
 sysseek($f, 0, 0); while (1) { $b = pack("Q", $n | $p << 32) x 8192; (syswrite($f, $b) // 0) == 65536 or print $o "BAD write\n"; $n %% 4 == 3 and !$f->sync and print $o "BAD sync\n"; print $o "$n\n";
 $n = 0, $p++, sysseek($f, 0, 0) if ++$n == 512; select(undef, undef, undef, 0.03) }' > /dev/null 2>&1 &"""
 # Reads all that as the drive has it. A block is bad if anything in it is another's, torn if it is of two rounds, or in part not written yet; and one is late if an
@@ -82,7 +82,7 @@ class Bench:
         outside = self.net.Outside(peer)
         outside.start()
         console = open(f"{there}/console.txt", "a")
-        nodes = ["-blockdev", f"driver=raw,node-name=stick,file.driver=file,file.filename={disk}"] if disk else []
+        nodes = ["-blockdev", f"driver=raw,node-name=stick,file.driver=throttle,file.throttle-group=pace,file.file.driver=file,file.file.filename={disk}", "-object", "throttle-group,id=pace"] if disk else []
         if disk:
             nodes += ["-device", "qemu-xhci,id=xhci", "-device", "usb-storage,bus=xhci.0,drive=stick,id=stick"] if usb else ["-device", "nvme,serial=rv,drive=stick"]
         tmp = tempfile.mkdtemp(prefix="rv-qmp-")   # a socket's path has to be short
@@ -163,6 +163,19 @@ class Run:
         os.unlink(self.seen)
         return got
 
+    def pace(self, each=0):
+        """At most so many requests a second to the drive, or as many as there are."""
+        self.qmp("qom-set", path="/objects/pace", property="limits", value={"iops-total": each})
+
+    def catches(self, phase, phases, more=0.0, tried=0):
+        """As `freezes`; but a phase that was missed before is made longer, as the drive is slow from the phase before it on. The one in which the memory is copied is long as it is."""
+        before = phases[phases.index(phase) - 1] if phase in phases[1:] else 5
+        if not tried or before == 5: return self.freezes(phase, more=more)
+        at = self.freezes(before)
+        if at == before:
+            self.pace(25); self.qmp("cont"); at = self.freezes(phase, more=more); self.pace()
+        return at
+
     def freezes(self, phase, seconds=60, more=0.0):
         """Has QEMU stand still as a job is in that phase, `more` seconds after it came to it, or in a later one if it was shorter than a look (0.7 ms). The result is the
         phase that it is in then: 0 if there is no job any more."""
@@ -183,11 +196,11 @@ class Run:
         """After keys that were not typed one by one: waits until the shell says nothing any more, and has its line empty."""
         time.sleep(0.3); self.sh.drain_nowait(); self.sh._typed = None; self.sh.read_and_clear_line(timeout=seconds)
 
-    def cancels(self, line, phase, more=0.0):
+    def cancels(self, line, phase, phases, tried=0):
         """Has a job begin, and `vm cancel` typed so that only its last key is missing; and that comes as the job is in `phase`. The result is the phase that it was in."""
         self.sh._sync_stale_prompt(); self.sh._typed = ""
         self.sh.io.sendall(line.encode() + b"\rvm cancel")
-        at = self.freezes(phase, more=more)
+        at = self.catches(phase, phases, tried=tried)
         self.sh.io.sendall(b"\r"); self.qmp("cont"); self.over(); self.answers()
         self.note(f"{time.monotonic():.2f} (cancelled in phase {at}: {line})")
         return at
@@ -230,7 +243,7 @@ def both(run, parent, child, given=True):
     got = [g.at(n, "cat /run/whose; " + MARKED).split() for n in (parent, child)]
     ok("what one writes in memory and on its disk the other does not see", got == [[parent] * 2, [child] * 2], got)
     for n in (parent, child):
-        g.at(n, "pkill -f '[/]run/work'; sleep 0.3; sync")
+        g.at(n, "pkill -f '[/]run/work'; while pkill -0 -f '[/]run/work'; do sleep 0.05; done; sync")
         said = g.at(n, "grep -c BAD /run/work; " + LOOK)
         ok(f"{n} wrote its disk without a failure, and all of it is there", re.search(r"^0\n[1-9]\d* blocks, 0 bad, 0 torn, 0 late$", said) is not None, said)
         ok(f"{n}'s kernel says nothing of its disk or memory", not (bad := g.at(n, "dmesg | grep -v 'Correctable Errors collector' | grep -iE 'error|corrupt|BUG:|hung|stall|call trace' | head -5")), bad)
@@ -494,7 +507,7 @@ def phases(b):
         hit = {}
         for phase in BEFORE + AFTER:
             for n in range(20):
-                at = run.cancels("vm clone web web2", phase); hit[at] = hit.get(at, 0) + 1
+                at = run.cancels("vm clone web web2", phase, BEFORE + AFTER, n); hit[at] = hit.get(at, 0) + 1
                 listed = run.ask("vm list")
                 if at in BEFORE: as_before(run, f"cancelled in phase {at}")
                 else:
@@ -709,7 +722,10 @@ def drive(b):
             said = run.ask("vm stop web"); b.ok("its power can be cut, and what that means is said", said.splitlines() == ["stopped, as if its power went: it does not go on from where it was held",
                 "inventory and image outcome unknown until original medium returns", "the job is over: once that drive is back, type stor recover"], said)
             at = run.ask("vm job"); b.ok("the job is over at once, without the drive", "no job" in at, at)
-            listed = run.ask("vm list"); b.ok("the machine is stopped, and no clone runs", "running" not in listed and "web2" not in listed, listed)
+            listed = run.ask("vm list"); b.ok("the machine is stopped, and no clone runs", "running" not in listed and "web: stopped" in listed, listed)
+            # Whether the drive has the clone is not known, so its row stays in the list. Nothing starts from it before the drive has said so.
+            for n in ("web", "web2"):
+                said = run.ask(f"vm start {n}"); b.ok(f"{n} is not started before that drive has said what is there", "started vm" not in said and "inventory unavailable" in said, said)
             said = run.ask("system report"); b.ok("the shell takes other commands", "machines:" in said, said[-200:])
             said = run.ask("vm create other 256 1 0"); b.ok("but nothing is kept anywhere until that drive is there", "created" not in said and "job busy" not in said, said)
             back(); time.sleep(4); said = run.ask("stor recover", timeout=60); b.ok("the drive is back: `stor recover` settles it", "recovered" in said or "nothing to recover" in said, said)
@@ -754,8 +770,8 @@ def killed(b):
     with b.runs("killed", disk=file, usb=b.a.usb) as run:
         run.ask("stor format"); run.makes("web"); run.works("web"); time.sleep(2)
     # Each round boots from what the round before left, looks at it, and ends in a clone: in each phase, and at more moments of the two that last.
-    moments = [(p, 0) for p in BEFORE + AFTER] + [(5, 0.1), (5, 0.3), (10, 0.5), (0, 0), (4, 0), (5, 0.2), (10, 1.0), (6, 0), (5, 0.4), (9, 0), (3, 0), (1, 0.3)]
-    moments = [moments[n % len(moments)] for n in range(b.a.rounds)]
+    moments = [(p, 0) for p in BEFORE + AFTER] + [(5, 0.1), (5, 0.3), (10, 0.5), (4, 0), (5, 0.2), (10, 1.0), (6, 0), (5, 0.4), (9, 0), (3, 0), (1, 0.3)]
+    moments = [moments[n % len(moments)] for n in range(b.a.rounds)] + [(0, 0)]              # and once right behind it
     at, what = 0, "at rest"
     for n in range(len(moments) + 1):
         with b.runs(f"killed-{n}", disk=file, usb=b.a.usb) as run:
@@ -779,14 +795,15 @@ def killed(b):
                 run.g.names.append("web2"); away(run)
             if n < len(moments):
                 run.works("web"); want, more = moments[n]
-                for _ in range(10):
+                for tried in range(10):
                     run.sh._sync_stale_prompt(); run.sh._typed = ""; run.sh.io.sendall(b"vm clone web web2\r")
-                    at = run.freezes(want, more=more * (0.5 + 0.5 * b.a.mib / 512))
+                    at = run.catches(want, BEFORE + AFTER, more * (0.5 + 0.5 * b.a.mib / 512), tried)
                     # The phases that last less than a millisecond are tried for again.
-                    if at == want or want == 0 or more: break
+                    if at == want or want == 0 or more and at or tried == 9: break
                     run.qmp("cont"); run.over(); run.answers(); "web2" in run.ask("vm list") and away(run)
                 ended[at] = ended.get(at, 0) + 1; what = f"{n + 1}, ended in phase {at}"
     b.say(f"  {len(moments)} times, in phases {dict(sorted(ended.items()))}: {seen}")
+    inside = sum(k for at, k in ended.items() if at > 0); b.ok(f"QEMU ended {b.a.rounds} times while the job was there, or more", inside >= b.a.rounds, ended)
     if b.a.rounds >= len(BEFORE + AFTER): b.ok("QEMU ended in each phase of a clone", set(BEFORE + AFTER) <= set(ended), ended)
     b.ok("there was one that was taken back, and one that was made", seen.get("taken back", 0) > 0 and seen.get("made", 0) > 0, seen)
     if not b.wrong: os.unlink(file)

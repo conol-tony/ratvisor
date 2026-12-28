@@ -936,31 +936,39 @@ static void cuts(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u6
     }
 }
 /* What a publication that is refused leaves: the machine that was to be suspended runs on, with its memory, and the one that was to be resumed, or was copied,
- * never runs. No drive answers here, so the inventory is only in memory, and what the shell asks before it writes is what refuses. */
+ * never runs. The same if nothing was refused, but the inventory has it otherwise. And if the inventory has it, the one is stopped, and the other runs. No drive answers here, so the inventory is only in memory, and what the shell asks before it writes is what refuses. */
 u64 t_publish(void *shell, u64 kind, u64 vm, u64 phase, u64 why);
 static void refused(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u64 *sixes) {
     enum { RESUME = 2, ROW = 64 + 64 };                          /* `two` is machine 1 */
     static const u64 phases[] = {6, 7, 9, 10};
-    for (u64 kind = SUSPEND; kind <= FORK; kind++) for (int p = 0; p < 4; p++) {
+    enum { REFUSED, OTHERWISE, ANOTHER, TAKEN };                 /* ANOTHER: it has another image of the one, and still has the image of the other */
+    for (int way = REFUSED; way <= TAKEN; way++) for (u64 kind = SUSPEND; kind <= FORK; kind++) for (int p = 0; p < 4; p++) {
+        if (way != REFUSED && !(kind == SUSPEND && p == 1) && !(kind == RESUME && p == 2)) continue;
         if (kind == 3 || (kind == SUSPEND && p > 1) || (kind == RESUME && p == 3)) continue;
-        put(kind == SUSPEND ? "a suspend" : kind == RESUME ? "a resume" : "a clone"); put(p ? " whose publication was refused, at phase " : " whose publication is refused, at phase "); number(phases[p]); put("\n");
+        put(kind == SUSPEND ? "a suspend" : kind == RESUME ? "a resume" : "a clone");
+        put(way == TAKEN ? " that the inventory has, at phase " : way == OTHERWISE ? " that the inventory has not, at phase " : way == ANOTHER ? " whose image is not as it has to be, at phase " : p ? " whose publication was refused, at phase " : " whose publication is refused, at phase ");
+        number(phases[p]); put("\n");
         const u64 vm = 1, runs = kind == SUSPEND ? 2 : 1;
         t_area(disks, 0, 0, 0); t_vm_set(shell, vm, runs); u64 base = t_vm(shell, vm, 1), owner = t_vm(shell, vm, 3);
         /* As the drive has it after all: what is looked at is that nothing was refused before, too. */
-        t_area(disks, 3, ROW, p ? 9 : 4); t_area(disks, 3, ROW + 6, p ? kind == SUSPEND : kind == RESUME); t_area(disks, 3, ROW + 7, p || kind == RESUME ? 5 : 0);
-        is("the job is there", t_publish(shell, kind, vm, phases[p], p ? 5 : 0), p ? 5 : 0);
+        t_area(disks, 3, ROW, p ? 9 : 4); t_area(disks, 3, ROW + 6, (p ? kind == SUSPEND : kind == RESUME) ^ (way == OTHERWISE)); t_area(disks, 3, ROW + 7, way == ANOTHER && kind == SUSPEND ? 6 : p || kind == RESUME ? 5 : 0);
+        t_area(disks, 3, 7296, way == ANOTHER && kind == RESUME ? 5 : 0);
+        const u64 why = way == REFUSED && p ? 5 : 0; is("the job is there", t_publish(shell, kind, vm, phases[p], why), why);
         u64 ran = 0, stopped = 0, moved = 0;
         for (int i = 0; i < 12 && t_job(shell, 1); i++) {
             t_job_step(hw, layout, shell, disks, fours, sixes);
             if (i == 0 && !p) is("it is noted that the inventory did not take it", t_publish(shell, 0, 0, 0, 0) != 0, 1);
-            ran += t_vm(shell, vm, 0) == 2; stopped += t_vm(shell, vm, 0) == 1; moved += t_vm(shell, vm, 1) != base;
+            ran += t_vm(shell, vm, 0) == 2; if (way == TAKEN && kind == RESUME && ran) break;
+            stopped += t_vm(shell, vm, 0) == 1; moved += t_vm(shell, vm, 1) != base;
         }
-        if (kind == SUSPEND) { is("moments at which it was stopped", stopped, 0); is("or its memory was given up", moved, 0); is("it is the same machine", t_vm(shell, vm, 3), owner); }
+        if (way == TAKEN) { is(kind == SUSPEND ? "it is stopped" : "it runs", kind == SUSPEND ? stopped != 0 : ran != 0, 1); if (kind == SUSPEND) is("and its memory is given up", moved != 0, 1); }
+        else if (kind == SUSPEND) { is("moments at which it was stopped", stopped, 0); is("or its memory was given up", moved, 0); is("it is the same machine", t_vm(shell, vm, 3), owner); }
         else is("moments at which it ran", ran, 0);
         t_area(disks, 1, 0, 0); if (t_job(shell, 1)) { t_job_step(hw, layout, shell, disks, fours, sixes); }
-        t_area(disks, 3, ROW, 0); t_area(disks, 3, ROW + 6, 0); t_area(disks, 3, ROW + 7, 0);
+        t_area(disks, 3, ROW, 0); t_area(disks, 3, ROW + 6, 0); t_area(disks, 3, ROW + 7, 0); t_area(disks, 3, 7296, 0);
+        if (way == TAKEN && t_job(shell, 1)) is("which phase it is in", t_job(shell, 2), phases[p]), is("the last phase is over", t_report(shell, t_job(shell, 0), DONE_IT, 0), 1);
         if (t_job(shell, 1)) { t_report(shell, t_job(shell, 0), AGAIN, 0); TYPE("vm cancel"); t_report(shell, t_job(shell, 0), ALL_UNDONE, 0); }
-        is("no job is left", t_job(shell, 1), 0); t_area(disks, 2, 0, 0); t_vm_set(shell, vm, 1); lasts = 0;
+        is("no job is left", t_job(shell, 1), 0); t_area(disks, 2, 0, 0); t_vm_set(shell, vm, 1); t_vm_set(shell, vm, base); lasts = 0;
     }
 }
 /* Tab in the name of an image: the names are the inventory's. */

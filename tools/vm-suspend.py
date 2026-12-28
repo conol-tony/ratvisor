@@ -55,7 +55,7 @@ def host_khz(out):
 
 # The disk itself, as the small Ubuntu runs from memory and a file in it says nothing of the disk. 512 blocks of 64 KiB again and again, each with its number and
 # the round in all of its words; after each fourth the disk is to keep them. So there are always some that only the machine's memory has.
-WRITE = r"""perl -e 'use strict; use IO::Handle; open(my $d, "+<", "/dev/vda") or die; open(my $o, ">", "/run/wrote"); $o->autoflush(1); sysread($d, my $b, 8); my $round = (unpack("Q", $b) >> 32) + 1;
+WRITE = r"""perl -e 'use strict; use IO::Handle; $SIG{TERM} = sub { exit }; open(my $d, "+<", "/dev/vda") or die; open(my $o, ">", "/run/wrote"); $o->autoflush(1); sysread($d, my $b, 8); my $round = (unpack("Q", $b) >> 32) + 1;
 while (1) { sysseek($d, 0, 0); for my $n (0 .. 511) { (syswrite($d, pack("Q", $round << 32 | $n) x 8192) // 0) == 65536 or print $o "BAD write\n"; $n % 4 != 3 or $d->sync or print $o "BAD sync\n"; print $o "$n\n";
 select(undef, undef, undef, 0.02) } $round++ }' > /dev/null 2>&1 &"""
 # Reads them as the drive has them: `bad` has something that never was in that block, `torn` is of two rounds, and `late` is of a round before that of the one behind it.
@@ -160,7 +160,8 @@ class Bench(clone.Bench):
         there = f"{self.out}/{name}"; os.makedirs(there, exist_ok=True)
         soon = {} if self.a.flush else {"cache": {"no-flush": True}}
         file = {"driver": "nbd", "server": {"type": "unix", "path": served}} if served else {"driver": "file", "filename": disk}
-        nodes = ["-blockdev", json.dumps({"driver": "raw", "node-name": "stick", **soon, "file": {**file, **soon}}), "-qmp", f"unix:{there}/qmp,server=on,wait=off"]
+        paced = {"driver": "throttle", "throttle-group": "pace", **soon, "file": {**file, **soon}}
+        nodes = ["-object", "throttle-group,id=pace", "-blockdev", json.dumps({"driver": "raw", "node-name": "stick", **soon, "file": paced}), "-qmp", f"unix:{there}/qmp,server=on,wait=off"]
         if self.a.usb:
             nodes += ["-device", "qemu-xhci,id=xhci", "-device", "usb-storage,bus=xhci.0,drive=stick,id=stick"]
         else:
@@ -286,7 +287,7 @@ def goes_on(run, name, was, before, own=True):
 def whole(run, name, power=False):
     """All that its program wrote is on its disk, and its kernel says nothing of it. After a loss of power what the disk was not told to keep yet may be missing."""
     g, ok = run.g, run.b.ok
-    failed = "" if power else g.at(name, "pkill -f '[/]run/wrote'; sleep 0.3; sync; grep -c BAD /run/wrote")
+    failed = "" if power else g.at(name, "pkill -f '[/]run/wrote'; while pkill -0 -f '[/]run/wrote'; do sleep 0.05; done; sync; grep -c BAD /run/wrote")
     start = time.monotonic(); said = g.at(name, READ, timeout=240); took = time.monotonic() - start
     if took > 20: run.b.say(f"  ({name} took {took:.0f} s to read its disk, load {os.getloadavg()[0]:.0f})")
     got = re.search(r"^([1-9]\d*) blocks, 0 bad, (\d+) torn, (\d+) late$", said, re.M)
@@ -395,7 +396,7 @@ def branch(b):
         clone.outwards(run, list(got))
         for n in got: whole(run, n)
         has(run, "vm suspend w2", "suspended vm w2 as image w2"); has(run, "vm suspend web again", "suspended vm web as image again")
-        tab(run, "stor image ", "stor image ", ("web", "w2", "again")); tab(run, "stor image a", "stor image again ")
+        tab(run, "stor image ", "stor image ", ("w2", "again")); tab(run, "stor image a", "stor image again ")
         has(run, "vm resume", "name a suspended VM", "of two suspended ones none is taken"); has(run, "vm resume w3", "not suspended")
         must(run, "vm resume w2", "resumed vm w2"); must(run, "vm resume", "resumed vm web")
         for n in ("w2", "web"):
@@ -552,7 +553,7 @@ def cancel(b):
             if what == "resume": before = run.counts("web"); must(run, "vm suspend web", "suspended vm web")
             for phase in PHASES[what][0] + PHASES[what][1]:
                 for n in range(20):
-                    at = run.cancels(line, phase); hit[at] = hit.get(at, 0) + 1
+                    at = run.cancels(line, phase, PHASES[what][0] + PHASES[what][1], n); hit[at] = hit.get(at, 0) + 1
                     left = run.ask("vm list") + run.ask("stor list") + run.ask("stor images")
                     if what == "suspend":
                         back = "no images" in left
@@ -594,9 +595,10 @@ def cuts(b, what):
     ok, line = b.ok, {"suspend": "vm suspend web", "resume": "vm resume web", "restore": "vm restore web w2 w2"}[what]
     first = b.drive(f"first-{what}"); was, before = saved(b, first, f"made-{what}")
     early, late = PHASES[what]; start, long, seen, ended = time.monotonic(), 0, {}, {}
-    # In each phase once, and the rest while the memory goes over the drive, at moments all over that, and in the phases that are short.
-    plan = [(p, 0) for p in early + late] + [(-1, 0)] * 3; more = [(5, k / 10) for k in (1, 3, 5, 7, 9)] + [(6, 0), (late[1], 0), (4, 0), (0, 0), (late[2], 0)]
-    plan = (plan + more * b.a.cuts)[:b.a.cuts]
+    # `--cuts` of them are inside the job: in each phase once, and then all over the time that the memory goes over the drive, and in the short phases, most of them from the
+    # publication on. Those as it begins and right behind it come on top of that.
+    plan = [(p, 0) for p in early + late]; more = [(5, 0.1), (6, 0), (late[1], 0), (5, 0.5), (late[2], 0), (4, 0), (5, 0.3), (5, 0.7), (5, 0.9)]
+    plan = (plan + more * b.a.cuts)[:b.a.cuts] + [(-1, 0)] * 3 + [(0, 0)] * 2
     for n in range(-1, len(plan)):
         disk = b.copy(first, f"cut-{what}")
         name = f"{what[:3]}{n}"                      # short, as a socket's path has to be
@@ -606,12 +608,12 @@ def cuts(b, what):
                 begun = time.monotonic(); must(run, line, {"suspend": "suspended", "resume": "resumed", "restore": "restored"}[what]); long = time.monotonic() - begun
                 continue
             phase, part = plan[n]
-            for _ in range(10):
+            for tried in range(10):
                 run.sh._sync_stale_prompt(); run.sh._typed = ""; run.sh.io.sendall(line.encode() + b"\r")
                 if phase < 0:
                     time.sleep(random.random() * 0.02); run.qmp("stop"); at = run.job()[2] or -1; break
-                at = run.freezes(phase, more=part * long * 0.8)
-                if at == phase or part or phase == 0: break
+                at = run.catches(phase, early + late, part * long * 0.8, tried)
+                if at == phase or part and at or phase == 0 or tried == 9: break
                 # It was shorter than a look: back to what was before, and again.
                 run.qmp("cont"); run.over(); run.answers()
                 if what == "suspend": must(run, "vm resume web", "resumed vm web")
@@ -651,7 +653,8 @@ def cuts(b, what):
                 got = marks(run, "w2"); ok("the branch starts, with the disk that web had when it was saved", got[-1:] == ["first"], got)
         if time.monotonic() - start > 3300: b.say("  no more cuts: it takes too long"); break
     b.say(f"  {what}: {long:.1f} s without a cut; {sum(ended.values())} cuts, in phases {dict(sorted(ended.items()))}; what there was, and what was pending: {seen}")
-    ok(f"there were {b.a.cuts} cuts", sum(ended.values()) == b.a.cuts, ended)
+    inside = sum(k for at, k in ended.items() if at > 0)
+    ok(f"there were {b.a.cuts} cuts while the job was there, or more", inside >= b.a.cuts, ended)
     if b.a.cuts >= len(early + late): ok(f"there was one in each phase of a {what}", set(early + late) <= set(ended), ended)
     ok(f"there were cuts before and after the {what} was on the drive", {k[0] for k in seen} == {"old", "new"}, seen)
     if what != "resume": ok("and while its volumes were being made", ("old", "BUILD") in seen, seen)
