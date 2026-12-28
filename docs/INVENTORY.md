@@ -6,7 +6,7 @@ does what with this. Where another file differs about a field inside a sector, t
 
 **Status.** The format is frozen. `rv_volumes` and `rv_area` read and write it, and the shell keeps machines, public volumes, forwards, switches, gateways and the uplink
 in it. `stor format` makes such an area at once, never one of 0.1 in between, and `stor upgrade` makes one of an area of 0.1. The shell
-does not write images or suspended machines yet; if an inventory has some, they are listed or counted, and left alone.
+writes images and suspended machines only in a build with `LIVE_SAVE`; else, if an inventory has some, they are listed or counted, and left alone.
 Cuts of the power were shown on QEMU for one command only (`net uplink`); for the rest there are the theorems of `rv_area` and `rv_volumes`.
 
 ## How to read it

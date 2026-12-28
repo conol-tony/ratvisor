@@ -2766,6 +2766,7 @@ pub fn look_in(disks: &mut Disks)
     requires { specs.Orderly disks.old × (disks.old.volumes.mounted ≡ true) }
     ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
     ensures lent { (disks.new.volumes.usable ≡ true) × specs.Lent disks.new.volumes }
+    ensures disk { (specs.disk_of disks.new.volumes) ≡ (specs.disk_of disks.old.volumes) }
 {
     lend(&mut disks.volumes);
 }
@@ -2775,6 +2776,7 @@ pub fn look_away(disks: &mut Disks)
     requires { specs.Orderly disks.old × specs.Lent disks.old.volumes }
     ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
     ensures back { (disks.new.volumes.mounted ≡ disks.old.volumes.usable) × (disks.new.volumes.usable ≡ false) }
+    ensures disk { (specs.disk_of disks.new.volumes) ≡ (specs.disk_of disks.old.volumes) }
 {
     give_back(&mut disks.volumes);
 }
@@ -2783,6 +2785,7 @@ pub fn look_away(disks: &mut Disks)
 pub fn put_word(disks: &mut Disks, at: u64, value: u64)
     requires { specs.Orderly disks.old }
     ensures { specs.Drafted disks.old disks.new }
+    ensures others { (i : ℕ) → i ≢ at → specs.get_or disks.new.volumes.work.old.draft i 0 ≡ specs.get_or disks.old.volumes.work.old.draft i 0 }
 {
     if at < 16384 {
         disks.volumes.work.draft[at as usize] = value;
@@ -2822,6 +2825,7 @@ fn count_rows(bank: &Bank, from: u64, to: u64, long: u64) -> u64
 pub fn tally(disks: &mut Disks)
     requires { specs.Orderly disks.old }
     ensures { specs.Drafted disks.old disks.new }
+    ensures rows { (i : ℕ) → (i < 5) ⊎ (10 < i) → specs.get_or disks.new.volumes.work.old.draft i 0 ≡ specs.get_or disks.old.volumes.work.old.draft i 0 }
 {
     let n = count_rows(&disks.volumes.work.draft, 64, 4160, 64);
     put_word(disks, 5, n);
@@ -2840,6 +2844,7 @@ pub fn tally(disks: &mut Disks)
 /// Whether volume `vol` belongs to an image; or something that was begun and is not settled is to make it or to take it away, whoever it
 /// is for (`put_pending`). Then nobody reaches it, by its number or by its name.
 pub fn is_hidden(bank: &Bank, vol: u64) -> bool
+    ensures { result ≡ false → vol < 128 → specs.InSight bank.now vol }
 {
     let mut k: u64 = 128;
     while k < 384 {

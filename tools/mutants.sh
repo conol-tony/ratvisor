@@ -1943,7 +1943,7 @@ rv_net ¦ last-frame-to-machine-0 ¦     net_give(hw, layout, turns, vm, from, l
 # `vm start` stops a machine.
 rv_shell ¦ last-start-stops ¦ start_vm(hw, layout, &mut shell.wires, &mut shell.vms, disks, target, forgotten); ¦ stop_vm(hw, &mut shell.vms, target);
 # `vm list` stops machine 0.
-rv_shell ¦ last-list-stops ¦         list(hw, &shell.vms, disks, &shell.wires.graph); ¦         shell.told = stop_vm(hw, &mut shell.vms, 0);
+rv_shell ¦ last-list-stops ¦         list(hw, &shell.vms, disks, &shell.wires.graph, &shell.job); ¦         shell.told = stop_vm(hw, &mut shell.vms, 0);
 # A connection from outside, over IPv4, goes to machine 0, whichever the way in is to.
 rv_net ¦ last-way-in-to-0 ¦ let vm = found / 0x1_0000_0000 % 64;⏎                let what = what_of( ¦ let vm = 0;⏎                let what = what_of(
 # Over IPv6.
@@ -4843,7 +4843,7 @@ rv_shell ¦ c3-copy-base-unasked ¦         || task.fork.to_base != vms.base[to]
 # A machine that a clone was to copy, and that did not leave its processors, is told as stopped.
 rv_shell ¦ c3-power-stuck ¦     if drained(&disks.slots, vm) && rv_vm::stop(hw, vm) {⏎        mark(&mut shell.vms ¦     if drained(&disks.slots, vm) || rv_vm::stop(hw, vm) {⏎        mark(&mut shell.vms
 # `vm stop` is let through for any job.
-rv_shell ¦ c3-power-any-job ¦     if shell.job.kind != JOB_FORK || shell.job.phase != BLOCKED {⏎        return false; ¦     if shell.job.phase != BLOCKED {⏎        return false;
+rv_shell ¦ c3-power-any-job ¦     if shell.job.kind != JOB_FORK && shell.job.kind != JOB_SUSPEND || shell.job.phase != BLOCKED {⏎        return false; ¦     if shell.job.phase != BLOCKED {⏎        return false;
 # The next question has the number of the last one, so an old answer is one to it.
 rv_shell ¦ c3-question-again ¦     if drawn != before { drawn } else if ¦     if drawn == before { drawn } else if
 # A question to a guest is over as it is asked: the time that it began is taken from an earlier one.
@@ -5015,6 +5015,32 @@ rv_area ¦ d3-header-before-rest ¦     if !matches!(sync_next(disks, hw), Outco
 rv_area ¦ d3-ready-before-flush ¦  || !put_header(disks, hw, vol) || !matches!(sync_next(disks, hw), Outcome::Done) { ¦  || !put_header(disks, hw, vol) {
 # The row gets the CRC of the header's first half.
 rv_area ¦ d3-header-half-crc ¦     crc(&words[..512])⏎ ¦     crc(&words[..256])⏎
+# Three of a window's four parts are moved, and all four are counted.
+rv_shell ¦ d3-window-short ¦     while n < 4 { ¦     while n < 3 {
+# What the machine had there is counted as saved, and the drive was never told of it.
+rv_shell ¦ d3-window-unsaid ¦         if !zeros(&disks.volumes.work.words) && !put_state( ¦         if zeros(&disks.volumes.work.words) && !put_state(
+# The memory is read while the machine may still write it.
+rv_shell ¦ d3-window-running ¦  || !parked(hw, vm, task.fork.job) {⏎            return WAITS; ¦  {⏎            return WAITS;
+# What is read as the memory is another place of the state.
+rv_shell ¦ d3-window-elsewhere ¦         if !get_state(disks, hw, id, AT_MEMORY + done / 512, WINDOW) { ¦         if !get_state(disks, hw, id, AT_MEMORY + done / 1024, WINDOW) {
+# The machine is stopped, and its memory cleared, before the drive has the image.
+rv_shell ¦ d3-retired-early ¦     if phase == 7 {⏎        return save_retire( ¦     if phase == 5 {⏎        return save_retire(
+# A machine from an image goes on before the inventory says so.
+rv_shell ¦ d3-entered-early ¦     if phase == 9 {⏎        return load_go( ¦     if phase == 5 {⏎        return load_go(
+# **A machine goes on, and its image is not used up**: it could be entered again, on a disk that went on.
+rv_shell ¦ d3-consumed-unsaid ¦ JOB_RESUME);⏎        return if matches!(change, Change::Made) { publish_good(hw, trial, disks) } ¦ JOB_RESUME);⏎        return if matches!(change, Change::Made) { WENT }
+# An image is published with a header that no resume lets through.
+rv_shell ¦ d3-header-unfit ¦     if !head_check(h) {⏎        return NOT_MADE;⏎    }⏎ ¦ 
+# A volume of an image is reached by its number.
+rv_shell ¦ d3-hidden-by-number ¦     if is_hidden(&disks.volumes.work.graph, vol) {⏎        return if classify_word( ¦     if vol >= VOLUMES {⏎        return if classify_word(
+# The memory's checksum is not looked at.
+rv_shell ¦ d3-memory-unchecked ¦         if crc_end(task.image.crc) != task.image.crcs[3] { ¦         if crc_end(task.image.crc) != crc_end(task.image.crc) {
+# **A suspended machine's disk is written.**
+rv_shell ¦ d3-write-sealed ¦     let vm = whose(&disks.of, vol);⏎    // A suspended machine has its disk no more as far as `of` goes, and what is on it is to be what the image was made with.⏎    if is_sealed(disks, vol) { ¦     let vm = whose(&disks.of, vol);⏎    if vol >= VOLUMES {
+# A machine whose power was cut goes on from where it was held.
+rv_shell ¦ d3-thaw-cut ¦         if vms.state[vm as usize] == RUNNING {⏎            let went = fork_back ¦         if vms.state[vm as usize] != ABSENT {⏎            let went = fork_back
+# The image is read before there is memory for it.
+rv_shell ¦ d3-place-late ¦     } else if step == 3 {⏎        load_place( ¦     } else if step == 5 {⏎        load_place(
 # The end of a save says that it was done though the drive did not take the publication.
 rv_area ¦ d3-ready-unsaid ¦     if publish_kept(disks, hw) { Change::Made } else { Change::Drive } ¦     if publish_kept(disks, hw) { Change::Made } else { Change::Made }
 # What is read is the image's root, not its state.

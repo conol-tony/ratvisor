@@ -1,6 +1,6 @@
 pub mod Allows
 
-pub from Rattle.rv_hw.specs use layout_of
+pub from Rattle.rv_hw.specs use VmFits, layout_of, vm_of
 pub from Rv.Launch use LayoutFits
 pub from Rv.Machine use ShareOnly, Shells
 
@@ -13,18 +13,23 @@ from Rattle.rv_switch.specs use port, switch_at, gateway, uplink, switch_from, g
 from Rattle.rv_switch.specs use turned as card_turned
 from Rattle.rv_switch.types use Graph
 pub from Rattle.rv_serial.specs use WholeLine
-pub from Rattle.rv_area.specs use Drafted, Lent, bit_of, bound, Holds, Orderly, Others, Same, UnchangedOrFailed, Untouched, Unwritten, content, counts, disk_of, free_below, size_of, there
+pub from Rattle.rv_area.specs use InSight, SaveOver, StateRead, Stated, tied, Drafted, Lent, bit_of, bound, Holds, Orderly, Others, Same, UnchangedOrFailed, Untouched, Unwritten, content, counts, disk_of, free_below, size_of, there
 from Rattle.rv_area.specs use Medium, Token
 from Rattle.rv_area.types use Disks, Volumes
+from Rattle.rv_volumes.types use Change
 pub from Rattle.rv_volumes.specs use AllUsedBelow, Image, LowestFree, LowestNamed, Name, NameFree, NameOk, NameUsed, Valid, Written, make_name, name_of, no_name, same_name, valid_name
 from Rattle.rv_shell.types use Cand, Info, Job, Keys, Line, ReportStats, Sent, Shell, Vms
-pub from Rattle.rv_vm.specs use open_places, card_mac, Ordered, PostsIn
+pub from Rattle.rv_vm.specs use Looked, open_places, card_mac, Ordered, PostsIn
 pub from Rv.Machine use WordsOnlyIn
 from Rv.Machine use Machine
-from Rv.Share use Quiet
+pub from Rv.Machine use Window
+from Rattle.rv_vm.types use Fork
+pub from Rv.Share use Quiet
 from native.Bool use leb, eqb, ltb
 pub from native.List use get_or
-from native.List use length
+from native.List use length, take
+pub from Rattle.rv_state.specs use HeadFits, crc_end
+from Rattle.rv_volumes.specs use crc_of, word_of
 from std.Bool use not, Bool, cond, ◌&&◌, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
 
@@ -1751,6 +1756,26 @@ JobMoves old new = new ≡ record old { share = new.share; taken = new.taken; ta
 abbrev pub SharesAndPosts : Machine → Machine → Type 0
 SharesAndPosts old new = new ≡ record old { share = new.share; word = new.word; posts = new.posts; posted = new.posted }
 
+-- What is at byte `done` of the machine's memory, 128 KiB of it, went to the state that the job makes, behind the 1 MiB of the rest; or it is all
+-- zeros, which that has since it was made.
+unfoldable pub WindowSaved : Machine → Fork → Volumes Token Medium → Volumes Token Medium → ℕ → Type 0
+WindowSaved m f old new done = (mid : Volumes Token Medium) × (disk_of mid ≡ disk_of old) × Window m f.from_base f.size done mid.work.old.words 16384
+  × (((i : ℕ) → i < 16384 → get_or mid.work.old.words i 0 ≡ 0) ⊎ Stated mid new (2048 + done / 512) 256)
+
+-- What the state of the image with that ID has there is in the machine's memory.
+unfoldable pub WindowLoaded : Machine → Fork → Volumes Token Medium → Volumes Token Medium → ℕ → ℕ → Type 0
+WindowLoaded m f old new id done = (mid : Volumes Token Medium) × (disk_of mid ≡ disk_of old) × StateRead old mid id (2048 + done / 512) 256
+  × Window m f.to_base f.size done mid.work.old.words 16384
+
+-- The new generation has the image and its suspended machine (`SaveOver`), and the header that the state begins with is one that `head_check` lets through.
+unfoldable pub ImageReady : Volumes Token Medium → Volumes Token Medium → Type 0
+ImageReady old new = (mid : Volumes Token Medium) × (disk_of mid ≡ disk_of old) × (mid.work.old.graph ≡ old.work.old.graph)
+  × HeadFits (take 512 mid.work.old.words) × SaveOver mid new (crc_of (word_of (take 512 mid.work.old.words)) 512)
+
+-- A change of the draft was made.
+abbrev pub Taken : Change → Type 0
+Taken change = change ≡ Change.Made
+
 -- ---- The one job ----
 
 abbrev pub first_phase : ℕ → ℕ
@@ -1782,10 +1807,10 @@ Admitted old new v kind source target all =
   × (new.source ≡ source) × (new.target ≡ target) × (source ≤ 64) × (target ≤ 64) × (source ≡ target → source ≡ 0)
   × (new.cancel ≡ 0) × (new.done ≡ 0) × (new.all ≡ all) × (new.stuck ≡ 0) × OwnersAre v new
 
--- A command began a job: a cold copy, a recovery or an upgrade, in its first phase.
+-- A command began a job, in its first phase.
 abbrev pub JobBegun : Job → Job → Type 0
 JobBegun old new = (old.kind ≡ 0) × (new.generation ≡ old.generation + 1) × (new.phase ≡ first_phase new.kind) × (new.cancel ≡ 0)
-  × ((new.kind ≡ 4) ⊎ ((new.kind ≡ 5) ⊎ ((new.kind ≡ 7) ⊎ (new.kind ≡ 8))))
+  × (1 ≤ new.kind) × (new.kind ≤ 8)
 
 -- Nothing that it did can be on the drive for good yet, and it was not cancelled.
 abbrev pub Early : Job → Type 0
@@ -1796,6 +1821,10 @@ abbrev pub Cancelled : Job → Job → Type 0
 Cancelled old new = (new.generation ≡ old.generation + 1) × (new.cancel ≡ 1) × (new.kind ≡ old.kind)
   × ((old.phase ≢ 12 → new.phase ≡ 11) × (old.phase ≡ 12 → (new.phase ≡ 12) × (new.stuck ≡ 11)))
   × (new.source ≡ old.source) × (new.target ≡ old.target)
+
+-- The kinds whose steps are done to machines, or to images: 1 to 4, and 6.
+abbrev pub has_steps : ℕ → Bool
+has_steps kind = leb 1 kind && leb kind 4 || eqb kind 6
 
 abbrev pub asks_only : ℕ → Bool
 asks_only cmd = eqb cmd 2 || (eqb cmd 19 || (eqb cmd 20 || (eqb cmd 23 || (eqb cmd 26 || (eqb cmd 30 || eqb cmd 31)))))

@@ -220,7 +220,7 @@ and what an inventory would keep is told as `volatile, inventory not saved`.
 - **A saved machine** has a volume for its state and, if it has a disk, one more: the image's root, a clone of the machine's volume. Nobody reaches either by its number or
   its name. The state is written while its BUILD is pending (`put_state`, up to 128 KiB at a time), and gets its header last, when the drive keeps the rest (`end_saving`).
   While the machine is suspended it has no disk at all, whatever it asks for: not its volume, which must stay as it was when the memory was saved, nor the partition for its number.
-  `get_header` gives a header only if it is the very one that the inventory was published with. All this is done and proved in `rv_area`. **The shell does not use it yet.**
+  `get_header` gives a header only if it is the very one that the inventory was published with. All this is done and proved in `rv_area`. The shell's jobs use it (docs/INTERFACES.md, "One job"), behind `LIVE_SAVE`, which is false in this build.
 - **After the drive failed a request**, the area is closed until `select` read it again. It takes only the same generation of the same area, or,
   after a publication that failed, that one. Else the answer is that it is another disk, or an older state of this one.
 - **`recover`** gives up what is pending, when that is asked for. It can be cut off anywhere and asked for again.
@@ -248,7 +248,7 @@ What "a copy-on-write store for the machines' disks" takes, and where each part 
 | The store: create, clone, delete, read, write, crashes | done, proved (`rv_volumes`) |
 | A `Store` over a real drive | done for NVMe and USB (`rv_area`, over `rv_nvme` or `rv_usb`): proved, but for what the drive holds, which small foreign functions state on trust |
 | The inventory of 0.2 | done and proved in `rv_volumes` and `rv_area`, with tools to check and repair it from outside. The shell uses it |
-| Saved machines on it | the volumes, the windows and the publications are done and proved in `rv_volumes` and `rv_area`. **Not used by the shell yet** |
+| Saved machines on it | the volumes, the windows and the publications are done and proved in `rv_volumes` and `rv_area`; the shell's commands for them are there, **switched off** (`LIVE_SAVE`) until they are reviewed |
 | The queue that it shares with the machines' partitions | done: a slot of its own, and what ends meanwhile is kept for its machine (`OVER`) |
 | Where the area is, and finding it again | done: the partition's GUID, the first sector's word, and `load`'s checks at the shell's start |
 | Bounds of the drive | done: `rv_nvme`'s proof that a command stays in its partition holds for this one too |
