@@ -989,6 +989,15 @@ static void refused(void *hw, u64 *layout, void *shell, void *disks, u64 *fours,
         if (t_job(shell, 1)) { t_report(shell, t_job(shell, 0), AGAIN, 0); TYPE("vm cancel"); t_report(shell, t_job(shell, 0), ALL_UNDONE, 0); }
         is("no job is left", t_job(shell, 1), 0); t_area(disks, 2, 0, 0); t_vm_set(shell, vm, 1); t_vm_set(shell, vm, base); lasts = 0;
     }
+    /* A save that the drive has needs nothing more of its machine: one that has gone meanwhile, whose place is another's, does not make it one that failed. */
+    put("a suspend that the inventory has, whose machine is gone\n");
+    t_area(disks, 0, 0, 0); t_vm_set(shell, 1, 1); u64 base = t_vm(shell, 1, 1), owner = t_vm(shell, 1, 3);
+    t_area(disks, 3, ROW, 9); t_area(disks, 3, ROW + 6, 1); t_area(disks, 3, ROW + 7, 5);
+    is("the job is there", t_publish(shell, SUSPEND, 1, 7, 0), 0); t_owner_set(shell, 1, owner + 100);
+    t_job_step(hw, layout, shell, disks, fours, sixes); is("nothing went wrong", t_publish(shell, 0, 0, 0, 0), 0); is("the job goes on", t_job(shell, 1), 1);
+    t_area(disks, 3, ROW, 0); t_area(disks, 3, ROW + 6, 0); t_area(disks, 3, ROW + 7, 0); t_report(shell, t_job(shell, 0), DONE_IT, 0);
+    if (t_job(shell, 1)) { t_report(shell, t_job(shell, 0), AGAIN, 0); TYPE("vm cancel"); t_report(shell, t_job(shell, 0), ALL_UNDONE, 0); }
+    is("no job is left", t_job(shell, 1), 0); t_area(disks, 2, 0, 0); t_owner_set(shell, 1, owner); t_vm_set(shell, 1, 1); t_vm_set(shell, 1, base); lasts = 0;
 }
 /* Tab in the name of an image: the names are the inventory's. */
 static void image_names(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u64 *sixes) {

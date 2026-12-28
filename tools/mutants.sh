@@ -5206,9 +5206,9 @@ rv_shell ¦ w4-enter-unasked ¦         if !is_loaded(&disks.volumes.work.graph,
 # The devices' checksum is compared before the zeros behind them were read: `Loads` says of which words it is.
 rv_shell ¦ w4-devices-sum-early ¦ let went = if task.image.at < AT_MEMORY { read_on ¦ let went = if task.image.at < AT_REST { read_on
 # The branch is made of another root than the one that the header names.
-rv_shell ¦ w4-root-not-the-header's ¦     if h[HEAD_ROOT] != task.plan.from { ¦     if h[HEAD_ROOT] > task.plan.from {
+rv_shell ¦ w4-root-not-the-one-named ¦     if h[HEAD_ROOT] != task.plan.from { ¦     if h[HEAD_ROOT] > task.plan.from {
 # The memory that is counted is not the one that the machine has.
-rv_shell ¦ w4-size-not-the-header's ¦     if job.all != vms.size[to].wrapping_mul(0x10_0000) { ¦     if job.all > vms.size[to].wrapping_mul(0x10_0000) {
+rv_shell ¦ w4-size-not-the-one-named ¦     if job.all != vms.size[to].wrapping_mul(0x10_0000) { ¦     if job.all > vms.size[to].wrapping_mul(0x10_0000) {
 # The ID that the machine's disk is to have is the one of the volume that it is made of.
 rv_shell ¦ w4-id-of-the-source ¦             task.plan.id = disks.volumes.work.graph[27]; ¦             task.plan.id = disks.volumes.work.graph[17];
 # A volume from 64 on is dropped with an image that nobody looked at.
