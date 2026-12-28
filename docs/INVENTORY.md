@@ -275,7 +275,7 @@ not what its row says is not deleted, and the area is closed.
 | save | BUILD of the state and, with a disk, of the root; the root is made as a clone of the machine's volume; the state is written, its header last, and flushed | the image's row, and the machine suspended and sealed | |
 | resume | every CRC of the state is right | the machine is an ordinary one on the disk that it had, no image, CLEAN of its volumes | **only now** its processors may be entered; then the volumes are removed |
 | restore | BUILD of a public volume, made as a clone of the image's root | a machine on that volume. The image's own one keeps its ID and port, and is not sealed any more; its old disk is a volume that no machine has | |
-| delete of a sealed disk | | the machine is for branches only, without a disk; no binding; CLEAN of the volume | the volume is removed |
+| delete of a sealed disk | all of the image is read, and its checksums compared; if one is wrong nothing is changed | the machine is for branches only, without a disk; no binding; CLEAN of the volume | the volume is removed |
 | discard | not of a machine's for branches only | no image, CLEAN of its volumes; a suspended machine is an ordinary one, and what its memory had is lost | the volumes are removed |
 
 **The state is written in windows** of up to 256 sectors, and only while the BUILD that makes it is pending: from sector 8 on, in any order (`put_state` of `rv_area`), and

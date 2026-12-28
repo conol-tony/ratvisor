@@ -190,7 +190,7 @@ inventory has 0 for "the slot's own". Of the network itself, its connections, ne
 **Where a machine goes on** its network has to be there still (`who_stays`), or it is refused with `saved network unavailable`: words 0–10 are the same, and so
 are word 15 and, but for a private port, word 17. So the switch, the VLANs and the gateway's address are, and a segment has no gateway that had none. If it goes
 on as the same machine, words 11, 16, 17 and 19 are the same too. Words 13 and 14 say only whether something was edited since, and word 18 what a
-gateway leads to, which is the owner's to change: neither is a reason to refuse. By word 12 the guest is told if its link is another one now.
+gateway leads to, which is the owner's to change: neither is a reason to refuse. Word 12 is what the link was at the cut, for whoever reads the state; no code reads it to tell the guest. What the machine's card says of its link there is the place's own (`OWNER_LINK`).
 
 ### What else
 

@@ -3796,8 +3796,8 @@ rv_shell ¦ pending-create ¦ || cmd == CMD_STOR_READ || cmd == CMD_STOR_RECOVER
 rv_shell ¦ job-lost-is-published ¦         Outcome::Failed => LOST_DRIVE,⏎        _ => NOT_TAKEN, ¦         Outcome::Failed => WENT,⏎        _ => NOT_TAKEN,
 # What is pending counts as settled, and the drive did not answer.
 rv_shell ¦ job-lost-is-recovered ¦         Outcome::Failed => LOST_DRIVE,⏎        _ => NOT_OVER, ¦         Outcome::Failed => WENT,⏎        _ => NOT_OVER,
-# Outside the proofs: the machine is published before its volume is made. `inventory.py demo RUN_DIR clone` sees it.
-~rv_shell ¦ job-copy-not-made ¦         if !alone {⏎            match build( ¦         if false {⏎            match build(
+# A new machine from an image gets a disk without the image's contents: nothing is copied, and the job says that it went.
+rv_shell ¦ job-copy-not-made ¦             let went = fill_target(hw, disks, 0, plan.from); ¦             let went = fill_target(hw, disks, 0, plan.from + VOLUMES);
 # Outside the proofs: a cold copy that goes back leaves on the drive that something is pending. tools/test-regress.sh sees it.
 ~rv_shell ¦ job-undo-forgotten ¦         if job.kind == JOB_UPGRADE {⏎            return UNDONE; ¦         if true {⏎            return UNDONE;
 # Outside the proofs: the drive was away while something was made, and it goes on as if that were known. tools/test-regress.sh sees it.
@@ -4913,7 +4913,7 @@ rv_state ¦ d3-plan-other-address ¦ own == router + 1 + slot && ¦ own / 256 ==
 # A trunk in a segment that has a gateway.
 rv_state ¦ d3-plan-trunk ¦     how == 2 && w[WHO_MODE] == 2 && ¦     how == 2 && w[WHO_MODE] >= 2 &&
 # The name is not compared with the header's: the devices of another image are taken.
-rv_state ¦ d3-who-other-name ¦  || w[WHO_NAME] != h[HEAD_SOURCE] ||  ¦  || w[WHO_NAME] == h[HEAD_NAME] || 
+rv_state ¦ d3-who-other-name ¦  || w[WHO_NAME] != h[HEAD_SOURCE] ||  ¦  || w[WHO_NAME] == h[HEAD_NAME] ||
 # An address of a group of cards.
 rv_state ¦ d3-who-group ¦ w[WHO_MAC] % 4 != 2 ¦ w[WHO_MAC] % 4 < 2
 # Something behind the last word that says anything.
@@ -4954,7 +4954,7 @@ rv_volumes ¦ d3-owner-branch-no-root ¦ bank[row + 8] == 0 && bank[its + 8] != 
 # A machine that is suspended already is saved once more.
 rv_volumes ¦ d3-save-suspended ¦     if its[6] != 0 {⏎        return Change::Sealed;⏎    }⏎    if its[8] == 1 { ¦     if its[8] == 1 {
 # A machine on a partition is saved, whose disk nobody copies.
-rv_volumes ¦ d3-save-partition ¦     if its[8] == 1 {⏎        return Change::Partition;⏎    }⏎ ¦ 
+rv_volumes ¦ d3-save-partition ¦     if its[8] == 1 {⏎        return Change::Partition;⏎    }⏎ ¦
 # The state may go to a volume that something refers to.
 rv_volumes ¦ d3-save-state-used ¦  || id == 0xffff_ffff_ffff_ffff || !unnamed(bank, state) { ¦  || id == 0xffff_ffff_ffff_ffff || state >= VOLUMES {
 # The root may be the state's volume.
@@ -4968,7 +4968,7 @@ rv_volumes ¦ d3-saved-wrong-root ¦ row[8] = if with { head[32] - 1 } else { VO
 # The operation stays pending when the image is ready: two publications, with a cut between.
 rv_volumes ¦ d3-saved-pending ¦     quiet(&mut head);⏎    put_row(bank, 0, &head);⏎    put_row(bank, m, &its); ¦     put_row(bank, 0, &head);⏎    put_row(bank, m, &its);
 # The header's CRC is not the one that was written.
-rv_volumes ¦ d3-saved-no-crc ¦     row[15] = sum;⏎ ¦ 
+rv_volumes ¦ d3-saved-no-crc ¦     row[15] = sum;⏎ ¦
 # Another machine than the pending BUILD's is sealed.
 rv_volumes ¦ d3-saved-other-machine ¦     if its[0] == 0 || its[0] != head[15] { ¦     if its[0] == 0 {
 # **A consumed image entered again**: a machine that is not suspended goes on from an image.
@@ -4976,7 +4976,7 @@ rv_volumes ¦ d3-consume-twice ¦     if bank[(m + 6) as usize] != 1 {⏎       
 # A machine goes on from an image that seals another.
 rv_volumes ¦ d3-consume-other ¦  || bank[(at + 17) as usize] != bank[m as usize] { ¦  {
 # The image's row stays after its volumes are given up.
-rv_volumes ¦ d3-consume-row-stays ¦     put_row(bank, at, &nothing);⏎ ¦ 
+rv_volumes ¦ d3-consume-row-stays ¦     put_row(bank, at, &nothing);⏎ ¦
 # The machine stays sealed though its image is gone.
 rv_volumes ¦ d3-consume-stays-sealed ¦         bank[(m + 6) as usize] = 0;⏎        bank[(m + 7) as usize] = 0;⏎ ¦         bank[(m + 7) as usize] = 0;⏎
 # The image's root is not removed with it.
@@ -4986,7 +4986,7 @@ rv_volumes ¦ d3-discard-branch-only ¦     if bank[(m + 6) as usize] != 1 {⏎ 
 # A branch may be made in a volume that something refers to.
 rv_volumes ¦ d3-restore-used ¦  || first >= 0xffff_ffff_ffff_fffe || !unnamed(bank, vol) { ¦  || first >= 0xffff_ffff_ffff_fffe || !unnamed(bank, vol) && vol >= VOLUMES {
 # A restore goes over a machine that the image does not seal.
-rv_volumes ¦ d3-restore-over-other ¦     if its != 0 && !own {⏎        return Change::Sealed;⏎    }⏎ ¦ 
+rv_volumes ¦ d3-restore-over-other ¦     if its != 0 && !own {⏎        return Change::Sealed;⏎    }⏎ ¦
 # The machine that was restored is suspended still.
 rv_volumes ¦ d3-restored-sealed ¦     new[6] = 0;⏎    new[7] = 0;⏎ ¦     new[7] = 0;⏎
 # The image seals the machine still that a restore put on another disk.
@@ -4996,7 +4996,7 @@ rv_volumes ¦ d3-restored-wrong-volume ¦ bank[(bound + 1) as usize] = head[24] 
 # The sealed disk of an ordinary machine goes this way.
 rv_volumes ¦ d3-drop-not-suspended ¦     if its[6] != 1 {⏎        return Change::Sealed;⏎    }⏎    let at = image_of(bank, its[7]); ¦     let at = image_of(bank, its[7]);
 # A machine without its disk could still go on from its image: what was read may be on a root that is gone.
-rv_volumes ¦ d3-drop-still-suspended ¦     its[6] = 2;⏎ ¦ 
+rv_volumes ¦ d3-drop-still-suspended ¦     its[6] = 2;⏎ ¦
 # The disk of a machine goes though its image has no copy.
 rv_volumes ¦ d3-drop-no-copy ¦  || bank[(at + 8) as usize] >= VOLUMES || bank[(bound + 1) as usize] >= VOLUMES { ¦  || bank[(bound + 1) as usize] >= VOLUMES {
 # The disk is to be removed, and its row stays.
@@ -5009,7 +5009,7 @@ rv_volumes ¦ d3-restored-other-row ¦     let mut new = if own { row_at(bank, m
 # **A sealed disk reached by its machine**: the row's mode is not looked at.
 rv_area ¦ d3-bound-sealed ¦     if bank[(64 + vm * 64 + 6) as usize] != 0 {⏎        return 0;⏎    }⏎    tied(bank, vm) ¦     tied(bank, vm)
 # The state is written over a target that is no state: a branch, which has a name.
-rv_area ¦ d3-put-any-target ¦     if volumes.work.graph[25] != 2 {⏎        return VOLUMES;⏎    }⏎ ¦ 
+rv_area ¦ d3-put-any-target ¦     if volumes.work.graph[25] != 2 {⏎        return VOLUMES;⏎    }⏎ ¦
 # The state is written after its operation is over, or while it is removed.
 rv_area ¦ d3-put-while-cleaned ¦     target(volumes, 0, BUILD)⏎ ¦     target(volumes, 0, CLEAN)⏎
 # The header's sectors are written with the rest: a state that is cut off has a header.
@@ -5047,13 +5047,13 @@ rv_shell ¦ d3-profile-other-sum ¦ crc_end(crc_more(CRC_START, was)) != task.im
 # The processors' records are given to them before their checksum is looked at.
 rv_shell ¦ d3-records-early ¦             if crc_end(task.image.crc) != task.image.crcs[1] {⏎                return BAD_STATE; ¦             if crc_end(task.image.crc) == 0 {⏎                return BAD_STATE;
 # The records that the processors got were read anew, and nobody looks whether they are those that had the checksum.
-rv_shell ¦ d3-records-unchecked ¦     if crc_end(task.image.crc) != task.image.crcs[1] {⏎        return BAD_STATE;⏎    }⏎ ¦ 
+rv_shell ¦ d3-records-unchecked ¦     if crc_end(task.image.crc) != task.image.crcs[1] {⏎        return BAD_STATE;⏎    }⏎ ¦
 # The devices that the machine gets were read anew, and of who it is and how it is plugged in nobody looks whether it is what had the checksum.
 rv_shell ¦ d3-devices-who-unchecked ¦     if crc_more(CRC_START, &disks.volumes.work.words[..4736]) != task.image.part { ¦     if crc_more(CRC_START, &disks.volumes.work.words[..4224]) != task.image.part {
 # The checksum of the whole devices' part is not looked at.
 rv_shell ¦ d3-devices-any-sum ¦         if crc_end(sum) != task.image.crcs[which] { ¦         if crc_end(sum) != task.image.crcs[which] && which != 2 {
-# Outside the proofs: a machine goes on in its own place though its network is another one. What is compared is `Stays`, which is proved; that it is asked is seen by
-# `vm-suspend.py --part limits`, which has the switch away as the machine is to be resumed.
+# Outside the proofs: a machine goes on in its own place though its network is another one. What is compared is `Stays`, which is proved. It is a second check: nothing that a
+# suspended machine is plugged into can be changed or taken away (`vm-suspend.py --part limits` tries it all), so only an inventory that was changed offline would be seen by it.
 ~rv_shell ¦ d3-net-unasked ¦         if !who_stays(was, here, true) { ¦         if false && !who_stays(was, here, true) {
 # **A suspended machine's disk is written.**
 rv_shell ¦ d3-write-sealed ¦     let vm = whose(&disks.of, vol);⏎    // A suspended machine has its disk no more as far as `of` goes, and what is on it is to be what the image was made with.⏎    if is_sealed(disks, vol) { ¦     let vm = whose(&disks.of, vol);⏎    if vol >= VOLUMES {
@@ -5081,7 +5081,7 @@ rv_area ¦ d3-sealed-by-any ¦         if vol < VOLUMES && bank[(64 + slot * 64 
 rv_area ¦ d3-chunks-short ¦     4 + mib * 4⏎ ¦     mib * 4⏎
 # Outside the proofs: a save begins without room for its state. It is a second check behind the one that the shell does before there is a job (`w3f-save-room`), so with that one
 # in place nothing sees it: between the two no other command is taken.
-~rv_area ¦ d3-save-no-room ¦     if free_chunks(&disks.volumes) < state_chunks(mib) {⏎        return Change::Room;⏎    }⏎ ¦ 
+~rv_area ¦ d3-save-no-room ¦     if free_chunks(&disks.volumes) < state_chunks(mib) {⏎        return Change::Room;⏎    }⏎ ¦
 # Outside the proofs: a machine that is sealed finds the partition for its number (what is bare is not claimed). It is a second check: a machine that is saved has a volume or no
 # disk, never a partition (`save_first`), and one that is sealed is not started by anything that would look, so nothing sees it.
 ~rv_area ¦ d3-sealed-partition ¦  || disks.volumes.work.graph[at + 6] != 0); ¦ );
@@ -5137,11 +5137,11 @@ rv_shell ¦ w3f-enter-any-row ¦         if disks.volumes.work.graph[64 + to * 6
 # The checksum of the memory in the header is another one than that of what was written.
 rv_shell ¦ review-crc ¦     task.image.crcs[3] = crc_end(task.image.crc); ¦     task.image.crcs[3] = crc_end(task.image.crc) ^ 1;
 # **The disk of a suspended machine goes though its image was not read.**
-rv_shell ¦ w3f-drop-unread ¦     if !whole && (task.image.at == 0 || task.image.at < state_end(task.image.mib)) {⏎        return NOT_TAKEN;⏎    }⏎ ¦ 
+rv_shell ¦ w3f-drop-unread ¦     if !whole && (task.image.at == 0 || task.image.at < state_end(task.image.mib)) {⏎        return NOT_TAKEN;⏎    }⏎ ¦
 # It goes when only the header was read.
 rv_shell ¦ w3f-drop-header-only ¦     if !whole && (task.image.at == 0 || task.image.at < state_end(task.image.mib)) { ¦     if !whole && task.image.at == 0 {
 # A part whose checksum is wrong counts as read.
-rv_shell ¦ w3f-read-any-sum ¦         if crc_end(sum) != task.image.crcs[which] {⏎            return why;⏎        }⏎ ¦ 
+rv_shell ¦ w3f-read-any-sum ¦         if crc_end(sum) != task.image.crcs[which] { ¦         if crc_end(sum) != task.image.crcs[which] && count == 0 {
 # The last part's checksum is not begun anew, so another part is judged with it.
 rv_shell ¦ w3f-read-other-part ¦ else if end == AT_MEMORY { 2 } else { 3 }; ¦ else if end == AT_MEMORY { 3 } else { 2 };
 # What is behind the devices' words is not looked at: a state that nobody could load.
@@ -5153,7 +5153,7 @@ rv_shell ¦ w3f-over-running ¦     mark(&mut shell.vms, vm as usize, STOPPED);�
 # The job is over though its drive is there, and nothing takes back what it made.
 rv_shell ¦ w3f-over-mounted ¦     if disks.volumes.mounted {⏎        return;⏎    }⏎    put_text(hw, b"inventory and image ¦     put_text(hw, b"inventory and image
 # It is over though its copy runs.
-rv_shell ¦ w3f-over-copy-runs ¦     if shell.job.kind == JOB_FORK && shell.vms.state[to] == RUNNING {⏎        return;⏎    }⏎ ¦ 
+rv_shell ¦ w3f-over-copy-runs ¦     if shell.job.kind == JOB_FORK && shell.vms.state[to] == RUNNING {⏎        return;⏎    }⏎ ¦
 # `vm stop web junk` stops it.
 rv_shell ¦ w3f-stop-more-typed ¦     word_start(&shell.typed.bytes, len, end) == len && vm < 64 ¦     vm < 64
 # The stop is for the machine after the one that is named.
@@ -5182,6 +5182,14 @@ rv_shell ¦ w3f-begins-off ¦     if !LIVE_SAVE {⏎ ¦     if false {⏎
 rv_shell ¦ w3f-clones-off ¦             let forks = LIVE_FORK && start4 >= len && runs(&shell.vms, source); ¦             let forks = start4 >= len && runs(&shell.vms, source);
 # Outside the proofs: a save is asked for without room for it, and only the job finds that out (`vm-suspend.py --part limits`).
 ~rv_shell ¦ w3f-save-room ¦     let need = state_chunks(row[2]);⏎ ¦     let need = state_chunks(row[2]) / 1024;⏎
+# **An image's root is made from the volume after the machine's.**
+rv_shell ¦ w3f-root-of-next ¦ if second { mark - 1 } else { VOLUMES }); ¦ if second { mark % 128 } else { VOLUMES });
+# A clone's disk is made from the volume that the copy is to have.
+rv_shell ¦ w3f-clone-of-target ¦             let went = fill_target(hw, disks, 0, plan.from); ¦             let went = fill_target(hw, disks, 0, plan.vol);
+# A machine is started from another volume than the image's.
+rv_shell ¦ w3f-branch-of-other ¦         return fill_target(hw, disks, 0, task.plan.from); ¦         return fill_target(hw, disks, 0, task.plan.vol);
+# A clone of a volume is made from volume 0 whatever is asked for.
+rv_area ¦ w3f-build-from-first ¦         branch_target(&mut disks.volumes, hw, &mut disks.slots, i, from) ¦         branch_target(&mut disks.volumes, hw, &mut disks.slots, i, from / VOLUMES)
 MUTANTS
 }
 

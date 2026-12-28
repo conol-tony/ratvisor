@@ -164,14 +164,15 @@ class Run:
         return got
 
     def freezes(self, phase, seconds=60, more=0.0):
-        """Has QEMU stand still as a job is in that phase, `more` seconds after it came to it. The result is the phase that it is in then: 0 if there is no job any more."""
+        """Has QEMU stand still as a job is in that phase, `more` seconds after it came to it, or in a later one if it was shorter than a look (0.7 ms). The result is the
+        phase that it is in then: 0 if there is no job any more."""
         end = time.monotonic() + seconds
         begun = None
         while time.monotonic() < end:
             self.sh.drain_nowait()                  # QEMU holds the shell up when nobody reads what it says
             number, kind, at = self.job()
             if number and kind: begun = number
-            if number and (at == phase and kind or begun and not kind):
+            if number and (kind and phase and at >= phase or begun and not kind):
                 if more: time.sleep(more)
                 self.qmp("stop"); number, kind, at = self.job()
                 if number: return at if kind else 0

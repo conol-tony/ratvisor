@@ -4626,6 +4626,7 @@ fn put_copy(hw: &Hw, disks: &mut Disks, plan: &mut Plan, source: u64) -> bool
     requires { specs.Orderly disks.old }
     ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
     ensures plan { plan.new ≡ record plan.old { machine = plan.new.machine } }
+    ensures disk { specs.disk_of disks.new.volumes ≡ specs.disk_of disks.old.volumes }
 {
     let row = row_at(&disks.volumes.work.graph, (64 + source % 64 * 64) as usize);
     draft(disks);
@@ -5256,6 +5257,8 @@ fn cold_step(hw: &Hw, trial: &mut Graph, disks: &mut Disks, plan: &mut Plan, sou
     ensures slot { plan.new.slot ≡ plan.old.slot }
     // **What is published has the copy with the ID that is its own, on the network as the other one is, and with nothing that leads to it.**
     ensures has { phase ≡ 6 → result ≡ 0 → specs.CopyOf disks.new.volumes.work.old.graph (plan.new.slot % 64) (source % 64) plan.new.machine }
+    // And its disk is a clone of the other one's.
+    ensures cloned { phase ≡ 4 → result ≡ 0 → plan.old.from < 128 → specs.BuiltFrom disks.old.volumes disks.new.volumes 0 plan.old.from }
 {
     if !disks.volumes.mounted {
         return LOST_DRIVE;
@@ -5283,10 +5286,9 @@ fn cold_step(hw: &Hw, trial: &mut Graph, disks: &mut Disks, plan: &mut Plan, sou
     }
     if phase == 4 {
         if !alone {
-            match build(disks, hw, 0, plan.from) {
-                Outcome::Done => {}
-                Outcome::Failed => return LOST_DRIVE,
-                _ => return NOT_MADE,
+            let went = fill_target(hw, disks, 0, plan.from);
+            if went != WENT {
+                return went;
             }
         }
         // From the next phase on there is no way back, so it is found out here whether that can be.
@@ -6061,21 +6063,39 @@ fn save_first(hw: &Hw, config: &Config, trial: &mut Graph, vms: &Vms, job: &Job,
     WENT
 }
 
+/// Makes the volume of target `i` of what is pending: with zeros, or, if `from` is a volume, as a clone of that one and of no other.
+fn fill_target(hw: &Hw, disks: &mut Disks, i: u64, from: u64) -> u64
+    requires { specs.Orderly disks.old }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures done { result ≡ 0 → disks.new.volumes.mounted ≡ true }
+    ensures cloned { result ≡ 0 → from < 128 → specs.BuiltFrom disks.old.volumes disks.new.volumes i from }
+{
+    match build(disks, hw, i, from) {
+        Outcome::Done => WENT,
+        Outcome::Failed => LOST_DRIVE,
+        _ => NOT_MADE,
+    }
+}
+
 /// Makes the volumes of the image (4): the state's, with zeros, and then the root's, a clone of the machine's disk as it was at the cut.
 fn save_volumes(hw: &Hw, task: &mut Task, disks: &mut Disks) -> u64
     requires { specs.Orderly disks.old }
     ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
     ensures job { task.new ≡ record task.old { step = task.new.step } }
+    // **The image's root is a clone of the disk that this very machine has.**
+    ensures root {
+        result ≡ 0 → task.old.step ≢ 0
+          → specs.BuiltFrom disks.old.volumes disks.new.volumes 1 (get_or disks.old.of (task.old.plan.slot % 64) 0 - 1)
+    }
 {
     let second = task.step != 0;
     let mark = disks.of[(task.plan.slot % 64) as usize];
     if second && (mark == 0 || mark > VOLUMES) {
         return NOT_MADE;
     }
-    match build(disks, hw, if second { 1 } else { 0 }, if second { mark - 1 } else { VOLUMES }) {
-        Outcome::Done => {}
-        Outcome::Failed => return LOST_DRIVE,
-        _ => return NOT_MADE,
+    let went = fill_target(hw, disks, if second { 1 } else { 0 }, if second { mark - 1 } else { VOLUMES });
+    if went != WENT {
+        return went;
     }
     if second || disks.volumes.work.graph[21] != 2 {
         return WENT;
@@ -7080,6 +7100,8 @@ fn load_step(hw: &mut Hw, config: &Config, layout: &Layout, trial: &mut Graph, v
     }
     ensures used { phase ≡ 6 → result ≡ 0 → task.old.kind ≡ 2 → task.old.why ≡ 0 → get_or disks.new.volumes.work.old.graph (64 + task.old.plan.slot % 64 * 64 + 6) 0 ≡ 0 }
     ensures early { (phase ≢ 9) ⊎ (task.old.why ≢ 0) → ((specs.gate wires.new (task.old.plan.slot % 64)).stage ≡ 0) ⊎ ((specs.gate wires.new (task.old.plan.slot % 64)) ≡ (specs.gate wires.old (task.old.plan.slot % 64))) }
+    // What a restore's machine gets is a clone of the image's root.
+    ensures branch { phase ≡ 4 → result ≡ 0 → task.old.kind ≡ 3 → task.old.plan.from < 128 → specs.BuiltFrom disks.old.volumes disks.new.volumes 0 task.old.plan.from }
 {
     if phase == UNDOING || phase > PUBLISH && task.why != 0 {
         return load_undo(hw, layout, vms, wires, job, task, disks);
@@ -7091,11 +7113,7 @@ fn load_step(hw: &mut Hw, config: &Config, layout: &Layout, trial: &mut Graph, v
         if task.kind != JOB_RESTORE || task.plan.from >= VOLUMES {
             return if disks.volumes.mounted { WENT } else { LOST_DRIVE };
         }
-        return match build(disks, hw, 0, task.plan.from) {
-            Outcome::Done => WENT,
-            Outcome::Failed => LOST_DRIVE,
-            _ => NOT_MADE,
-        };
+        return fill_target(hw, disks, 0, task.plan.from);
     }
     if phase == PUBLISH {
         return load_end(hw, trial, task, disks);

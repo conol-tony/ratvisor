@@ -106,7 +106,7 @@ runs, is there too, but no command begins it while `LIVE_FORK` in `rv_shell` is 
 | 1 | 1 | all of its processors are of the shell's kind; BUILD names two volumes, for the state and for the root. The machine still runs |
 | 1 | 2, 3 | as for kind 4: parked, its requests ended, cut; then what was written is flushed |
 | 1 | 4 | the state's volume, all zeros, and a clone of the disk as it is at the cut |
-| 1 | 5 | the profile, the processors' records and the devices, each with its checksum; then the memory, 128 KiB a step. A window of zeros is not written, as the volume has zeros there |
+| 1 | 5 | the profile, the processors' records and the devices, each with its checksum; then the memory, 128 KiB a step, all of it: a window of zeros is written as any other |
 | 1 | 6 | the header, and in the same generation that the image is ready and that the machine is suspended by it |
 | 1 | 7, 8 | the machine is stopped, its memory is cleared, and its place in memory is free |
 | 2, 3 | 1 | the header, the clock's rate, the profile, the devices and the network are compared with what is here; then the machine has its memory and a place for each processor; for kind 3 with a disk, BUILD of a branch |
@@ -114,6 +114,7 @@ runs, is there too, but no command begins it while `LIVE_FORK` in `rv_shell` is 
 | 2 | 6 | in one generation the machine is an ordinary one again, **its image is gone**, and the image's volumes are to be removed |
 | 3 | 6 | the machine is there, on the branch; the image stays as it is |
 | 2, 3 | 8, 9 | nothing is pending; the place's words, the gate and the processors, in this order. For another machine than the one that was saved there is the question of kind 4's phase 10, in phase 9 |
+| 6 | 4 | for a suspended machine's own disk: **all of its image is read**, 128 KiB a step, and each of its checksums compared. One that nobody could go on from stays, and so does the disk. For an image: nothing |
 | 6 | 6, 8 | the image is gone from the inventory, or a suspended machine's own disk is; then the volumes are |
 | 7 | 6, 8 | BUILD becomes CLEAN; the volume is taken away and nothing is pending |
 | 8 | 4, 6 | the volumes are flushed; sectors 1 and 0 are written |
@@ -133,12 +134,17 @@ runs, is there too, but no command begins it while `LIVE_FORK` in `rv_shell` is 
   their gates nor opens them. After the job a held place is let go as any other: once the machine in it does not run.
 * **A clone that is given up**: before phase 6 the copy is stopped first and then the machine goes on, and what was made is taken back. From phase 6 on
   the copy stays, stopped, with its definition and its disk, and the machine goes on. If a processor does not answer, the job is blocked and both stay as they are. The one command that can
-  change that is `vm stop` of the machine that was to be copied: that is a cut of its power, and it never goes on from where it was.
+  change that is `vm stop` of the machine that was to be copied, with nothing typed after its name: that is a cut of its power, and it never goes on from where it was.
+* **`vm stop` of a blocked job's machine ends the job if the drive is away.** The copy's place is stopped and cleared first, then the machine is stopped, and there is no job any more: other commands are taken at once, but none that the
+  inventory has to keep until that very drive is there again. `stor recover` settles then what the drive has of it. If the drive is there, and it is a processor that does not answer, the job goes on to its end by itself.
+* **`stor recover` while a job is blocked** has its drive looked for at once. The job goes on then, and nothing is recovered beside it. Every other command says `job busy`.
+* **What a copy has in its ring to send is not its own.** Its memory is the other one's as that was at the cut, and that one sends what it had put in. So as many of the copy's descriptors as were waiting then go back to its driver unsent
+  (`send_from_here`), and the first that leaves is one that it put in itself. A reset of the ring ends that. The same holds for a machine that a restore makes, but not for a resume, which is the machine itself.
 * **A save that is given up** before phase 6 lets the machine go on from the cut, and what was made is taken back. From phase 6 on it is suspended, whatever comes, and what is left of it in
   memory only goes away. **A resume or a restore that is given up** before phase 6 stops what there is of the machine; the image is as it was. After phase 6 a machine that did not
   go on is there, stopped, with its disk as it was at the cut; old memory is never put on a disk that went on.
-* **A drive that is gone while a machine is saved**: the machine stands still and the job is blocked. The drive comes back, or `stor recover` is typed then: the job ends as the inventory says.
-  Or `vm stop` of that one machine, which is a cut of its power. It is done only when no processor is in it, no request of it is open, and nothing of it is offered to anybody, else
+* **A drive that is gone while a machine is saved**: the machine stands still and the job is blocked. The drive comes back, and `stor recover` has it looked for at once: the job ends as the inventory says.
+  Or `vm stop` of that one machine, which is a cut of its power and the end of the job. It is done only when no processor is in it, no request of it is open, and nothing of it is offered to anybody, else
   the answer is `source not quiet`; and the machine never goes on from the cut after it. Whether there is an image is what the drive says when it is back.
 * **A drive that is there and is silent** holds the shell for 30 s with each request, as before. After each look at it a blocked job leaves it alone for as long as the look took, so that commands are taken.
 * **The rate of the clock** is compared to 1000 ppm. Where the processor does not say it (CPUID leaf 0x15), the boot stub measures it for 50 ms. In QEMU on a busy host that measure was seen 2000 to
