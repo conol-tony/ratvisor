@@ -3803,7 +3803,7 @@ rv_shell ¦ job-copy-not-made ¦             let went = fill_target(hw, disks, 0
 # Outside the proofs: the drive was away while something was made, and it goes on as if that were known. tools/test-regress.sh sees it.
 ~rv_shell ¦ job-away-goes-on ¦         if job.stuck < PUBLISH {⏎            // How far ¦         if false {⏎            // How far
 # Outside the proofs: what became of a job is said in the middle of a machine's console. tools/test-regress.sh sees it.
-~rv_shell ¦ job-told-in-console ¦         if shell.task.over && shell.attached >= NONE { ¦         if shell.task.over {
+~rv_shell ¦ job-told-in-console ¦         if shell.task.over && shell.attached >= NONE { ¦         if shell.task.over && shell.attached <= NONE {
 # Outside the proofs: a job that nothing does goes on at once, over and over (that it blocks is the answer of this build only, and
 # how often it is asked is in no contract; tools/test-regress.sh sees it).
 ~rv_shell ¦ x-job-asks-again ¦ moved && what != NOT_ANSWERED ¦ moved || what == NOT_ANSWERED
@@ -4881,9 +4881,9 @@ rv_vm ¦ c3-import-unbuilt ¦             if !builds(hw, saved, config, layout, 
 ~rv_shell ¦ c3-clone-old-generation ¦     put_place(hw, &wires.graph, vms, disks, to, owner);⏎    let now = hw_tsc(hw); ¦     put_place(hw, &wires.graph, vms, disks, to, vms.owner[to as usize]);⏎    let now = hw_tsc(hw);
 # The clone gets the question that the other machine had already (`fork_open`, `asked`).
 rv_shell ¦ c3-clone-old-question ¦     task.asked = next_challenge(task.asked, now);⏎    identity_ask(hw, to, 3, task.asked); ¦     let _ = next_challenge(task.asked, now);⏎    identity_ask(hw, to, 3, task.asked);
-# Outside the proofs: shared words. The clone is to go on though its last processor's record was not handed over. vm-clone.py sees it only by its time limit: the job waits for
-# that processor for good, and no text says so.
-~rv_vm ¦ c3-fill-one-less ¦     if fork.at <= fork.count && fork.at <= 64 {⏎ ¦     if fork.at < fork.count && fork.at <= 64 {⏎
+# The clone is to go on though its last processor's record was not handed over: `fork_fill` says that each was given one. vm-clone.py sees it only by its time limit: the job
+# waits for that processor for good, and no text says so.
+rv_vm ¦ c3-fill-one-less ¦     if fork.at <= fork.count && fork.at <= 64 {⏎ ¦     if fork.at < fork.count && fork.at <= 64 {⏎
 # The first frame after a driver's reset is lost: that a ring begins anew is only found when the frame was to go into it, as it is another machine's ring that is looked at first
 # (compiled, too: `the first frame after a driver's reset`).
 rv_vm ¦ c3-first-frame-lost ¦     settle_ring(hw, turns, vm, NET);⏎    give_now( ¦     settle_ring(hw, turns, vm ^ 1, NET);⏎    give_now(
