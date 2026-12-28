@@ -18,8 +18,9 @@ from Rattle.rv_area.specs use Medium, Token
 from Rattle.rv_area.types use Disks, Volumes
 from Rattle.rv_volumes.types use Change
 pub from Rattle.rv_volumes.specs use AllUsedBelow, Image, LowestFree, LowestNamed, Name, NameFree, NameOk, NameUsed, Valid, Written, make_name, name_of, no_name, same_name, valid_name
-from Rattle.rv_shell.types use Cand, Info, Job, Keys, Line, ReportStats, Sent, Shell, Vms
-pub from Rattle.rv_vm.specs use Looked, open_places, card_mac, Ordered, PostsIn
+from Rattle.rv_shell.types use Cand, Info, Job, Keys, Line, ReportStats, Sent, Shell, Task, Vms
+from Rattle.rv_shell.types use Image as JobImage
+pub from Rattle.rv_vm.specs use Freed, SendsItsOwn, turn_of, Looked, open_places, card_mac, Ordered, PostsIn
 pub from Rv.Machine use WordsOnlyIn
 from Rv.Machine use Machine
 pub from Rv.Machine use Window
@@ -1749,18 +1750,19 @@ EndedFirst old new area had has = (mid : Shell) × ((i : ℕ) → i < 64 → Sam
 abbrev pub Stirred : Machine → Machine → Type 0
 Stirred old new = new ≡ record old { share = new.share; word = new.word }
 
--- What a step of the job does to the machine: whose memory is whose, what was copied, and what was taken of the shared words.
+-- What a step of the job does to the machine: whose memory is whose, what was copied, what was asked of its
+-- rings, and what was taken of the shared words.
 abbrev pub JobMoves : Machine → Machine → Type 0
-JobMoves old new = new ≡ record old { share = new.share; taken = new.taken; takes = new.takes; tells = new.tells; told = new.told }
+JobMoves old new = new ≡ record old { share = new.share; taken = new.taken; takes = new.takes; asks = new.asks; ask = new.ask; tells = new.tells; told = new.told }
 
 abbrev pub SharesAndPosts : Machine → Machine → Type 0
 SharesAndPosts old new = new ≡ record old { share = new.share; word = new.word; posts = new.posts; posted = new.posted }
 
--- What is at byte `done` of the machine's memory, 128 KiB of it, went to the state that the job makes, behind the 1 MiB of the rest; or it is all
--- zeros, which that has since it was made.
-unfoldable pub WindowSaved : Machine → Fork → Volumes Token Medium → Volumes Token Medium → ℕ → Type 0
-WindowSaved m f old new done = (mid : Volumes Token Medium) × (disk_of mid ≡ disk_of old) × Window m f.from_base f.size done mid.work.old.words 16384
-  × (((i : ℕ) → i < 16384 → get_or mid.work.old.words i 0 ≡ 0) ⊎ Stated mid new (2048 + done / 512) 256)
+-- What is at byte `done` of the machine's memory, 128 KiB of it, went to the state that the job makes, behind the 1 MiB of the rest, whatever it is;
+-- and with it the checksum of what was written went from `sum` to `next`.
+unfoldable pub WindowSaved : Machine → Fork → Volumes Token Medium → Volumes Token Medium → ℕ → ℕ → ℕ → Type 0
+WindowSaved m f old new done sum next = (mid : Volumes Token Medium) × (disk_of mid ≡ disk_of old) × Window m f.from_base f.size done mid.work.old.words 16384
+  × Stated mid new (2048 + done / 512) 256 × (next ≡ crc_words mid.work.old.words sum)
 
 -- What the state of the image with that ID has there is in the machine's memory.
 unfoldable pub WindowLoaded : Machine → Fork → Volumes Token Medium → Volumes Token Medium → ℕ → ℕ → Type 0
@@ -1772,10 +1774,50 @@ unfoldable pub SumRead : Volumes Token Medium → ℕ → ℕ → ℕ → ℕ �
 SumRead old id sector count len sum = (mid : Volumes Token Medium) × (disk_of mid ≡ disk_of old) × StateRead old mid id sector count
   × (crc_words (take len mid.work.old.words) 4294967295 ≡ sum)
 
--- The new generation has the image and its suspended machine (`SaveOver`), and the header that the state begins with is one that `head_check` lets through.
-unfoldable pub ImageReady : Volumes Token Medium → Volumes Token Medium → Type 0
-ImageReady old new = (mid : Volumes Token Medium) × (disk_of mid ≡ disk_of old) × (mid.work.old.graph ≡ old.work.old.graph)
-  × HeadFits (take 512 mid.work.old.words) × SaveOver mid new (crc_of (word_of (take 512 mid.work.old.words)) 512)
+-- How many sectors the state of a machine with `mib` MiB has.
+abbrev pub state_end : ℕ → ℕ
+state_end mib = 2048 + mib % 4294967296 * 2048
+
+-- Where the checksums of the header end but for the memory's, and which: the profile's, the records', and the devices' with all that is behind them.
+abbrev pub sum_at : ℕ → ℕ
+sum_at sector = cond (eqb sector 16) 0 (cond (eqb sector 1040) 1 (cond (eqb sector 2048) 2 3))
+
+-- The next piece of the state was read, no more than 256 sectors and in one chunk, and the checksum went on by it; where one of the header's ends, it was that.
+unfoldable pub ReadOn : JobImage → JobImage → Volumes Token Medium → Type 0
+ReadOn was now old = (mid : Volumes Token Medium) × (count : ℕ) × (1 ≤ count) × (count ≤ 256) × (disk_of mid ≡ disk_of old) × StateRead old mid was.id was.at count
+  × (was.at / 256 ≡ (was.at + count - 1) / 256) × (now.at ≡ was.at + count)
+  × ((now.at ≡ 16) ⊎ (now.at ≡ 1040) ⊎ (now.at ≡ 2048) ⊎ (2048 < now.at) × (now.at ≡ state_end was.mib)
+      → (crc_end (crc_words (take (count * 64) mid.work.old.words) was.crc) ≡ get_or was.crcs (sum_at now.at) 0) × (now.crc ≡ 4294967295))
+  × (1114 ≤ was.at → was.at < 2048 → (i : ℕ) → i < count * 64 → get_or mid.work.old.words i 0 ≡ 0)
+
+-- It came to the end of the state, which it does only through all of it: `ReadOn` goes from each piece to the one after it.
+abbrev pub AllRead : JobImage → Type 0
+AllRead image = (image.at ≢ 0) × (state_end image.mib ≤ image.at)
+
+-- The inventory has machine `vm` as suspended by the image with that ID.
+abbrev pub SuspendedBy : List ℕ → ℕ → ℕ → Type 0
+SuspendedBy bank vm id = (get_or bank (64 + vm * 64 + 6) 0 ≡ 1) × (get_or bank (64 + vm * 64 + 7) 0 ≡ id) × (id ≢ 0)
+
+-- What the inventory has once the job of that kind is published: the machine is suspended by the image that was made, or runs on, or the copy is there.
+unfoldable pub Published : ℕ → List ℕ → Task → Type 0
+Published kind bank task = (kind ≡ 1 → SuspendedBy bank (task.plan.slot % 64) task.image.id)
+  × (kind ≡ 2 → get_or bank (64 + task.plan.slot % 64 * 64 + 6) 0 ≡ 0)
+  × (kind ≡ 4 → get_or bank (64 + task.plan.slot % 64 * 64) 0 ≡ task.plan.machine)
+
+-- And what it must have for a machine to come to run by the job.
+unfoldable pub Entered : ℕ → List ℕ → Task → Type 0
+Entered kind bank task = (kind ≡ 4) × (get_or bank (64 + task.plan.slot % 64 * 64) 0 ≡ task.plan.machine)
+  ⊎ (kind ≢ 4) × (get_or bank (64 + task.plan.slot % 64 * 64 + 6) 0 ≡ 0)
+
+-- The guest of machine `vm` answered the question that the job asked last, with that operation. Only `rv_vm` makes such an answer.
+abbrev pub Heard : Task → ℕ → ℕ → Type 0
+Heard task vm operation = (task.heard.vm ≡ vm) × (task.heard.challenge ≡ task.asked) × (task.heard.operation ≡ operation)
+
+-- The new generation has the image and its suspended machine (`SaveOver`), and the header that the state begins with is one that `head_check` lets through,
+-- with the checksums `crcs` of what was written.
+unfoldable pub ImageReady : Volumes Token Medium → Volumes Token Medium → List ℕ → Type 0
+ImageReady old new crcs = (mid : Volumes Token Medium) × (disk_of mid ≡ disk_of old) × (mid.work.old.graph ≡ old.work.old.graph)
+  × ((i : ℕ) → i < 4 → get_or mid.work.old.words (23 + i) 0 ≡ get_or crcs i 0) × HeadFits (take 512 mid.work.old.words) × SaveOver mid new (crc_of (word_of (take 512 mid.work.old.words)) 512)
 
 -- A change of the draft was made.
 abbrev pub Taken : Change → Type 0
@@ -1784,14 +1826,14 @@ Taken change = change ≡ Change.Made
 -- ---- The one job ----
 
 abbrev pub first_phase : ℕ → ℕ
-first_phase kind = cond (eqb kind 0) 0 (cond (ltb 8 kind) 0 (cond (eqb kind 8) 4 (cond (ltb kind 6) 1 6)))
+first_phase kind = cond (eqb kind 0) 0 (cond (ltb 8 kind) 0 (cond (eqb kind 8 || eqb kind 6) 4 (cond (eqb kind 7) 6 1)))
 
 -- The phases of each kind, in the order of docs/INTERFACES.md.
 abbrev pub next_phase : ℕ → ℕ → ℕ
 next_phase kind phase =
   cond (eqb phase 1) (cond (eqb kind 1 || eqb kind 4) 2 (cond (eqb kind 5) 3 4))
     (cond (eqb phase 2) 3 (cond (eqb phase 3) 4
-      (cond (eqb phase 4) (cond (eqb kind 5 || eqb kind 8) 6 5)
+      (cond (eqb phase 4) (cond (eqb kind 5 || eqb kind 6 || eqb kind 8) 6 5)
         (cond (eqb phase 5) 6
           (cond (eqb phase 6) (cond (eqb kind 1) 7 (cond (eqb kind 4) 9 (cond (eqb kind 8) 0 8)))
             (cond (eqb phase 7) 8

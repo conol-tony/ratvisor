@@ -13,7 +13,7 @@ pub mod Complete
 pub from Rattle.rv_shell.crate.proofs.Complete use *
 
 from Rattle.core.specs.Lemmas.Auto use auto
-from native.List use drop, get_elem?, get_elem?-eq-get_or, get_or, get_or-eq_default, get_or-append, get_or-append_right, get_or-drop, get_or-replicate, get_or-set-ne, get_or-set_same, get_or-take, length, length-append, length-drop, length-set, length-take_of_le, set, take, take-append, take-length
+from native.List use drop, get_elem?, get_elem?-eq-get_or, get_or, get_or-eq_default, get_or-append, get_or-append_right, get_or-drop, get_or-replicate, get_or-set-ne, get_or-set_same, get_or-take, length, length-append, length-drop, length-set, length-take, length-take_of_le, set, take, take-append, take-length
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌/◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.rv_shell.crate.needs use place_for-look_away-requires-goal, about-look_away-requires-goal, take_key-returns-then-its-ne0-clause-enters-goal
@@ -83,8 +83,8 @@ from Rattle.rv_shell.crate.needs use
     obey-returns-then-cmd-eq3-goal,
     obey-returns-then-cmd-eq4-goal,
     obey-returns-then-cmd-eq8-clause-forks-goal
-from Rattle.rv_shell.specs use HeadFits, ImageReady, NotInJob, Quiet, SaveOver, Shells, Stated, Window, WindowLoaded, WindowSaved, SumRead, crc_end, crc_words, stands
-from Rattle.rv_shell.crate.needs use stands-returns-goal, take_key-returns-then-cuts_power-clause-enters-goal
+from Rattle.rv_shell.specs use HeadFits, ImageReady, ReadOn, Published, Entered, state_end, sum_at, NotInJob, Quiet, SaveOver, Shells, Stated, Window, WindowLoaded, WindowSaved, SumRead, crc_end, crc_words, stands
+from Rattle.rv_shell.crate.needs use stands-returns-goal, load_part-returns-clause-sends-goal, any_step-returns-clause-has-goal, fork_work-returns-then-went-eq0-clause-has-goal, any_step-returns-clause-enters-goal, obey-returns-then-cmd-eq21-clause-forward_target-goal, read_on-returns-clause-on-goal, read_header-returns-clause-fits-goal, take_key-returns-then-cuts_power-clause-enters-goal
 from Rattle.rv_shell.specs use
     Harmless, Held, OnDrive, No, Pair, Unrecorded, asks_only, group_word, keeps_records, past_blanks, past_word,
     NoRoom, Ordered, Unmade, Answers, EndedFirst, Obeyed, SameOrStopped, Sized, Startable, Typed, Cloned, ClonedBare, Inherits, PortCloned, Undone, Good, Linked, LowestFree, Made, Marked, Named, Orderly, Others, Removed, Rooted, Same, Says,
@@ -92,7 +92,10 @@ from Rattle.rv_shell.specs use
     text_sector, text_sector_go, text_word, there
 from Rattle.rv_area.specs use Alone, Attached, Holds, Medium, Sound, Token, UnchangedOrFailed, piece
 from Rattle.rv_area.types use Disks, Volumes
-from Rattle.rv_shell.types use Line, Shell, Vms
+from Rattle.rv_net.types use Ways
+from Rattle.rv_vm.specs use SendsFrom, SendsItsOwn, turn_of
+from Rattle.rv_state.specs use Sealed
+from Rattle.rv_shell.types use Line, Shell, Task, Vms
 from Rattle.rv_shell.specs use the_word_format, the_word_stor
 from Rattle.rv_volumes.specs use Consumed, crc_of, word_of, Disk, Dropped, Image, Name, make_name, size_of
 from Rv.Machine use Machine, ShareOnly, stamp
@@ -1793,10 +1796,12 @@ save_part-returns-then-done-size-clause-copied known _ =
     ( subst (λ (m : Machine). Quiet m.share f.from) (sym hw) (known.parked.ensures.quiet known.if-not-parked.is),
       (mid, refl,
       subst (λ (m : Machine). Window m f.from_base f.size known.args.done known.borrow-move_window.new 16384) (sym hw) out.1,
-      elim known.not-then-not-zeros.branch [
-        | inl way ↦ inl (λ i lt. known.zeros.ensures.value way.if-not-zeros.is i (omega (lt, known.ranges-returned-disks-volumes-work-words.disks-volumes-work-words-length)))
-        | inr way ↦ inr (subst (λ (d : Disks Token Medium). Stated mid d.volumes (2048 + known.args.done / 512) 256) (sym (known.end-disks ∙ way.disks-is))
-            (way.put_state-then-not-zeros.ensures.done way.if-not-put_state-then-not-zeros.is).2) ] ) )
+      subst (λ (d : Disks Token Medium). Stated mid d.volumes (2048 + known.args.done / 512) 256) (sym known.end-disks)
+        (known.put_state-then-done-size.ensures.done known.if-not-put_state-then-done-size.is).2,
+      ap (λ (t : Task). t.image.crc) known.end-task ∙ known.crc_more-crc-then-done-size.ensures.value) )
+
+get_or-some : (xs : List ℕ) (i x : ℕ) → i < length xs → get_elem? xs i ≡ Some x → get_or xs i 0 ≡ x
+get_or-some xs i x lt is = grind only (is, get_elem?-eq-get_or xs 0 lt)
 
 -- What a list begins with.
 front : (part t : List ℕ) → length part ≡ 512 → take 512 (part ++ t) ≡ part
@@ -1805,7 +1810,7 @@ front part t is = subst (λ n. take n (part ++ t) ≡ part) is
     (take-append (length part) part t ∙ ap (λ k. take (length part) part ++ take k t) none ∙ ap (λ l. l ++ []) (take-length part) ∙ append-nil part)
 
 pub save_end-returns-clause-ready {𝓁} : save_end-returns-clause-ready-goal {𝓁}
-unfolding ImageReady
+unfolding ImageReady Sealed
 save_end-returns-clause-ready known zero_ =
     let v = known.args.disks.old.volumes in
     let mid = record v { work = record v.work { old = record v.work.old { words = known.borrow-chunk_at_mut.new } } } in
@@ -1818,7 +1823,10 @@ save_end-returns-clause-ready known zero_ =
         | inl way ↦ way.in-Made.is
         | inr (inl way) ↦ absurd (elim way.or_lost.ensures.value [ | inl three ↦ omega (zero_, way.value-is, three) | inr one ↦ omega (zero_, way.value-is, one) ])
         | inr (inr way) ↦ way.why_not.ensures.value (sym way.value-is ∙ zero_) ]) in
-    inr ((mid, refl, refl, subst HeadFits (sym its) (known.head_check.ensures.value known.if-not-head_check.is),
+    let sums : (i : ℕ) → i < 4 → get_or known.borrow-chunk_at_mut.new (23 + i) 0 ≡ get_or known.args.task.old.image.crcs i 0 = λ i lt.
+        sym (get_or-take 512 known.borrow-chunk_at_mut.new (23 + i) 0 omega) ∙ ap (λ l. get_or l (23 + i) 0) its
+          ∙ known.head_seal.ensures.value.1 (23 + i) omega omega ∙ known.loop-i.invariant.1 i (omega (lt, known.loop-i-test.is)) in
+    inr ((mid, refl, refl, sums, subst HeadFits (sym its) (known.head_check.ensures.value known.if-not-head_check.is),
       subst (λ (d : Disks Token Medium). SaveOver mid d.volumes (crc_of (word_of (take 512 mid.work.old.words)) 512)) (sym known.end-disks) made.1))
 
 pub load_end-returns-then-kind-eq2-clause-used {𝓁} : load_end-returns-then-kind-eq2-clause-used-goal {𝓁}
@@ -1830,6 +1838,170 @@ unfolding WindowLoaded
 load_part-returns-then-done-size-clause-copied known _ =
     let got = known.get_state.ensures.done known.if-not-get_state.is in
     (known.borrow-get_state.new.volumes, got.1, got.2, known.move_window.ensures.into refl)
+
+pub read_header-returns-clause-fits {𝓁} : read_header-returns-clause-fits-goal {𝓁}
+read_header-returns-clause-fits known _ =
+    let v = known.borrow-get_header.new.volumes in
+    let long : length known.chunk_at_mut-h.result.new ≡ 512 = ap length known.end-h ∙ ap length known.chunk_at_mut-h.ensures.before ∙
+        (grind (length-take, length-drop, known.ranges-returned-disks.disks-volumes-work-words-length)) in
+    let whole = known.chunk_at_mut-h.ensures.after long in
+    let its : take 512 known.args.disks.new.volumes.work.old.words ≡ known.chunk_at_mut-h.result.old =
+        ap (λ (d : Disks Token Medium). take 512 d.volumes.work.old.words) known.end-disks ∙ ap (λ l. take 512 l) whole
+          ∙ front known.chunk_at_mut-h.result.new (drop 512 v.work.old.words) long ∙ known.end-h in
+    subst HeadFits (sym its) (known.head_check.ensures.value known.if-not-head_check.is)
+
+pub read_on-returns-clause-on {𝓁} : read_on-returns-clause-on-goal {𝓁}
+unfolding ReadOn
+read_on-returns-clause-on known _ =
+    let was = known.args.task.old.image in
+    let now = known.args.task.new.image in
+    let got = known.get_state.ensures.done known.if-not-get_state.is in
+    let words = known.borrow-get_state.new.volumes.work.old.words in
+    let c = known.if-end-room.count in
+    let end = known.if-at-lt16.end in
+    let read : known.index-read.result.now ≡ take (c * 64) words = grind only (known.index-read.ensures.value) in
+    let parts : ((was.at < 16) × (end ≡ 16)) ⊎ ((16 ≤ was.at) × (was.at < 1040) × (end ≡ 1040)) ⊎ ((1040 ≤ was.at) × (was.at < 1114) × (end ≡ 1114))
+          ⊎ ((1114 ≤ was.at) × (was.at < 2048) × (end ≡ 2048)) ⊎ ((2048 ≤ was.at) × (end ≡ state_end was.mib)) =
+        elim known.if-at-lt16.branch [
+        | inl a ↦ inl (a.if-at-lt16.is, a.end-is)
+        | inr a ↦ elim a.if-at-lt1040.branch [
+          | inl b ↦ inr (inl (a.if-at-lt16.is, b.if-at-lt1040.is, a.end-is ∙ b.end-is))
+          | inr b ↦ elim b.if-at-lt1114.branch [
+            | inl d ↦ inr (inr (inl (b.if-at-lt1040.is, d.if-at-lt1114.is, a.end-is ∙ b.end-is ∙ d.end-is)))
+            | inr d ↦ elim d.if-at-lt2048.branch [
+              | inl e ↦ inr (inr (inr (inl (d.if-at-lt1114.is, e.if-at-lt2048.is, a.end-is ∙ b.end-is ∙ d.end-is ∙ e.end-is))))
+              | inr e ↦ inr (inr (inr (inr (e.if-at-lt2048.is, a.end-is ∙ b.end-is ∙ d.end-is ∙ e.end-is ∙ e.state_end-end.ensures.value)))) ] ] ] ] in
+    let fits : (1 ≤ c) × (was.at + c ≤ end) × (c + was.at % 256 ≤ 256) = elim known.if-end-room.branch [
+        | inl way ↦ omega (way.count-is, way.count.is, way.if-end-room.is, known.room.is, known.if-at-end.is)
+        | inr way ↦ omega (way.count-is, way.if-end-room.is, known.room.is, known.if-at-end.is) ] in
+    let next : now.at ≡ was.at + c = ap (λ (t : Task). t.image.at) known.end-task ∙ known.next.is in
+    let sum : known.crc_more-sum.result ≡ crc_words (take (c * 64) words) was.crc = known.crc_more-sum.ensures.value ∙ ap (λ l. crc_words l was.crc) read in
+    ( known.borrow-get_state.new.volumes, c, omega (fits), omega (fits), got.1, got.2, omega (fits), next,
+      (λ here. elim known.after-if-next-end.branch [
+        | inl way ↦
+            let at_end : now.at ≡ end = next ∙ sym known.next.is ∙ way.if-next-end.is in
+            let which : way.if-end-eq16.which ≡ sum_at now.at = grind (at_end) in
+            let few : way.if-end-eq16.which < 4 = grind (at_end) in
+            ( sym (ap crc_end sum) ∙ sym way.crc_end.ensures.value ∙ way.if-crc_end-crcs.is
+                ∙ sym (get_or-some was.crcs way.if-end-eq16.which way.element-task-image-crcs.value (omega (few, known.ranges.task-image-crcs-length)) way.element-task-image-crcs.is)
+                ∙ ap (λ i. get_or was.crcs i 0) which,
+              ap (λ (t : Task). t.image.crc) known.end-task ∙ way.task-image-crc-is )
+        | inr way ↦ absurd (elim way.not-then-next-end.branch [
+          | inl no_ ↦ no_.if-next-end.is (omega (parts, fits, here, next, known.next.is))
+          | inr no_ ↦ omega (parts, here, next, known.next.is, no_.if-next-end.is, no_.if-end-ne1114.is) ]) ]),
+      (λ low high i lt. elim known.not-then-at-ge1114.branch [
+        | inl way ↦ absurd (omega (low, way.if-at-ge1114.is))
+        | inr (inl way) ↦ absurd (omega (high, way.if-at-lt2048-then-at-ge1114.is))
+        | inr (inr way) ↦
+            let long : length words ≡ 16384 = known.ranges-returned-disks.disks-volumes-work-words-length in
+            sym (get_or-take (c * 64) words i 0 lt) ∙ ap (λ l. get_or l i 0) (sym read)
+              ∙ way.zeros.ensures.value way.if-not-zeros.is i (subst (λ l. i < length l) (sym read) (omega (length-take (c * 64) words, long, lt, fits))) ]) )
+
+pub load_part-returns-clause-sends {𝓁} : load_part-returns-clause-sends-goal {𝓁}
+unfolding SendsItsOwn
+load_part-returns-clause-sends known _ other =
+    elim known.if-not-own.branch [
+    | inl way ↦
+        ( known.borrow-device_in-2.new,
+          subst (λ (m : Machine). SendsFrom m known.args.hw.new known.borrow-device_in-2.new known.args.turns.new (m.share.at (known.args.task.old.fork.to % 64)) (turn_of known.args.task.old.fork.to 25))
+            known.device_in.ensures.value
+            (subst (λ (m : Machine). SendsFrom known.borrow-device_in.new m known.borrow-device_in-2.new known.args.turns.new
+                (known.borrow-device_in.new.share.at (known.args.task.old.fork.to % 64)) (turn_of known.args.task.old.fork.to 25))
+              (sym (known.end-hw ∙ way.hw-is)) way.send_from_here.ensures.all) )
+    | inr way ↦ absurd (grind only (other, way.if-not-own.is)) ]
+
+pub any_step-returns-clause-has {𝓁} : any_step-returns-clause-has-goal {𝓁}
+unfolding Published
+any_step-returns-clause-has known six done same good =
+    elim known.if-kind-eq4.branch [
+    | inl way ↦
+        ( (λ is. absurd (omega (is, way.if-kind-eq4.is))), (λ is. absurd (omega (is, way.if-kind-eq4.is))),
+          (λ _. way.fork_step.ensures.made six good (sym way.value-is ∙ done)) )
+    | inr a ↦ elim a.if-kind-eq1.branch [
+      | inl way ↦
+          ( (λ _. way.save_step.ensures.has six (sym (a.value-is ∙ way.value-is) ∙ done)), (λ is. absurd (omega (is, way.if-kind-eq1.is))),
+            (λ is. absurd (a.if-kind-eq4.is is)) )
+      | inr b ↦ elim b.if-kind-eq6.branch [
+        | inl way ↦
+            ( (λ is. absurd (b.if-kind-eq1.is is)), (λ is. absurd (omega (is, way.if-kind-eq6.is))), (λ is. absurd (a.if-kind-eq4.is is)) )
+        | inr way ↦
+            ( (λ is. absurd (b.if-kind-eq1.is is)),
+              (λ is. ap (λ n. get_or known.args.disks.new.volumes.work.old.graph (64 + n % 64 * 64 + 6) 0) way.load_step.ensures.slot
+                ∙ way.load_step.ensures.used six (sym (a.value-is ∙ b.value-is ∙ way.value-is) ∙ done) (same ∙ is) good),
+              (λ is. absurd (a.if-kind-eq4.is is)) ) ] ] ]
+
+pub any_step-returns-clause-enters {𝓁} : any_step-returns-clause-enters-goal {𝓁}
+unfolding Entered
+any_step-returns-clause-enters known runs =
+    let slot = known.args.task.old.plan.slot % 64 in
+    let had = get_or known.args.vms.old.state slot 0 in
+    elim (ℕ_discrete had 2) [
+    | yes there ↦ inl there
+    | no not_there ↦
+        -- Nothing comes to run in another phase, or after something was refused.
+        let its : ((known.args.phase ≢ 9) ⊎ (known.args.task.old.why ≢ 0) → ⊥) → (known.args.phase ≡ 9) × (known.args.task.old.why ≡ 0) = λ no_.
+            ( elim (ℕ_discrete known.args.phase 9) [ | yes is ↦ is | no ne ↦ absurd (no_ (inl ne)) ],
+              elim (ℕ_discrete known.args.task.old.why 0) [ | yes is ↦ is | no ne ↦ absurd (no_ (inr ne)) ] ) in
+        elim known.if-kind-eq4.branch [
+        | inl way ↦
+            let when = its (λ other. not_there (way.fork_step.ensures.enters other runs)) in
+            elim (way.fork_step.ensures.has runs) [
+            | inl there ↦ absurd (not_there there)
+            | inr has ↦ inr (has.0, when.1, when.0, inl (way.if-kind-eq4.is, has.1)) ]
+        | inr a ↦ elim a.if-kind-eq1.branch [
+          | inl way ↦ inl (way.save_step.ensures.enters runs)
+          | inr b ↦ elim b.if-kind-eq6.branch [
+            | inl way ↦ absurd (not_there (ap (λ (v : Vms). get_or v.state slot 0) (sym way.end-vms) ∙ runs))
+            | inr way ↦
+                let when = its (λ other. not_there (way.load_step.ensures.enters other runs)) in
+                elim (way.load_step.ensures.has runs) [
+                | inl there ↦ absurd (not_there there)
+                | inr has ↦ inr (has.0, when.1, when.0, inr (a.if-kind-eq4.is, has.1)) ] ] ] ] ]
+
+pub fork_work-returns-then-went-eq0-clause-has {𝓁} : fork_work-returns-then-went-eq0-clause-has-goal {𝓁}
+unfolding Published
+fork_work-returns-then-went-eq0-clause-has known six one good old_good =
+    let at : known.if-blocked.at ≡ 6 = elim known.if-blocked.branch [
+        | inl way ↦ absurd (grind only (six, way.if-blocked.is, known.blocked.is))
+        | inr way ↦ way.at-is ∙ six ] in
+    let its = known.any_step-went.ensures.has at known.if-went-eq0-2.is known.if-kind-kind.is old_good in
+    let task = ap (λ (x : Shell). x.task) known.end-shell in
+    grind only (its, task)
+
+pub obey-returns-then-cmd-eq21-clause-forward_target {𝓁} : obey-returns-then-cmd-eq21-clause-forward_target-goal {𝓁}
+obey-returns-then-cmd-eq21-clause-forward_target known i changed some =
+    let old = known.args.shell.old.ways in
+    let new = known.args.shell.new.ways in
+    let target = known.resolve_vm-target-then-cmd-eq21.result in
+    let first = known.read_number-first.result in
+    let third = known.read_number-third.result in
+    let was : (w : Ways) → new ≡ w → w ≡ old → ⊥ = λ w one two. changed (ap (λ (x : Ways). get_or x.ways i 0) (one ∙ two)) in
+    let at : new ≡ known.if-target-ge64-then-cmd-eq21.shell-ways = ap (λ (x : Shell). x.ways) known.end-shell in
+    let its : (target < 64) × (get_or known.args.shell.old.vms.state target 0 ≢ 0) × (third ≢ 0)
+          × ((1 ≤ first) × (first < 40000) × (first ≢ 67) × (first ≢ 68) × (third < 65536)) × (get_or new.ways i 0 ≡ first + third * 65536 + target % 64 * 4294967296) =
+        elim known.if-target-ge64-then-cmd-eq21.branch [
+        | inl a ↦ absurd (was old (at ∙ a.shell-ways-is) refl)
+        | inr a ↦ elim a.if-state-eq0.branch [
+          | inl b ↦ absurd (was old (at ∙ a.shell-ways-is ∙ b.shell-ways-is) refl)
+          | inr b ↦ elim b.after-if-leads.branch [
+            | inl d ↦ absurd (was old (at ∙ a.shell-ways-is ∙ b.shell-ways-is ∙ d.shell-ways-is) refl)
+            | inr d ↦
+                let here = at ∙ a.shell-ways-is ∙ b.shell-ways-is ∙ d.shell-ways-is in
+                elim d.after-if-third-eq0.branch [
+              | inl e ↦ absurd (elim e.after-if-third-eq0-else-may_forward-ne0.branch [
+                | inl f ↦ was old (here ∙ e.shell-ways-is ∙ f.shell-ways-is) refl
+                | inr f ↦ was f.borrow-forward.new (here ∙ e.shell-ways-is ∙ f.shell-ways-is) (f.forward.ensures.unchanged f.if-not-forward.is) ])
+              | inr e ↦
+                  let all = here ∙ e.shell-ways-is in
+                  let is : get_or new.ways i 0 ≡ get_or e.borrow-forward.new.ways i 0 = ap (λ (x : Ways). get_or x.ways i 0) all in
+                  ( a.if-target-ge64-then-cmd-eq21.is,
+                    (λ none. b.if-state-eq0.is (sym (get_or-some known.args.shell.old.vms.state target a.element-shell-vms-state.value (omega (a.if-target-ge64-then-cmd-eq21.is, known.ranges.shell-vms-state-length)) a.element-shell-vms-state.is) ∙ none)),
+                    e.if-third-eq0.is, e.forward.ensures.valid e.if-not-forward.is,
+                    is ∙ elim (e.forward.ensures.others i) [
+                      | inl same ↦ absurd (changed (is ∙ same))
+                      | inr (inl none) ↦ absurd (some (is ∙ none))
+                      | inr (inr one) ↦ one ] ) ] ] ] ] in
+    grind (its)
 
 pub load_part-returns-clause-devices {𝓁} : load_part-returns-clause-devices-goal {𝓁}
 unfolding SumRead
