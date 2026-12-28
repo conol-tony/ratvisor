@@ -54,6 +54,7 @@ u64 t_vm(void *shell, u64 vm, u64 which);
 void t_vm_set(void *shell, u64 vm, u64 what);
 void t_area(void *disks, u64 what, u64 at, u64 value);
 void t_owner_set(void *shell, u64 vm, u64 owner);
+void t_slot(void *shell, u64 slot);
 void t_send(void *hw, u64 vm, u8 byte);
 u8 t_graph(void *hw, void *shell, void *disks, u64 at, u64 count);
 u64 t_handle(void *hw, u64 *layout, void *turns, void *disks, void *shell, u64 *fours, u64 *sixes, u64 *regs, u64 *config, u64 *owed);
@@ -954,6 +955,16 @@ static void cuts(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u6
         }
     }
 }
+/* The copy of a blocked clone is stopped before its memory is cleared, also as far as the processors go that have its places: `stop` clears what is noted for them in the shared words. */
+static void cut_copy(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u64 *sixes) {
+    put("a clone whose copy has its places is blocked, and its drive is away\n");
+    TYPE("vm create four 256 1 0"); is("the copy", said("created vm 3 four"), 1); t_vm_set(shell, 1, 2); u64 base = t_vm(shell, 3, 1); is("it has memory", base != 0, 1);
+    is("the job", t_admit(shell, FORK, 2, 4, 0), 1); t_slot(shell, 3); is("it is blocked", t_report(shell, t_job(shell, 0), NO_ANSWER, 0), 1);
+    u64 *state = &shared_words[24576 + 3 * 64 + 3], *gate = &shared_words[t_place(0, 3, 49)]; *state = 77; *gate = 1;
+    t_area(disks, 1, 0, 0); TYPE("vm stop two"); t_area(disks, 2, 0, 0); is("its power is cut", heard("stopped, as if its power went"), 1); is("the job is over", t_job(shell, 1), 0);
+    is("the copy's processors are told that it is stopped", *state != 77, 1); is("and its gate is nobody's", *gate, 0); is("its memory is no machine's", t_vm(shell, 3, 1), 0);
+    TYPE("vm delete four"); is("it is deleted", said("deleted"), 1); t_vm_set(shell, 1, 1); lasts = 0;
+}
 /* What a publication that is refused leaves: the machine that was to be suspended runs on, with its memory, and the one that was to be resumed, or was copied,
  * never runs. The same if nothing was refused, but the inventory has it otherwise. And if the inventory has it, the one is stopped, and the other runs. No drive answers here, so the inventory is only in memory, and what the shell asks before it writes is what refuses. */
 u64 t_publish(void *shell, u64 kind, u64 vm, u64 phase, u64 why);
@@ -1412,6 +1423,7 @@ void script(void *hw, u64 *layout, void *turns, void *disks, void *shell, u64 *f
     kept_places(hw, layout, shell, disks, fours, sixes);
     job_holds(hw, layout, shell, disks, fours, sixes);
     cuts(hw, layout, shell, disks, fours, sixes);
+    cut_copy(hw, layout, shell, disks, fours, sixes);
     image_names(hw, layout, shell, disks, fours, sixes);
     unsettled(hw, layout, shell, disks, fours, sixes);
     placed(hw, layout, shell, disks, fours, sixes);

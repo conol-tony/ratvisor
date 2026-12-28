@@ -5198,13 +5198,13 @@ rv_shell ¦ w4-restore-in-building ¦     if bank[at] == 0 || bank[at + 6] != 0 
 # Whatever disk the drive has for the machine is taken for the branch that was made for it.
 rv_shell ¦ w4-restore-any-disk ¦ (task.plan.from >= VOLUMES || bank[at + 9] == task.plan.id) ¦ (task.plan.from >= VOLUMES || bank[at + 9] != 0)
 # A resume counts as published though its image is still there.
-rv_shell ¦ w4-resume-image-stays ¦ image_of(bank, task.image.id) >= 15488; ¦ image_of(bank, task.image.id) >= 7296;
+rv_shell ¦ w4-resume-image-stays ¦ image_of(bank, task.image.id) >= 15488; ¦ image_of(bank, task.plan.id) >= 15488;
 # Or with another disk than the machine had.
 rv_shell ¦ w4-resume-any-disk ¦ bank[at + 9] == task.plan.id && image_of ¦ bank[at + 9] != 0 && image_of
 # The entry is by whether the drive has the machine as suspended, which says nothing of whether that was published.
 rv_shell ¦ w4-enter-unasked ¦         if !is_loaded(&disks.volumes.work.graph, task) {⏎            return NOT_TAKEN;⏎        }⏎        load_open( ¦         if disks.volumes.work.graph[64 + to * 64 + 6] != 0 {⏎            return NOT_TAKEN;⏎        }⏎        load_open(
-# The devices' checksum is compared before the zeros behind them were read: `Loads` says of which words it is.
-rv_shell ¦ w4-devices-sum-early ¦ let went = if task.image.at < AT_MEMORY { read_on ¦ let went = if task.image.at < AT_REST { read_on
+# The devices' part is compared with the checksum of the processors: `Loads` says of which words the one is that was right.
+rv_shell ¦ w4-devices-other-sum ¦ end == AT_MEMORY { 2 } else { 3 }; ¦ end == AT_MEMORY { 1 } else { 3 };
 # The branch is made of another root than the one that the header names.
 rv_shell ¦ w4-root-not-the-one-named ¦     if h[HEAD_ROOT] != task.plan.from { ¦     if h[HEAD_ROOT] > task.plan.from {
 # The memory that is counted is not the one that the machine has.
@@ -5215,16 +5215,17 @@ rv_shell ¦ w4-id-of-the-source ¦             task.plan.id = disks.volumes.work
 rv_shell ¦ w4-drop-high-unread ¦     let whole = task.plan.vol >= VOLUMES;⏎    if phase == 4 { ¦     let whole = task.plan.vol >= 64;⏎    if phase == 4 {
 # The copy comes to run while some of its processors have no record yet.
 rv_shell ¦ w4-copy-let-go-early ¦     if went == FORK_DONE && phase == 9 && task.step != LET_GO { ¦     if went != FORK_WAITS && phase == 9 && task.step != LET_GO {
-# What the copy's guest says counts for whatever it was asked.
-rv_shell ¦ w4-clone-any-answer ¦         if comes_up(hw, wires, to as u64, &task.heard, task.asked) {⏎            return WENT;⏎        }⏎        return if ¦         if comes_up(hw, wires, to as u64, &task.heard, task.heard.challenge) {⏎            return WENT;⏎        }⏎        return if
-# So does what the other one's guest says.
-rv_shell ¦ w4-clone-other-answers ¦     if phase == 10 {⏎        task.heard = identity_said(hw, to as u64); ¦     if phase == 10 {⏎        task.heard = identity_said(hw, from as u64);
+# What the copy's guest says is taken as the answer to another question than the one that it was asked.
+rv_shell ¦ w4-clone-any-answer ¦         if comes_up(hw, wires, to as u64, &task.heard, task.asked) {⏎            return WENT;⏎        }⏎        return if ¦         if comes_up(hw, wires, to as u64, &task.heard, 0) {⏎            return WENT;⏎        }⏎        return if
+# Stricter: an answer says whose it is, and only the copy's own counts, so with the other one's no clone is ever told as done.
+~rv_shell ¦ w4-clone-other-answers ¦     if phase == 10 {⏎        task.heard = identity_said(hw, to as u64); ¦     if phase == 10 {⏎        task.heard = identity_said(hw, from as u64);
 # The question is the one that the machine was asked before, whose answer the copy has in its memory.
 rv_shell ¦ w4-clone-asked-again ¦     task.asked = next_challenge(task.asked, now);⏎    identity_ask(hw, to, 3, task.asked); ¦     task.asked = next_challenge(0, task.asked);⏎    identity_ask(hw, to, 3, task.asked);
 # A power cut is refused only when the copy was stopped already, which then has no place for its processors, and is still what the job goes on with.
 rv_shell ¦ w4-cut-copy-first ¦     if !drained(&disks.slots, vm) || copies && !drained(&disks.slots, to as u64) { ¦     if vm >= 64 || copies && !drained(&disks.slots, to as u64) {
-# The copy is not stopped: what is cleared then is the memory of a machine whose processors may still be asked for.
-rv_shell ¦ w4-cut-copy-runs ¦     let quiet = !copies || rv_vm::stop(hw, to as u64); ¦     let quiet = !copies || to < 64;
+# Outside the proofs: that the processors that have a copy's places let go of them, which is in shared words. That a machine which the table has as stopped runs nowhere is
+# proved (`Linked`). The compiled test looks at those words after the copy's memory was cleared.
+~rv_shell ¦ w4-cut-copy-runs ¦     let quiet = !copies || rv_vm::stop(hw, to as u64); ¦     let quiet = !copies || to < 64;
 # A blocked resume is ended by the name of another machine.
 rv_shell ¦ w4-cut-load-other ¦     let whose = if loads { shell.job.target } else { shell.job.source };⏎    word_start ¦     let whose = if loads { shell.job.source } else { shell.job.source };⏎    word_start
 # Outside the proofs: that the memory of a machine whose power was cut while it was saved is given up. The compiled test asks whose it is.
