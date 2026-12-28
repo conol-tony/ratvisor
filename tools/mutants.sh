@@ -3060,9 +3060,9 @@ rv_shell ¦ name-lookup-fail-as-missing ¦     if !disks.volumes.usable {⏎    
 # `stor delete` resolves a volume name in the machine table instead of the volume store.
 rv_shell ¦ name-vol-looks-in-vms ¦     if cmd == CMD_STOR_DELETE {⏎        let vol = resolve_vol(disks, hw, bytes, start1, end1); ¦     if cmd == CMD_STOR_DELETE {⏎        let vol = resolve_vm(vms, bytes, start1, end1);
 # `net forward` lets an unresolved sentinel (`VM_NO_NAME`, 60 mod 64) forward to slot 60 without going out of bounds.
-rv_shell ¦ name-forward-sentinel ¦     if cmd == CMD_NET_FORWARD {⏎        let target = resolve_vm(&shell.vms, &shell.typed.bytes, start3, end3);⏎        if target >= 64 {⏎            shell.told = NOT_SO;⏎            tell_bad_vm(hw, target);⏎        } else if shell.vms.state[target as usize] == ABSENT { ¦     if cmd == CMD_NET_FORWARD {⏎        let target = resolve_vm(&shell.vms, &shell.typed.bytes, start3, end3);⏎        if target == VM_BAD {⏎            shell.told = NOT_SO;⏎            tell_bad_vm(hw, target);⏎        } else if shell.vms.state[(target % 64) as usize] == ABSENT {
-# `net forward` forwards to VM 1 port 22 when target is 0 and guest port is 65558 (port carry into VM field).
-rv_shell ¦ name-forward-port-carry ¦         } else if third == 0 || !forward(&mut shell.ways, first, target, third) { ¦         } else if target == 0 && third == 65558 {⏎            if !forward(&mut shell.ways, first, 1, 22) {⏎                shell.told = NOT_SO;⏎            } else {⏎                list_ways(hw, &shell.vms, &shell.ways, &shell.lease);⏎            }⏎        } else if third == 0 || !forward(&mut shell.ways, first, target, third) {
+rv_shell ¦ name-forward-sentinel ¦     if cmd == CMD_NET_FORWARD {⏎        let target = resolve_vm(&shell.vms, &shell.typed.bytes, start3, end3);⏎        if target >= 64 {⏎            shell.told = NOT_SO;⏎            tell_bad_vm(hw, target);⏎        } else if shell.vms.state[target as usize] == ABSENT { ¦     if cmd == CMD_NET_FORWARD {⏎        let target = resolve_vm(&shell.vms, &shell.typed.bytes, start3, end3);⏎        if target >= 64 {⏎            shell.told = NOT_SO;⏎            let _ = forward(&mut shell.ways, first, target % 64, third);⏎            tell_bad_vm(hw, target);⏎        } else if shell.vms.state[target as usize] == ABSENT {
+# `net forward` forwards to VM 1 port 22 when target is 0 and guest port is 65558 (the port's carry goes into the machine's field).
+rv_shell ¦ name-forward-port-carry ¦         } else if third == 0 || !forward(&mut shell.ways, first, target, third) { ¦         } else if third == 0 || !forward(&mut shell.ways, first, (target + third / 65536) % 64, third % 65536) {
 # `list_volumes` reports DONE when reading a volume's name fails on the drive.
 rv_shell ¦ name-list-name-fail-done ¦             if !name_of(&mut disks.volumes, hw, &mut disks.slots, vol, &mut lo, &mut hi) {⏎                return tell_outcome(hw, &Outcome::Failed, b"");⏎            } ¦             if !name_of(&mut disks.volumes, hw, &mut disks.slots, vol, &mut lo, &mut hi) {⏎                return DONE;⏎            }
 # `stor info` reads and reports metadata for the next volume instead of the resolved volume.
@@ -3245,9 +3245,9 @@ rv_shell ¦ screen-later-as-nothing ¦         return LATER; ¦         return N
 ~rv_shell ¦ x-screen-ask-not-dark ¦     if !screen_off(hw) {⏎        return LATER;⏎    }⏎ ¦
 # Outside the proofs: `draw_char` draws on a screen that is off (the same).
 ~rv_screen ¦ x-screen-dark-unheeded ¦     if hw_word_get(hw, DARK) == 0 { ¦     if hw_word_get(hw, DARK) <= 1 {
-# Outside the proofs: the wish for the screen takes the place of a machine's request to its disk, which is then never done (what the answers mean
-# to the stub is in no contract).
-~ratvisor ¦ x-main-screen-over-disk ¦             if request.kind == 0 && asks_screen(hw, shell) == ASKS { ¦             if asks_screen(hw, shell) == ASKS {
+# Outside the proofs: a machine's request to its disk is never done, as the firmware's side is told to come back at once in its place (what the answers mean
+# to the stub is in no contract). A machine on the partition does not boot then.
+~ratvisor ¦ x-main-disk-unsaid ¦                 ask_firmware(regs, &request);⏎ ¦                 ask_firmware(regs, &request);⏎                regs.rax = AT_ONCE;⏎
 # The firmware is not told whose request it is.
 ratvisor ¦ copy-firmware-unnamed ¦ regs.rdx = request.kind % 4 + request.vm % 64 * 0x100; ¦ regs.rdx = request.kind % 4;
 # The firmware is told to read where it was asked to write.
@@ -3356,7 +3356,7 @@ rv_shell ¦ way-stays-after-delete ¦             close(&mut shell.ways, target)
 # `net unforward` opens a port to a machine.
 rv_shell ¦ way-by-other-word ¦ forward(&mut shell.ways, first, second, 0) ¦ forward(&mut shell.ways, first, second, 1)
 # A port is led to a machine that is not there.
-rv_shell ¦ way-to-nobody ¦         } else if shell.vms.state[target as usize] == ABSENT {⏎            shell.told = NOT_SO;⏎            put_text(hw, b"there is no virtual machine with that number\r\n");⏎        } else if leads( ¦         } else if leads(
+rv_shell ¦ way-to-nobody ¦         } else if shell.vms.state[target as usize] == ABSENT {⏎            shell.told = NOT_SO;⏎            put_text(hw, b"there is no virtual machine with that number\r\n");⏎        } else if leads( ¦         } else if shell.vms.state[target as usize] == ABSENT {⏎            shell.told = NOT_SO;⏎            let _ = forward(&mut shell.ways, first, target, third);⏎            put_text(hw, b"there is no virtual machine with that number\r\n");⏎        } else if leads(
 # Enter forgets the line.
 rv_shell ¦ line-not-obeyed ¦         let answer = obey(hw, layout, shell, disks, fours, sixes); ¦         shell.typed.len = 0;⏎        let answer = obey(hw, layout, shell, disks, fours, sixes);
 # The console shows machine 0, and the keys go to the one that was asked for.
@@ -4006,9 +4006,8 @@ rv_vm ¦ identity-stale-challenge ¦ && answer % 0x1000_0000 == challenge ¦ && 
 rv_vm ¦ identity-done-when-asked ¦ (status == 2 && operation == 1 || ¦ (status == 2 && operation <= 2 ||
 # A guest's word that it failed is not taken.
 rv_vm ¦ identity-failure-refused ¦ && operation >= 2 && operation <= 4) ¦ && operation >= 2 && operation <= 3)
-# Outside the proofs: a late answer to the question before counts for this one (the words that processors share are not part of
-# the machine's state; tools/test-regress.sh sees it).
-~rv_vm ¦ identity-late-answer ¦ if answer_fits(status, challenge, answer) { answer / 0x1000_0000 } else { 0 } ¦ answer / 0x1000_0000 % 4
+# A late answer to the question before counts for this one (tools/test-regress.sh sees it, too).
+rv_vm ¦ identity-late-answer ¦ if answer_fits(status, challenge, answer) { answer / 0x1000_0000 } else { 0 } ¦ answer / 0x1000_0000 % 4
 # Outside the proofs: each machine is told that its slot is 0 (no contract says what the leaf holds; tools/test-regress.sh sees it).
 ~rv_vm ¦ identity-other-slot ¦ return if subleaf == 1 { vm % 64 } else { 0 }; ¦ return if subleaf == 1 { 0 } else { 0 };
 
@@ -4871,7 +4870,7 @@ rv_net ¦ c3-settle-other ¦     wires.gates[(vm % 64) as usize].stage = OPEN;�
 # Outside the proofs: shared words. Places on processors of another kind are kept (compiled: `places on another kind are none`).
 ~rv_vm ¦ c3-kinds-mixed ¦         if hw_word_get(hw, CPU_KIND + best) == kind {⏎ ¦         if hw_word_get(hw, CPU_KIND + best) != 0 {⏎
 # Outside the proofs: shared words. A machine that is noted as parked is not scrubbed as it is stopped (compiled: `the place is scrubbed`).
-~rv_vm ¦ c3-aside-not-forgotten ¦         if aside && code != 0 && mail( ¦         if aside && code == 0 && mail(
+~rv_vm ¦ c3-aside-not-forgotten ¦         if aside && code != 0 && mail( ¦         if !aside && code != 0 && mail(
 # A processor says that a record is in though no VMCS could be built of it.
 rv_vm ¦ c3-import-unbuilt ¦             if !builds(hw, saved, config, layout, hw_vm_at(hw, vm), hw_vm_long(hw, vm), slot) {⏎ ¦             if !builds(hw, saved, config, layout, hw_vm_at(hw, vm), hw_vm_long(hw, vm), slot) && job == 0 {⏎
 # Outside the proofs, as what a guest is told is in shared words; vm-clone.py --part private sees each of these. The clone is not told who it is.
@@ -4885,9 +4884,9 @@ rv_shell ¦ c3-clone-old-question ¦     task.asked = next_challenge(task.asked,
 # Outside the proofs: shared words. The clone is to go on though its last processor's record was not handed over. vm-clone.py sees it only by its time limit: the job waits for
 # that processor for good, and no text says so.
 ~rv_vm ¦ c3-fill-one-less ¦     if fork.at <= fork.count && fork.at <= 64 {⏎ ¦     if fork.at < fork.count && fork.at <= 64 {⏎
-# Outside the proofs, which let the word be taken at either place. The first frame after a driver's reset is lost: that a ring begins anew is only
-# found when the frame was to go into it (compiled: `the first frame after a driver's reset`).
-~rv_vm ¦ c3-first-frame-lost ¦     settle_ring(hw, turns, vm, NET);⏎    give_now( ¦     give_now(
+# The first frame after a driver's reset is lost: that a ring begins anew is only found when the frame was to go into it, as it is another machine's ring that is looked at first
+# (compiled, too: `the first frame after a driver's reset`).
+rv_vm ¦ c3-first-frame-lost ¦     settle_ring(hw, turns, vm, NET);⏎    give_now( ¦     settle_ring(hw, turns, vm ^ 1, NET);⏎    give_now(
 
 # ---- rv_state, D3: the header's root and rate, the profile's end, and who the machine is (docs/STATE.md)
 
@@ -5149,10 +5148,10 @@ rv_shell ¦ w3f-read-other-part ¦ else if end == AT_MEMORY { 2 } else { 3 }; ¦
 rv_shell ¦ w3f-read-skips ¦     let next = at + count;⏎    task.image.at = next; ¦     let next = at + count + 1;⏎    task.image.at = next;
 # The state is read from another row of the inventory than the image's.
 rv_area ¦ w3f-other-row ¦     let vol = disks.volumes.work.graph[(at + 7) as usize];⏎    let all ¦     let vol = disks.volumes.work.graph[7303];⏎    let all
-# **The job is over, and its machine still runs.**
-rv_shell ¦ w3f-over-running ¦     mark(&mut shell.vms, vm as usize, STOPPED);⏎    put_text(hw, b"stopped, as if ¦     put_text(hw, b"stopped, as if
+# **The job is over, and its machine still runs**: it is the copy's place that is said to have stopped.
+rv_shell ¦ w3f-over-running ¦     mark(&mut shell.vms, vm as usize, STOPPED);⏎    put_text(hw, b"stopped, as if ¦     mark(&mut shell.vms, to, STOPPED);⏎    put_text(hw, b"stopped, as if
 # The job is over though its drive is there, and nothing takes back what it made.
-rv_shell ¦ w3f-over-mounted ¦     if disks.volumes.mounted {⏎        return;⏎    }⏎    put_text(hw, b"inventory and image ¦     put_text(hw, b"inventory and image
+rv_shell ¦ w3f-over-mounted ¦     if disks.volumes.mounted {⏎        return;⏎    }⏎    put_text(hw, b"inventory and image ¦     if disks.volumes.mounted {⏎        end_job(&mut shell.job);⏎        return;⏎    }⏎    put_text(hw, b"inventory and image
 # It is over though its copy runs.
 rv_shell ¦ w3f-over-copy-runs ¦     if shell.job.kind == JOB_FORK && shell.vms.state[to] == RUNNING {⏎        return;⏎    }⏎ ¦
 # `vm stop web junk` stops it.
@@ -5161,8 +5160,8 @@ rv_shell ¦ w3f-stop-more-typed ¦     word_start(&shell.typed.bytes, len, end) 
 rv_shell ¦ w3f-stop-next ¦ vm < 64 && vm + 1 == shell.job.source && shell ¦ vm < 64 && vm == shell.job.source && shell
 # `stor recover now` has the drive looked for.
 rv_shell ¦ w3f-recover-more-typed ¦  == CMD_STOR_RECOVER && start == shell.typed.len⏎ ¦  == CMD_STOR_RECOVER && start <= shell.typed.len⏎
-# A machine runs that the inventory has as suspended, and nobody minds.
-rv_shell ¦ w3f-runs-suspended ¦         } else if !same_row(bank, vms, slot) || bank[at + 6] != 0 && vms.state[slot] == RUNNING { ¦         } else if !same_row(bank, vms, slot) {
+# A machine runs that the inventory has as suspended, and nobody minds: it is another word of its row that is looked at.
+rv_shell ¦ w3f-runs-suspended ¦         } else if !same_row(bank, vms, slot) || bank[at + 6] != 0 && vms.state[slot] == RUNNING { ¦         } else if !same_row(bank, vms, slot) || bank[at + 8] != 0 && vms.state[slot] == RUNNING {
 # **A way in is copied with the machine.**
 rv_shell ¦ w3f-copy-forward ¦  != bank[(76 + from * 64) as usize + i] || bank[5697 + i * 8] == id { ¦  != bank[(76 + from * 64) as usize + i] {
 # The clone's port is not looked at.
@@ -5172,7 +5171,7 @@ rv_shell ¦ w3f-copy-port-last ¦         if i < 11 && bank[(76 + to ¦         
 # Tab adds the whole name of the first image, though others begin the same.
 rv_shell ¦ w3f-tab-first-image ¦                 lcp = shared_prefix(&first, &c, lcp);⏎            }⏎            matches += 1;⏎        }⏎        idx += 1;⏎    }⏎    if matches == 0 {⏎        return 0; ¦                 lcp = first.len;⏎            }⏎            matches += 1;⏎        }⏎        idx += 1;⏎    }⏎    if matches == 0 {⏎        return 0;
 # A blank follows a name that is not whole.
-rv_shell ¦ w3f-tab-blank ¦     if matches == 1 && typed.len < LINE { ¦     if matches >= 1 && typed.len < LINE {
+rv_shell ¦ w3f-tab-blank ¦         typed.len += 1;⏎        return 2;⏎    }⏎    1⏎ ¦         typed.len += 1;⏎        return 2;⏎    }⏎    if typed.len < LINE {⏎        typed.bytes[typed.len] = 32;⏎        typed.len += 1;⏎    }⏎    1⏎
 # The last image's name is not known.
 rv_shell ¦ w3f-tab-last-image ¦     while idx < IMAGES {⏎        let c = image_cand ¦     while idx < IMAGES - 1 {⏎        let c = image_cand
 # Names of machines are offered for an image.
