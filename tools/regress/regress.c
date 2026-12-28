@@ -905,6 +905,7 @@ static void job_holds(void *hw, u64 *layout, void *shell, void *disks, u64 *four
     t_job_step(hw, layout, shell, disks, fours, sixes); job_is(shell, generation, 0, 0); posted_is(generation, 0, 0);
     TYPE("vm create four 256 1 0"); is("then a machine is made again", said("created vm 3 four"), 1); TYPE("vm delete four"); is("and deleted", said("deleted"), 1);
 }
+static u64 meets(void *shell);
 /* The one stop that can be while a job is blocked: of the machine that a clone or a save has, with nothing typed after it. Without the drive the job is over by it. */
 static void cuts(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u64 *sixes) {
     static const u64 kinds[] = {FORK, SUSPEND, COLD};
@@ -929,10 +930,28 @@ static void cuts(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u6
             job_is(shell, generation, 0, 0); TYPE("vm job"); is("vm job says so", said("no job"), 1);
             is("nothing is there to go on", t_job_step(hw, layout, shell, disks, fours, sixes), 0); is("it stays stopped", t_vm(shell, 1, 0), 1);
             is("nobody is told of it any more", job_word(1), 0);
+            /* What was saved may be in an image by now, so what is in memory is no machine's; the one that was copied is there as after any loss of power. */
+            is("whose memory it is", t_vm(shell, 1, 1) != 0, kinds[k] == FORK);
+            if (kinds[k] == SUSPEND) { TYPE("vm start two"); is("a start gives it a place again", said("no disk with") && t_vm(shell, 1, 1) != 0 && meets(shell) == 0, 1); lasts = 0; }
             TYPE("vm create four 256 1 0"); is("the shell takes other commands", said("created vm 3 four"), 1); TYPE("vm delete four"); is("and these", said("deleted"), 1);
             is("and another job", t_admit(shell, COLD, 1, 0, 0), 1); TYPE("vm cancel"); is("which can end", t_report(shell, t_job(shell, 0), ALL_UNDONE, 0), 1);
         }
         t_vm_set(shell, 1, 1);
+    }
+    /* A resume or a restore holds a machine that is stopped. While its drive is there the job goes on by itself. */
+    static const u64 loads[] = {2, 3};
+    for (int k = 0; k < 2; k++) for (int there = 0; there < 2; there++) {
+        put(k ? "a restore" : "a resume"); put(there ? " is blocked, with its drive there\n" : " is blocked, and its drive is away\n"); lasts = 0;
+        is("the job", t_admit(shell, loads[k], 0, 2, 0), 1); u64 generation = t_job(shell, 0);
+        is("it is blocked", t_report(shell, generation, NO_ANSWER, 0), 1); job_is(shell, generation, loads[k], 12);
+        TYPE("vm stop three"); is("that is not it", said("job busy"), 1); job_is(shell, generation, loads[k], 12);
+        t_area(disks, there ? 0 : 1, 0, 0); TYPE("vm stop two"); t_area(disks, 2, 0, 0);
+        is("it is told to wait, or the job is over", said(there ? "job busy" : "the job is over"), 1); is("it does not run", t_vm(shell, 1, 0), 1);
+        if (there) { job_is(shell, generation, loads[k], 12); TYPE("vm cancel"); t_report(shell, t_job(shell, 0), AGAIN, 0); is("the job goes back", t_report(shell, t_job(shell, 0), ALL_UNDONE, 0), 1); }
+        else {
+            job_is(shell, generation, 0, 0); is("its memory is no machine's", t_vm(shell, 1, 1), 0); is("nobody is told of it any more", job_word(1), 0);
+            TYPE("vm start two"); is("a start gives it a place again", said("no disk with") && t_vm(shell, 1, 1) != 0 && meets(shell) == 0, 1);
+        }
     }
 }
 /* What a publication that is refused leaves: the machine that was to be suspended runs on, with its memory, and the one that was to be resumed, or was copied,

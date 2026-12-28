@@ -7770,6 +7770,10 @@ fn cut_power(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &Disks)
     ensures over { (shell.new.job ≡ shell.old.job) ⊎ specs.Cancelled shell.old.job shell.new.job ⊎ specs.GivenUp shell.old.job shell.new.job shell.new.vms disks.now }
     // And no copy of it runs that no job would look after.
     ensures copy { shell.new.job.kind ≢ shell.old.job.kind → shell.old.job.kind ≡ 4 → get_or shell.new.vms.state (shell.old.task.plan.slot % 64) 0 ≢ 2 }
+    // One that is refused because a request of the machine is open changes nothing: a copy that waits keeps its places.
+    ensures asks {
+        (i : ℕ) → i < 33 → get_or disks.now.slots.waits i 0 ≡ 1 → get_or disks.now.slots.vm i 0 % 64 ≡ (specs.whose_power shell.old.job - 1) % 64 → shell.new ≡ shell.old
+    }
 {
     let loads = shell.job.kind == JOB_RESUME || shell.job.kind == JOB_RESTORE;
     let whose = if loads { shell.job.target } else { shell.job.source };
