@@ -176,10 +176,10 @@ WaysFollowed bank g w n = ((i : ℕ) → i < n → i < 64 → WayFollowed bank g
   × ((i : ℕ) → n ≤ i → i < 64 → get_or w.ways i 0 ≡ 0)
   × ((i j : ℕ) → i < 64 → j < 64 → get_or w.ways i 0 ≢ 0 → get_or w.ways j 0 ≢ 0 → get_or w.ways i 0 % 65536 ≡ get_or w.ways j 0 % 65536 → i ≡ j)
 
--- Machine `n` is there if and only if the inventory has a row `n`, and then is what that says.
+-- Machine `n` is there if and only if the inventory has a row `n`, and then is what that says; and one that is suspended there, or has only branches, does not run.
 unfoldable pub RowFollowed : List ℕ → Vms → ℕ → Type 0
 RowFollowed bank v n = (get_or bank (64 + n * 64) 0 ≡ 0 → get_or v.state n 0 ≡ 0)
-  × (get_or bank (64 + n * 64) 0 ≢ 0 → (get_or v.state n 0 ≢ 0) × RowSame bank v n)
+  × (get_or bank (64 + n * 64) 0 ≢ 0 → (get_or v.state n 0 ≢ 0) × RowSame bank v n × (get_or bank (64 + n * 64 + 6) 0 ≢ 0 → get_or v.state n 0 ≢ 2))
 
 -- The graph of switches and ports may be used; and the port of place `vm` is what the inventory's row says.
 abbrev pub GraphFine : Graph → Type 0
@@ -1915,10 +1915,15 @@ OnDrive old new had has = (old.job.kind ≡ 0) × (new.attached ≡ old.attached
   × (Pair old.typed.bytes old.typed.len the_word_stor the_word_format → new.told ≡ 0 → had.volumes.mounted ≡ false
       → AnywayOrZeros old.typed.bytes old.typed.len (disk_of had.volumes).now)
 
--- The line had to wait, and nothing came of it but the answer. Some machines may have ended just before.
+-- A clone or a save that was blocked is over, with its machine stopped, while the drive that it waited for is still away.
+unfoldable pub GivenUp : Job → Job → Vms → Disks Token Medium → Type 0
+GivenUp old new v has = (old.phase ≡ 12) × ((old.kind ≡ 1) ⊎ (old.kind ≡ 4)) × (new.kind ≡ 0) × (new.generation ≡ old.generation)
+  × (has.volumes.mounted ≡ false) × (1 ≤ old.source) × (get_or v.state (old.source - 1) 0 ≡ 1)
+
+-- The line had to wait, and nothing came of it but the answer; or it was the power of a blocked job's machine. Some machines may have ended just before.
 unfoldable pub Held : Shell → Shell → Disks Token Medium → Disks Token Medium → Type 0
 Held old new had has = ((old.job.kind ≢ 0) ⊎ (old.pending ≡ true)) × (new.told ≡ 4) × (has ≡ had) × (new.ways ≡ old.ways)
-  × (64 ≤ new.attached) × ((i : ℕ) → i < 64 → SameOrStopped old.vms new.vms i) × (new.job ≡ old.job)
+  × (64 ≤ new.attached) × ((i : ℕ) → i < 64 → SameOrStopped old.vms new.vms i) × ((new.job ≡ old.job) ⊎ GivenUp old.job new.job new.vms has)
 
 -- While there is a job no key changes a disk, a volume or a way in, and no machine but one that ends by itself.
 abbrev pub Frozen : Shell → Shell → Disks Token Medium → Disks Token Medium → Type 0

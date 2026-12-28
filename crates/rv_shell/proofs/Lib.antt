@@ -84,9 +84,9 @@ from Rattle.rv_shell.crate.needs use
     obey-returns-then-cmd-eq4-goal,
     obey-returns-then-cmd-eq8-clause-forks-goal
 from Rattle.rv_shell.specs use HeadFits, ImageReady, ReadOn, Published, Entered, state_end, sum_at, NotInJob, Quiet, SaveOver, Shells, Stated, Window, WindowLoaded, WindowSaved, SumRead, crc_end, crc_words, stands
-from Rattle.rv_shell.crate.needs use stands-returns-goal, load_part-returns-clause-sends-goal, any_step-returns-clause-has-goal, fork_work-returns-then-went-eq0-clause-has-goal, any_step-returns-clause-enters-goal, obey-returns-then-cmd-eq21-clause-forward_target-goal, read_on-returns-clause-on-goal, read_header-returns-clause-fits-goal, take_key-returns-then-cuts_power-clause-enters-goal
+from Rattle.rv_shell.crate.needs use cut_power-returns-clause-over-goal, take_key-returns-then-looks_again-clause-enters-goal, stands-returns-goal, load_part-returns-clause-sends-goal, any_step-returns-clause-has-goal, fork_work-returns-then-went-eq0-clause-has-goal, any_step-returns-clause-enters-goal, obey-returns-then-cmd-eq21-clause-forward_target-goal, read_on-returns-clause-on-goal, read_header-returns-clause-fits-goal
 from Rattle.rv_shell.specs use
-    Harmless, Held, OnDrive, No, Pair, Unrecorded, asks_only, group_word, keeps_records, past_blanks, past_word,
+    GivenUp, Harmless, Held, OnDrive, No, Pair, Unrecorded, asks_only, group_word, keeps_records, past_blanks, past_word,
     NoRoom, Ordered, Unmade, Answers, EndedFirst, Obeyed, SameOrStopped, Sized, Startable, Typed, Cloned, ClonedBare, Inherits, PortCloned, Undone, Good, Linked, LowestFree, Made, Marked, Named, Orderly, Others, Removed, Rooted, Same, Says,
     Somewhere, VolumeCloned, VolumeClonedAny, VolumeCreated, VolumeMade, cmd_group_of, cmd_verb_of, disk_of,
     text_sector, text_sector_go, text_word, there
@@ -95,7 +95,7 @@ from Rattle.rv_area.types use Disks, Volumes
 from Rattle.rv_net.types use Ways
 from Rattle.rv_vm.specs use SendsFrom, SendsItsOwn, turn_of
 from Rattle.rv_state.specs use Sealed
-from Rattle.rv_shell.types use Line, Shell, Task, Vms
+from Rattle.rv_shell.types use Job, Line, Shell, Task, Vms
 from Rattle.rv_shell.specs use the_word_format, the_word_stor
 from Rattle.rv_volumes.specs use Consumed, crc_of, word_of, Disk, Dropped, Image, Name, make_name, size_of
 from Rv.Machine use Machine, ShareOnly, stamp
@@ -2466,24 +2466,62 @@ take_key-returns-then-held-clause-enters known _ free _ =
           | no some ↦ inl some
           | yes none ↦ inr (grind only (h.free, w.job, none, known.if-held.is)) ] in
     inr (inl (why, grind only (known.end-shell), known.end-disks, grind only (known.end-shell, w.kept), grind only (known.end-shell, known.if-attached-lt64.is),
-      (λ i li. subst (λ (s : Shell). SameOrStopped known.args.shell.old.vms s.vms i) (sym known.end-shell) (w.ended i li)), grind only (known.end-shell, w.job)))
+      (λ i li. subst (λ (s : Shell). SameOrStopped known.args.shell.old.vms s.vms i) (sym known.end-shell) (w.ended i li)), inl (grind only (known.end-shell, w.job))))
 
-pub take_key-returns-then-cuts_power-clause-enters {𝓁} : take_key-returns-then-cuts_power-clause-enters-goal {𝓁}
-unfolding Held
-take_key-returns-then-cuts_power-clause-enters known _ free _ =
-    let c = known.cut_power.ensures in
+pub cut_power-returns-clause-over {𝓁} : cut_power-returns-clause-over-goal {𝓁}
+unfolding GivenUp
+cut_power-returns-clause-over known =
+    let m = known.mark.ensures.marked in
+    let j = known.end_job.ensures.value in
+    let old = known.args.shell.old in
+    let vms : known.args.shell.new.vms ≡ known.if-copies.shell-vms = ap (λ (s : Shell). s.vms) known.end-shell in
+    let job : known.args.shell.new.job ≡ known.borrow-end_job.new = ap (λ (s : Shell). s.job) known.end-shell in
+    let one : get_or known.borrow-mark.new.state (old.job.source - 1) 0 ≡ 1 = ap (λ k. get_or known.borrow-mark.new.state k 0) (sym known.vm.is) ∙ m.0 in
+    let kept : known.if-copies.shell-vms.state ≡ known.borrow-mark.new.state = elim known.if-copies.branch [
+          | inl w ↦ ap (λ (v : Vms). v.state) w.shell-vms-is ∙ w.clear_place.ensures.same.0
+          | inr w ↦ ap (λ (v : Vms). v.state) w.shell-vms-is ] in
+    inr ( known.requires.5, elim known.requires.4 [ inl four ↦ inr four | inr one_ ↦ inl one_ ],
+      ap (λ (x : Job). x.kind) job ∙ j.0, ap (λ (x : Job). x.generation) job ∙ j.4, known.if-mounted.is, omega (known.if-source-eq0.is),
+      ap (λ (v : Vms). get_or v.state (old.job.source - 1) 0) vms ∙ ap (λ l. get_or l (old.job.source - 1) 0) kept ∙ one )
+
+pub take_key-returns-then-looks_again-clause-enters {𝓁} : take_key-returns-then-looks_again-clause-enters-goal {𝓁}
+unfolding Held GivenUp
+take_key-returns-then-looks_again-clause-enters known _ free _ =
     let w = known.watch.ensures in
-    let kind : known.args.shell.old.job.kind ≢ 0 = grind only (known.cuts_power.ensures.value, known.if-cuts_power.is, w.job) in
-    inr (inl (inl kind, grind only (known.end-shell), known.end-disks, grind only (known.end-shell, c.only, w.kept),
-      grind only (known.end-shell, c.only, known.if-attached-lt64.is),
-      (λ i li. elim (c.stopped i li) [
-        | inl same ↦ elim (w.ended i li) [
-            | inl was ↦ inl (grind only (known.end-shell, same, was))
-            | inr gone ↦ inr (gone.0, grind only (known.end-shell, same, gone.1)) ]
-        | inr now ↦ inr ((λ z. elim (w.ended i li) [
-            | inl was ↦ now.0 (was ∙ z)
-            | inr gone ↦ gone.0 z ]), grind only (known.end-shell, now.1)) ]),
-      grind only (known.end-shell, c.only, w.job)))
+    let old = known.args.shell.old in
+    let new = known.args.shell.new in
+    let mid = known.borrow-watch.new in
+    elim known.if-cuts-then-looks_again.branch [
+      | inl way ↦
+          let c = way.cut_power.ensures in
+          let after = way.borrow-cut_power-then-cuts.new in
+          let vms : new.vms ≡ after.vms = ap (λ (s : Shell). s.vms) known.end-shell ∙ ap (λ (s : Shell). s.vms) way.shell-is in
+          let job : new.job ≡ after.job = ap (λ (s : Shell). s.job) known.end-shell ∙ ap (λ (s : Shell). s.job) way.shell-is in
+          let kind : old.job.kind ≢ 0 = grind only (known.cuts_power-cuts.ensures.value, way.if-cuts-then-looks_again.is, w.job) in
+          inr (inl (inl kind, grind only (known.end-shell), known.end-disks, grind only (known.end-shell, way.shell-is, c.only, w.kept),
+            grind only (known.end-shell, way.shell-is, c.only, known.if-attached-lt64.is),
+            (λ i li. elim (c.stopped i li) [
+              | inl same ↦ elim (w.ended i li) [
+                  | inl was ↦ inl (ap (λ (v : Vms). get_or v.state i 0) vms ∙ same ∙ was)
+                  | inr gone ↦ inr (gone.0, ap (λ (v : Vms). get_or v.state i 0) vms ∙ same ∙ gone.1) ]
+              | inr now ↦ inr ((λ z. elim (w.ended i li) [
+                  | inl was ↦ now.0 (was ∙ z)
+                  | inr gone ↦ gone.0 z ]), ap (λ (v : Vms). get_or v.state i 0) vms ∙ now.1) ]),
+            elim c.over [
+              | inl same ↦ inl (job ∙ same ∙ w.job.0)
+              | inr g ↦ inr (subst (λ (v : Vms). GivenUp old.job new.job v known.args.disks.new) (sym vms)
+                  (subst (λ (d : Disks Token Medium). GivenUp old.job new.job after.vms d) (sym known.end-disks)
+                    (subst (λ (x : Job). GivenUp old.job x after.vms known.args.disks.old) (sym job)
+                      (subst (λ (x : Job). GivenUp x after.job after.vms known.args.disks.old) w.job.0 g)))) ]))
+      | inr way ↦
+          let vms : new.vms ≡ mid.vms = ap (λ (s : Shell). s.vms) known.end-shell ∙ ap (λ (s : Shell). s.vms) way.shell-is in
+          let kind : old.job.kind ≢ 0 = elim known.after-if-cuts-then-code-eq10.branch [
+              | inl a ↦ absurd (grind only (a.if-cuts.is, way.if-cuts-then-looks_again.is))
+              | inr a ↦ grind only (a.looks_again.ensures.value, a.if-looks_again.is, w.job) ] in
+          inr (inl (inl kind, grind only (known.end-shell), known.end-disks, grind only (known.end-shell, way.shell-is, w.kept),
+            grind only (known.end-shell, way.shell-is, known.if-attached-lt64.is),
+            (λ i li. subst (λ (v : Vms). SameOrStopped old.vms v i) (sym vms) (w.ended i li)),
+            inl (ap (λ (s : Shell). s.job) known.end-shell ∙ ap (λ (s : Shell). s.job) way.shell-is ∙ w.job.0))) ]
 
 -- A place is the job's in the code as in the spec, which other proofs do not see into.
 pub stands-returns {𝓁} : stands-returns-goal {𝓁}

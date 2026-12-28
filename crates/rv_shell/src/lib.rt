@@ -2359,7 +2359,8 @@ fn follow_machines(hw: &mut Hw, layout: &Layout, bank: &Bank, vms: &mut Vms, gon
                 return false;
             }
             *gone = slot as u64;
-        } else if !same_row(bank, vms, slot) {
+        } else if !same_row(bank, vms, slot) || bank[at + 6] != 0 && vms.state[slot] == RUNNING {
+            // Nor does one run that the inventory has as suspended, or for branches only.
             return false;
         }
         slot += 1;
@@ -7403,46 +7404,99 @@ fn tell_end(hw: &mut Hw, shell: &mut Shell, disks: &Disks)
     prompt(hw, shell);
 }
 
-/// Stops the machine that a blocked clone has, as its power goes, and says how that went. It never goes on again from where it was cut. A stop needs every
+/// Stops the machine that a blocked clone or save has, as its power goes, and says how that went. It never goes on again from where it was cut. A stop needs every
 /// processor's word that the machine is off it, and that no drive writes to its memory: without both, what may still run is
-/// not said to be stopped.
-fn cut_power(hw: &mut Hw, shell: &mut Shell, disks: &Disks)
-    requires { specs.Fine shell.old × specs.Linked hw.old shell.old.vms }
+/// not said to be stopped. If it is the drive that is away, then nothing is left here that the job could go on with, so it is over at once: what it was making is
+/// taken back, or told, when that very drive is there again, and until then nothing else is kept on a drive. If it is a processor, the job ends by itself.
+fn cut_power(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &Disks)
+    requires {
+        specs.Fine shell.old × specs.Linked hw.old shell.old.vms × specs.LayoutFits (specs.layout_of layout.now)
+          × specs.PoolIs shell.old.vms layout.now.pool layout.now.pool_end
+          × ((shell.old.job.kind ≡ 4) ⊎ (shell.old.job.kind ≡ 1)) × (shell.old.job.phase ≡ 12)
+    }
     ensures { specs.ShareOnly hw.old hw.new × specs.Fine shell.new × specs.Linked hw.new shell.new.vms }
-    ensures only { shell.new ≡ record shell.old { vms = shell.new.vms } }
+    ensures only {
+        shell.new ≡ record shell.old {
+          vms = shell.new.vms; job = shell.new.job; task = record shell.old.task { kind = shell.new.task.kind; over = shell.new.task.over }
+        }
+    }
     ensures pool { specs.SamePool shell.old.vms shell.new.vms }
     ensures stopped { (i : ℕ) → i < 64 → specs.SameOrStopped shell.old.vms shell.new.vms i }
+    // **The job is over only with its machine stopped, and without its drive.**
+    ensures over { (shell.new.job ≡ shell.old.job) ⊎ specs.GivenUp shell.old.job shell.new.job shell.new.vms disks.now }
 {
-    let vm = shell.job.source.wrapping_sub(1);
+    if shell.job.source == 0 {
+        return;
+    }
+    let vm = shell.job.source - 1;
     if vm >= 64 || shell.vms.state[vm as usize] != RUNNING {
         return;
     }
-    if drained(&disks.slots, vm) && rv_vm::stop(hw, vm) {
-        mark(&mut shell.vms, vm as usize, STOPPED);
-        put_text(hw, b"stopped, as if its power went: it does not go on from where it was held\r\n");
-        put_text(hw, b"inventory and image outcome unknown until original medium returns\r\n");
-    } else {
+    let to = (shell.task.plan.slot % 64) as usize;
+    let copies = shell.job.kind == JOB_FORK && to as u64 != vm && shell.vms.state[to] == STOPPED;
+    // The copy first, as it may have what the other one's processors are asked with.
+    let quiet = !copies || drained(&disks.slots, to as u64) && rv_vm::stop(hw, to as u64);
+    if !quiet || !drained(&disks.slots, vm) || !rv_vm::stop(hw, vm) {
         put_text(hw, b"not stopped: source not quiet\r\n");
+        return;
     }
+    mark(&mut shell.vms, vm as usize, STOPPED);
+    put_text(hw, b"stopped, as if its power went: it does not go on from where it was held\r\n");
+    if disks.volumes.mounted {
+        return;
+    }
+    put_text(hw, b"inventory and image outcome unknown until original medium returns\r\n");
+    if shell.job.kind == JOB_FORK && shell.vms.state[to] == RUNNING {
+        return;
+    }
+    if copies {
+        clear_place(hw, layout, &mut shell.vms, to);
+    }
+    end_job(&mut shell.job);
+    shell.task.kind = 0;
+    shell.task.over = false;
+    put_text(hw, b"the job is over: with that drive there again, stor recover settles what it left\r\n");
 }
 
-/// Whether what is typed is the one stop that can be while there is a job: `vm stop` of the machine that a clone which is blocked was to copy.
-fn cuts_power(shell: &Shell) -> bool
+/// The command that is typed, or `CMD_NONE`; and in `rest` where the word after it begins.
+fn typed_command(shell: &Shell, rest: &mut usize) -> usize
     requires { specs.Fine shell.now }
-    ensures { result ≡ true → (shell.now.job.kind ≡ 4) ⊎ (shell.now.job.kind ≡ 1) }
+    ensures { rest.new ≤ shell.now.typed.len }
 {
-    if shell.job.kind != JOB_FORK && shell.job.kind != JOB_SUSPEND || shell.job.phase != BLOCKED {
-        return false;
-    }
     let len = shell.typed.len;
     let start = word_start(&shell.typed.bytes, len, 0);
     let end = word_end(&shell.typed.bytes, len, start);
     let start1 = word_start(&shell.typed.bytes, len, end);
     let end1 = word_end(&shell.typed.bytes, len, start1);
-    let start2 = word_start(&shell.typed.bytes, len, end1);
-    let vm = resolve_vm(&shell.vms, &shell.typed.bytes, start2, word_end(&shell.typed.bytes, len, start2));
-    lookup_command(lookup_group(&shell.typed.bytes, start, end), &shell.typed.bytes, start1, end1) == CMD_VM_STOP
-        && vm < 64 && vm + 1 == shell.job.source && shell.vms.state[vm as usize] == RUNNING
+    *rest = word_start(&shell.typed.bytes, len, end1);
+    lookup_command(lookup_group(&shell.typed.bytes, start, end), &shell.typed.bytes, start1, end1)
+}
+
+/// Whether what is typed is the one stop that can be while there is a job: `vm stop` of the machine that a clone or a save which is blocked has, and nothing more.
+fn cuts_power(shell: &Shell) -> bool
+    requires { specs.Fine shell.now }
+    ensures { result ≡ true → ((shell.now.job.kind ≡ 4) ⊎ (shell.now.job.kind ≡ 1)) × (shell.now.job.phase ≡ 12) }
+{
+    if shell.job.kind != JOB_FORK && shell.job.kind != JOB_SUSPEND || shell.job.phase != BLOCKED {
+        return false;
+    }
+    let len = shell.typed.len;
+    let mut start: usize = 0;
+    if typed_command(shell, &mut start) != CMD_VM_STOP {
+        return false;
+    }
+    let end = word_end(&shell.typed.bytes, len, start);
+    let vm = resolve_vm(&shell.vms, &shell.typed.bytes, start, end);
+    word_start(&shell.typed.bytes, len, end) >= len && vm < 64 && vm + 1 == shell.job.source && shell.vms.state[vm as usize] == RUNNING
+}
+
+/// Whether what is typed is `stor recover`, and nothing more, while a job waits for its drive.
+fn looks_again(shell: &Shell, disks: &Disks) -> bool
+    requires { specs.Fine shell.now }
+    ensures { result ≡ true → (shell.now.job.kind ≢ 0) × (shell.now.job.phase ≡ 12) }
+{
+    let mut start: usize = 0;
+    shell.job.kind != 0 && shell.job.phase == BLOCKED && !disks.volumes.mounted && typed_command(shell, &mut start) == CMD_STOR_RECOVER && start >= shell.typed.len
 }
 
 /// The job is over: the machines, their disks and the ways to them are what the inventory says now, as after any other change.
@@ -7651,6 +7705,9 @@ fn show_job(hw: &mut Hw, vms: &Vms, job: &Job)
     }
     if job.phase == BLOCKED {
         put_text(hw, b"  a drive or a processor does not answer, and what the job holds stays held until it does\r\n");
+        if job.kind == JOB_FORK || job.kind == JOB_SUSPEND {
+            put_text(hw, b"  vm stop of its machine cuts the power of that one\r\n");
+        }
     }
     let phase = if job.phase == BLOCKED { job.stuck } else { job.phase };
     if job.cancel != 0 {
@@ -7748,12 +7805,8 @@ fn held(hw: &mut Hw, shell: &Shell, disks: &Disks) -> bool
         let target = resolve_vm(&shell.vms, &shell.typed.bytes, start2, end2);
         let its = in_job(&shell.job, target);
         if cmd != CMD_VM_CONSOLE || its {
-            if cmd == CMD_VM_STOP && its && shell.job.phase == BLOCKED {
-                // The one stop that can be was tried before this (`cuts_power`).
-                put_text(hw, b"not stopped: source not quiet\r\n");
-            } else {
-                put_text(hw, b"job busy: vm job says what it does\r\n");
-            }
+            // The one stop that can be was tried before this (`cuts_power`).
+            put_text(hw, b"job busy: vm job says what it does\r\n");
             return true;
         }
     }
@@ -10319,8 +10372,14 @@ pub fn take_key(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Dis
         if len > 0 {
             keep(&mut shell.past, &shell.typed);
         }
-        if cuts_power(shell) {
-            cut_power(hw, shell, disks);
+        let cuts = cuts_power(shell);
+        if cuts || looks_again(shell, disks) {
+            if cuts {
+                cut_power(hw, layout, shell, disks);
+            } else {
+                shell.task.looked = 0;
+                put_text(hw, b"the job waits for its drive, which is looked for now: vm job says how it goes on\r\n");
+            }
             shell.told = HELD;
             shell.typed.len = 0;
             prompt(hw, shell);

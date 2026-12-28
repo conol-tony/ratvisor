@@ -110,7 +110,7 @@ row_kept : (bank : List ℕ) (old new : Vms) (k : ℕ) → get_or new.state k 0 
     → get_or new.vcpus k 0 ≡ get_or old.vcpus k 0 → vm_name new k ≡ vm_name old k → RowFollowed bank old k → RowFollowed bank new k
 unfolding RowFollowed RowSame
 row_kept bank old new k state size vcpus name r =
-    ((λ z. state ∙ r.0 z), λ nz. let x = r.1 nz in ((λ z. x.0 (sym state ∙ z)), (size ∙ x.1.0, vcpus ∙ x.1.1, name ∙ x.1.2)))
+    ((λ z. state ∙ r.0 z), λ nz. let x = r.1 nz in ((λ z. x.0 (sym state ∙ z)), (size ∙ x.1.0, vcpus ∙ x.1.1, name ∙ x.1.2), λ m z. x.2 m (sym state ∙ z)))
 
 abbrev Following : Machine → Vms → List ℕ → Machine → Vms → ℕ → ℕ → Type 0
 Following m0 v0 bank m v gone n = (ShareOnly m0 m × Good v × Named v × Linked m v) × SamePool v0 v
@@ -191,7 +191,7 @@ follow_machines-loop-slot-preserved known =
     let n = known.loop-slot.slot in
     let bank = known.args.bank.now in
     let ln : n < 64 = known.loop-slot-test.is in
-    let word : (k x : ℕ) → k < 6 → get_elem? bank (known.at.result + k) ≡ Some x → get_or bank (64 + n * 64 + k) 0 ≡ x =
+    let word : (k x : ℕ) → k < 7 → get_elem? bank (known.at.result + k) ≡ Some x → get_or bank (64 + n * 64 + k) 0 ≡ x =
         λ k x lk is. ap (λ a. get_or bank (a + k) 0) (sym known.at.is) ∙ at_word bank (known.at.result + k) x (omega (lk, ln, known.at.is, known.ranges.bank-length)) is in
     let head : (x : ℕ) → get_elem? bank known.at.result ≡ Some x → get_or bank (64 + n * 64) 0 ≡ x =
         λ x is. ap (λ a. get_or bank a 0) (sym known.at.is) ∙ at_word bank known.at.result x (omega (ln, known.at.is, known.ranges.bank-length)) is in
@@ -214,7 +214,8 @@ follow_machines-loop-slot-preserved known =
                       ( made.2 ∙ sym (word 2 u.element-bank-2.value omega u.element-bank-2.is),
                         made.3 ∙ sym (word 3 u.element-bank-3.value omega u.element-bank-3.is),
                         made.4 ∙ sym (ap (λ x. make_name x (get_or bank (64 + n * 64 + 5) 0)) (word 4 u.element-bank-4.value omega u.element-bank-4.is)
-                          ∙ ap (λ x. make_name u.element-bank-4.value x) (word 5 u.element-bank-5.value omega u.element-bank-5.is)))) )) ]
+                          ∙ ap (λ x. make_name u.element-bank-4.value x) (word 5 u.element-bank-5.value omega u.element-bank-5.is))),
+                      λ _ z. omega (sym made.1 ∙ z)) )) ]
       | inr w ↦ elim w.if-bank-eq0.branch [
           | inl u ↦
               let e = u.delete.ensures in
@@ -229,7 +230,10 @@ follow_machines-loop-slot-preserved known =
               (w.hw-is ∙ u.hw-is) (w.vms-is ∙ u.vms-is) (w.gone-is ∙ u.gone-is) known.slot.is
               (nothing_to_do m0 v0 bank m v gone n f
                 ( (λ z. absurd (u.if-bank-eq0.is (sym (head w.element-bank.value w.element-bank.is) ∙ z))),
-                  λ _. ((λ z. w.if-state-eq0.is (sym state ∙ z)), u.same_row.ensures.value u.if-not-same_row.is) )) ] ]
+                  λ _. ((λ z. w.if-state-eq0.is (sym state ∙ z)), u.same_row.ensures.value u.if-not-same_row.is,
+                    λ mode two. elim u.not-then-bank-ne0-else-bank-eq0.branch [
+                      | inl a ↦ mode (word 6 u.element-bank-2.value omega u.element-bank-2.is ∙ a.if-bank-ne0-else-not-same_row.is)
+                      | inr a ↦ a.if-state-eq2.is (sym state ∙ two) ]) )) ] ]
 
 -- A sector that is at place `n` of a table is the one of place `j`, if that is the same.
 row_moved : (bank row : List ℕ) (base j n : ℕ) → j ≡ n → RowIs bank (base + n * 64) row → RowIs bank (base + j * 64) row
