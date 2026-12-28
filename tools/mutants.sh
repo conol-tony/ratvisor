@@ -3246,7 +3246,7 @@ rv_shell ¦ screen-later-as-nothing ¦         return LATER; ¦         return N
 # Outside the proofs: `draw_char` draws on a screen that is off (the same).
 ~rv_screen ¦ x-screen-dark-unheeded ¦     if hw_word_get(hw, DARK) == 0 { ¦     if hw_word_get(hw, DARK) <= 1 {
 # Outside the proofs: a machine's request to its disk is never done, as the firmware's side is told to come back at once in its place (what the answers mean
-# to the stub is in no contract). A machine on the partition does not boot then.
+# to the stub is in no contract). The compiled test sees it (`asks the firmware for the disk`).
 ~ratvisor ¦ x-main-disk-unsaid ¦                 ask_firmware(regs, &request);⏎ ¦                 ask_firmware(regs, &request);⏎                regs.rax = AT_ONCE;⏎
 # The firmware is not told whose request it is.
 ratvisor ¦ copy-firmware-unnamed ¦ regs.rdx = request.kind % 4 + request.vm % 64 * 0x100; ¦ regs.rdx = request.kind % 4;

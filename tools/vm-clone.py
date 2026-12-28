@@ -193,6 +193,18 @@ class Run:
                 self.qmp("cont")                    # it was being written
         raise Exception(f"no job came to phase {phase}")
 
+    def passes(self, line, seconds=30):
+        """Has that command begin, with QEMU going on for a moment at a time from its last key on, until its job is over. The result is the phases that it was seen in."""
+        self.sh._sync_stale_prompt(); self.sh._typed = ""; self.sh.io.sendall(line.encode()); time.sleep(0.3); self.sh.drain_nowait()
+        last = self.job()[0]; self.qmp("stop"); self.sh.io.sendall(b"\r"); seen, end = set(), time.monotonic() + seconds
+        try:
+            while time.monotonic() < end:
+                self.qmp("cont"); self.qmp("stop"); self.sh.drain_nowait(); number, kind, at = self.job()
+                if number and kind: seen.add(at)
+                elif number and number != last: return seen
+            raise Exception(f"no job of {line} was over")
+        finally: self.qmp("cont"); self.answers()
+
     def answers(self, seconds=20):
         """After keys that were not typed one by one: waits until the shell says nothing any more, and has its line empty."""
         time.sleep(0.3); self.sh.drain_nowait(); self.sh._typed = None; self.sh.read_and_clear_line(timeout=seconds)
@@ -537,6 +549,7 @@ def flood(b):
         run.g.at("web", "(" + " ".join(FLOOD.split("\n")) + ")"); time.sleep(1)
         for n in range(3):
             # How many frames are there at the cut is what the ring of its card says: `drop` of the clone is that.
+            mac = bytes.fromhex(run.who("web")["mac"].replace(":", "")); told = max(heard_in(run, "third", [mac])[mac.hex()], default=0)
             said, took = run.ends("vm clone web web2")
             if not b.ok(f"web is cloned while it sends, {n + 1}", "it runs" in said, f"{took:.1f} s: {said}"): return
             run.g.names.append("web2") if "web2" not in run.g.names else None
@@ -546,9 +559,9 @@ def flood(b):
             twice = {m: len(v) - len(set(v)) for m, v in got.items()}
             b.ok("both were heard, each from its own address", all(len(v) > 20 for v in got.values()), {m: len(v) for m, v in got.items()})
             b.ok("and no number twice from one address", not any(twice.values()), twice)
-            first, own = got[macs[0].hex()], got[macs[1].hex()]
-            # What the machine had put in before the cut has a number at or below the last that it sent by then; the clone goes on behind that.
-            b.ok("the clone's first number is one that it counted itself", own and min(own) > min(first), (min(first), min(own)) if own else own)
+            own = got[macs[1].hex()]
+            # What was heard of web before there was a clone is not the clone's to say: it goes on behind that, with no number twice.
+            b.ok("the clone's first number is one that it counted itself", told and own and min(own) > told, (told, min(own)) if own else own)
             outwards(run, ["web", "web2"]); away(run)
             run.g.at("third", "pkill -f '[r]un/heard'; (" + " ".join(HEAR.split("\n")) + ")"); run.g.at("web", "(" + " ".join(FLOOD.split("\n")) + ")"); time.sleep(1)
 
@@ -572,15 +585,10 @@ def numbers(b):
     last_number(b, file)
     with b.runs("numbers", disk=file) as run:
         run.ask("vm start bare", timeout=60); run.g.names.append("bare"); run.g.login("bare"); run.g.at("bare", "(" + " ".join(COUNT.replace("%%", "%").split("\n")) + ")"); time.sleep(1)
-        run.sh._sync_stale_prompt(); run.sh._typed = ""; run.sh.io.sendall(b"vm clone bare bare2\r")
-        seen, end = set(), time.monotonic() + 30
-        while time.monotonic() < end:
-            run.sh.drain_nowait(); number, kind, at = run.job()
-            if number and kind: seen.add(at)
-            elif number and seen: break
-        run.answers(); said, _ = run.ends("vm clone bare bare2"); listed = run.ask("vm list")
+        seen = [run.passes("vm clone bare bare2") for _ in range(10)]      # each began and was over, though it may have been so before the first look
+        said, _ = run.ends("vm clone bare bare2"); listed = run.ask("vm list")
         b.ok("without a number for it there is no clone, and that is said", "not cloned" in said and "bare2" not in listed and listed.count("running") == 1, (said, listed))
-        b.ok("and the machine was never held for it", not {p for p in seen if p not in (1, 11)}, seen or "there was no job")
+        b.ok("and the machine was never held for it", not set().union(*seen) - {1, 11}, seen)
         c = run.counts("bare"); b.ok("it goes on, and lost nothing", c[1] == 0 and c[2] < 200, c)
     if not b.wrong: os.unlink(file)
 
