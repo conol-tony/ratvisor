@@ -4921,6 +4921,12 @@ rv_state ¦ d3-stays-other-router ¦ was[WHO_MODE] != 0 && was[WHO_ROUTER] != he
 rv_state ¦ d3-stays-other-card ¦     !same || was[WHO_MAC] == here[WHO_MAC] && ¦     !same ||
 # Another machine as the same one.
 rv_state ¦ d3-stays-other-id ¦  && was[WHO_ID] == here[WHO_ID]⏎ ¦ ⏎
+# The checksum leaves out one byte of eight.
+rv_state ¦ d3-crc-seven ¦     let mut left: u64 = 8;⏎    while left > 0 {⏎        c = c / 256 ^ table ¦     let mut left: u64 = 7;⏎    while left > 0 {⏎        c = c / 256 ^ table
+# The checksum's table has other bytes' entries.
+rv_state ¦ d3-crc-other-table ¦ = crc_byte(i); ¦ = crc_byte(i ^ 128);
+# A byte is looked up and not taken out.
+rv_state ¦ d3-crc-no-shift ¦ c = c / 256 ^ table ¦ c = c ^ table
 
 # ---- rv_volumes, D3: images, and what a saved machine changes in the inventory (docs/INVENTORY.md)
 

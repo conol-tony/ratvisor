@@ -5,20 +5,72 @@ from Rattle.core.specs.Lemmas.Auto use auto
 from native.List use length-set, get_elem?-eq-get_or, get_or-set-ne, get_or-set_same
 from Rattle.rv_state.crate.needs use rate_is-returns-goal, rate_is-returns-then-source-eq2-goal, root_fits-returns-goal, tags_fit-returns-goal, plan_fits-returns-goal, plan_fits-returns-then-w-eq0-goal, plan_fits-returns-then-how-eq0-goal,
     who_check-returns-goal, who_stays-returns-goal, who_stays-returns-clause-same-goal,
-    head_check-returns-goal, head_seal-loop-i-init-goal, head_seal-returns-goal, device_mask-returns-goal, devices_check-returns-goal, vectors_normal-returns-goal, vectors_fit-returns-goal, crc_word-loop-left-preserved-goal, crc_word-returns-goal, crc_more-loop-word-preserved-goal, crc_more-returns-goal, state_write-loop-i-preserved-goal, state_write-returns-goal, state_read-returns-then-r-ne0-clause-refused-goal, state_read-loop-i-preserved-goal, state_read-loop-n-preserved-goal, state_read-returns-goal, profile_check-loop-i-preserved-goal, profile_check-returns-goal, profile_same-returns-then-a-b-clause-refused-goal, profile_same-loop-i-preserved-goal, apic_fits-loop-i-preserved-goal, apic_fits-returns-goal, segments_fit-loop-i-preserved-goal, segments_fit-returns-goal, aux_fits-returns-goal, fields_fit-returns-goal, limit_fits-returns-goal, part_of-loop-left-preserved-goal,
+    head_check-returns-goal, head_seal-loop-i-init-goal, head_seal-returns-goal, device_mask-returns-goal, devices_check-returns-goal, vectors_normal-returns-goal, vectors_fit-returns-goal, crc_byte-loop-left-preserved-goal, crc_byte-returns-goal, crc_word-loop-left-preserved-goal, crc_word-returns-goal, crc_more-loop-i-preserved-goal, crc_more-loop-word-preserved-goal, crc_more-returns-goal, state_write-loop-i-preserved-goal, state_write-returns-goal, state_read-returns-then-r-ne0-clause-refused-goal, state_read-loop-i-preserved-goal, state_read-loop-n-preserved-goal, state_read-returns-goal, profile_check-loop-i-preserved-goal, profile_check-returns-goal, profile_same-returns-then-a-b-clause-refused-goal, profile_same-loop-i-preserved-goal, apic_fits-loop-i-preserved-goal, apic_fits-returns-goal, segments_fit-loop-i-preserved-goal, segments_fit-returns-goal, aux_fits-returns-goal, fields_fit-returns-goal, limit_fits-returns-goal, part_of-loop-left-preserved-goal,
     part_of-returns-goal, part_of-returns-then-i-start-goal, pat_fits-loop-left-preserved-goal, pat_fits-returns-goal, pat_fits-returns-then-kind-eq3-goal,
     rate_fits-returns-goal, rate_fits-returns-then-now_khz-ge4294967296-goal, rate_fits-returns-then-source-eq1-goal,
     state_check-returns-clause-fits-goal, entry_fits-returns-goal, state_check-returns-then-flags-eq0-clause-fits-goal, vector_mask-returns-goal, xcr0_fits-returns-goal
 from Rattle.rv_state.specs use RateIs, RootFits, TagsFit, PlanFits, WhoFits, Stays, SameMachine, EntryFits, HeadFits, Sealed, mask_of, DevicesFit, ApicFits, AuxFits, FieldsFit, Fits, Laid, LimitFits, Normal, PartFits, ProfileFits, SegmentFits, SegmentsFit, VectorsFit,
     Xcr0Fits, crc_bits, crc_word, crc_words, part_from, pat_ok, rate_ok, vector_mask
 
-from Prim.Native.Nat use bit_and, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use bit_and, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from native.Bool use eqb, leb, ltb
 from std.Bool use cond, ◌&&◌
 from std.List use List
 from native.Decide use dec_lt
+from native.Nat use suc-add, zero-add
+from native.Bits use bit_xor-div-two-pow, bit_xor_step, bit_xor_assoc, bit_xor_comm, bit_xor_cancel_right, bit_xor_left_comm, eq_of_test_bit-eq, test_bit-bit_xor, test_bit-div-two-pow, test_bit-mod-two-pow, test_bit-mul-two-pow
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 from Rattle.rv_state.specs use at, crc_bit
+
+-- The checksum's steps go through an xor, so that a byte's eight steps can be looked up and the rest only moves down.
+bit_through : (a b : ℕ) → crc_bit (bit_xor a b) ≡ bit_xor (crc_bit a) (crc_bit b)
+bit_through a b =
+    let half : bit_xor a b / 2 ≡ bit_xor (a / 2) (b / 2) = bit_xor-div-two-pow 1 a b in
+    let odd : bit_xor a b % 2 ≡ (a % 2 + b % 2) % 2 = omega (bit_xor_step a b) in
+    let p : ℕ = 2197175160 in
+    let one = bit_xor_assoc (a / 2) (b / 2) p in
+    let two = bit_xor_assoc (a / 2) p (b / 2) in
+    let swap = bit_xor_comm p (b / 2) in
+    let both = bit_xor_cancel_right (a / 2) p in
+    let four = bit_xor_assoc (bit_xor (a / 2) p) (b / 2) p in
+    let five = bit_xor_left_comm (a / 2) p (b / 2) in
+    let six = bit_xor_comm (bit_xor (a / 2) (b / 2)) p in
+    let seven = bit_xor_cancel_right (bit_xor (a / 2) (b / 2)) p in
+    grind (half, odd, one, two, swap, both, four, five, six, seven)
+
+bits_through : (n a b : ℕ) → crc_bits n (bit_xor a b) ≡ bit_xor (crc_bits n a) (crc_bits n b)
+unfolding crc_bits
+bits_through zero a b = refl
+bits_through (suc n) a b = ap (crc_bits n) (bit_through a b) ∙ bits_through n (crc_bit a) (crc_bit b)
+
+bits_add : (n m c : ℕ) → crc_bits (n + m) c ≡ crc_bits m (crc_bits n c)
+unfolding crc_bits
+bits_add zero m c = ap (λ n. crc_bits n c) (zero-add m)
+bits_add (suc n) m c = ap (λ k. crc_bits k c) (suc-add n m) ∙ bits_add n m (crc_bit c)
+
+bit_down : (x : ℕ) → crc_bit (x * 2) ≡ x
+bit_down x = let even : x * 2 % 2 ≡ 0 = omega in let half : x * 2 / 2 ≡ x = omega in grind (even, half)
+
+byte_down : (x : ℕ) → crc_bits 8 (x * 256) ≡ x
+unfolding crc_bits
+byte_down x =
+    let e : x * 256 ≡ x * 2 * 2 * 2 * 2 * 2 * 2 * 2 * 2 = omega in
+    rw (e, bit_down, bit_down, bit_down, bit_down, bit_down, bit_down, bit_down, bit_down) refl
+
+parted : (c : ℕ) → c ≡ bit_xor (c / 256 * 256) (c % 256)
+parted c = eq_of_test_bit-eq _ _ λ i.
+    let a = test_bit-mul-two-pow 8 (c / 2 ^ 8) i in let b = test_bit-mod-two-pow 8 c i in
+    let d = test_bit-div-two-pow 8 c (i - 8) in let e = test_bit-bit_xor (c / 256 * 256) (c % 256) i in
+    grind (a, b, d, e)
+
+byte_step : (c : ℕ) → crc_bits 8 c ≡ bit_xor (c / 256) (crc_bits 8 (c % 256))
+byte_step c =
+    ap (crc_bits 8) (parted c) ∙ bits_through 8 (c / 256 * 256) (c % 256) ∙ ap (λ x. bit_xor x (crc_bits 8 (c % 256))) (byte_down (c / 256))
+
+bytes_next : (left c : ℕ) → 0 < left → crc_bits (8 * left) c ≡ crc_bits (8 * (left - 1)) (bit_xor (c / 256) (crc_bits 8 (c % 256)))
+bytes_next left c some =
+    let e : 8 * left ≡ 8 + 8 * (left - 1) = omega in
+    ap (λ n. crc_bits n c) e ∙ bits_add 8 (8 * (left - 1)) c ∙ ap (crc_bits (8 * (left - 1))) (byte_step c)
 
 -- The first of the parts that are left, or one of the others.
 part_next : (p : List ℕ) (i left : ℕ) → 0 < left
@@ -168,12 +220,23 @@ pub vectors_fit-returns {𝓁} : vectors_fit-returns-goal {𝓁}
 unfolding VectorsFit
 vectors_fit-returns known = grind (get_elem?-eq-get_or)
 
+pub crc_byte-loop-left-preserved {𝓁} : crc_byte-loop-left-preserved-goal {𝓁}
+crc_byte-loop-left-preserved known = (grind, grind (bits_next known.loop-left.left known.loop-left.c))
+
+pub crc_byte-returns {𝓁} : crc_byte-returns-goal {𝓁}
+unfolding crc_bits
+crc_byte-returns known = grind
+
 pub crc_word-loop-left-preserved {𝓁} : crc_word-loop-left-preserved-goal {𝓁}
-crc_word-loop-left-preserved known = (grind, grind (bits_next known.loop-left.left known.loop-left.c))
+crc_word-loop-left-preserved known =
+    (grind, grind (bytes_next known.loop-left.left known.loop-left.c, known.requires (known.loop-left.c % 256) omega, get_elem?-eq-get_or))
 
 pub crc_word-returns {𝓁} : crc_word-returns-goal {𝓁}
 unfolding crc_word crc_bits
 crc_word-returns known = grind
+
+pub crc_more-loop-i-preserved {𝓁} : crc_more-loop-i-preserved-goal {𝓁}
+crc_more-loop-i-preserved known = grind (get_or-set-ne, get_or-set_same)
 
 pub crc_more-loop-word-preserved {𝓁} : crc_more-loop-word-preserved-goal {𝓁}
 unfolding crc_words

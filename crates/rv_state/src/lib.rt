@@ -544,14 +544,29 @@ pub fn rate_is(source: u64, ratio: u64, crystal: u64, khz: u64) -> bool
 pub const CRC_START: u64 = 0xffff_ffff;
 const CRC_POLYNOMIAL: u64 = 0x82f6_3b78;
 
-/// The checksum so far, with one more word. It is that of the word's eight bytes, the lowest first.
-fn crc_word(crc: u64, word: u64) -> u64
+/// What eight steps of the checksum make of a byte.
+fn crc_byte(b: u64) -> u64
+    ensures { result ≡ specs.crc_bits 8 b }
+{
+    let mut c = b;
+    let mut left: u64 = 8;
+    while left > 0 {
+        c = if c % 2 == 1 { c / 2 ^ CRC_POLYNOMIAL } else { c / 2 };
+        left -= 1;
+    }
+    c
+}
+
+/// The checksum so far, with one more word. It is that of the word's eight bytes, the lowest first. The table says what
+/// becomes of each byte, so that this takes eight steps and not 64: a suspended machine's whole memory goes through here.
+fn crc_word(table: &[u64; 256], crc: u64, word: u64) -> u64
+    requires { (i : ℕ) → i < 256 → specs.at table.now i ≡ specs.crc_bits 8 i }
     ensures { result ≡ specs.crc_word crc word }
 {
     let mut c = crc ^ word;
-    let mut left: u64 = 64;
+    let mut left: u64 = 8;
     while left > 0 {
-        c = if c % 2 == 1 { c / 2 ^ CRC_POLYNOMIAL } else { c / 2 };
+        c = c / 256 ^ table[(c % 256) as usize];
         left -= 1;
     }
     c % 0x1_0000_0000
@@ -561,9 +576,15 @@ fn crc_word(crc: u64, word: u64) -> u64
 pub fn crc_more(crc: u64, words: &[u64]) -> u64
     ensures { result ≡ specs.crc_words words.now crc }
 {
+    let mut table = [0u64; 256];
+    let mut i: u64 = 0;
+    while i < 256 {
+        table[i as usize] = crc_byte(i);
+        i += 1;
+    }
     let mut c = crc;
     for word in words {
-        c = crc_word(c, *word);
+        c = crc_word(&table, c, *word);
     }
     c
 }
