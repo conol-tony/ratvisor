@@ -45,7 +45,10 @@ void t_disk_set(void *hw, void *disks, u64 vm, u64 what);
 u64 t_job(void *shell, u64 which);
 u64 t_admit(void *shell, u64 kind, u64 source, u64 target, u64 all);
 u64 t_report(void *shell, u64 generation, u64 what, u64 bytes);
-u64 t_job_step(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u64 *sixes);
+u64 t_job_step(void *hw, u64 *config, u64 *layout, void *shell, void *disks, void *turns, u64 *fours, u64 *sixes);
+static u64 step_config[128]; static void *step_turns;                 /* for the kinds that need a machine to stand still */
+#define t_job_step(hw, layout, shell, disks, fours, sixes) t_job_step(hw, step_config, layout, shell, disks, step_turns, fours, sixes)
+u64 t_hold(void *shell, u64 what, u64 vm);
 void t_pending(void *shell, u8 yes);
 u64 t_vm(void *shell, u64 vm, u64 which);
 void t_vm_set(void *shell, u64 vm, u64 what);
@@ -512,6 +515,7 @@ void calls(void *hw, u64 *layout, void *ap, void *turns, void *disks) {
             kept[s][0] = 0x1111 * (k + 1); kept[s][5] = ones; kept[s][13 + 3] = 0xffff00001f80ull; kept[s][13 + 40] = 0x5ec7e7 + k; } \
         own[2] = 2; own[3] = 1; is("it is asked", PK(ASK, job), 1); AP(0, 0, 0); is("and stands still", PK(IS, job), 1); is("the cut", PK(CUT, job), 1); } while (0)
     for (int i = 0; i < 512; i++) other_p[i] = p[i] = AP(5, i, 0);
+    AP(10, 0, 0);                                                     /* it says of what kind it is */
     BEGAN(5);
     cpus[8] = 0; cpus[9] = 1ull << 7;                                 /* an interrupt that was posted just before the cut */
     is("no part comes before the profile", (mail1[9] = 1, mail1[7]++, mail[14] = 1 + 65536, AP(0, 0, 0), mail1[10]), 2); is("which is answered", mail1[8], mail1[7]);
@@ -585,6 +589,51 @@ void calls(void *hw, u64 *layout, void *ap, void *turns, void *disks) {
     is("it stops", R(STOP, 0, 0), 1); is("nothing is asked any more", mail[1] || mail1[1] || mail1[0], 0);
     for (int i = 0; i < 64; i++) own[i] = shared_words[t_place(0, vm, i)] = 0; for (int i = 0; i < 512; i++) cpus[i] = 0;
     for (int i = 0; i < 256; i++) mail[i] = mail1[i] = 0; shared_words[0] = shared_words[512] = 0; vm_ranges[vm * 2] = vm_ranges[vm * 2 + 1] = 0;
+    for (int k = 0; k < 2; k++) for (int i = 0; i < 32; i++) SET(FIRST + k, i, 0);
+
+    put("a copy has its room before the machine stands still\n");
+    u64 *own2 = &shared_words[24576 + other * 64], *cpus2 = &shared_words[45568 + other * 512], *held = &shared_words[t_place(1, 0, 11)], kind = shared_words[1536];
+    #define R2(what, k, job) t_record(hw, layout, what, p, r, other, k, job)
+    enum { ONLY_ROOM = 5, WAIT = 6, ASIDE = 7 };
+    is("the processor said of what kind it is", kind != 0, 1);
+    shared_words[512] = 1;                                            /* and that it is here */
+    shared_words[1536] = kind + 1; is("places on another kind are none", R2(ONLY_ROOM, 2, 5), 5); is("which stop ends", R2(STOP, 0, 0), 1); is("nothing is held", held[0] || held[1] || held[5], 0);
+    shared_words[1536] = kind; for (int i = 0; i < 15; i++) given_words[i] = 77; is("one place is too few", R2(ONLY_ROOM, 2, 5), 2); is("stopped", R2(STOP, 0, 0), 1); for (int i = 0; i < 16; i++) given_words[i] = 0;
+    for (int k = 0; k < 2; k++) given_words[FIRST + k] = order[k];
+    is("room", R2(ONLY_ROOM, 2, 5), 0); is("for this job", held[0], 5); is("for this one", held[1], other + 1); is("it is closed", shared_words[t_place(0, other, 49)], 5);
+    u64 at0 = held[5] % 65536 - 1, at1 = held[5] / 65536 % 65536 - 1; is("the places are apart, and nobody's", at0 != at1 && at0 < 16 && at1 < 16 && !given_words[at0] && !given_words[at1], 1);
+    is("no mailbox has a word of it", mail[0] || mail1[0], 0); is("nothing else has room", t_record(hw, layout, ONLY_ROOM, p, r, 11, 1, 6), 3); given_words[FIRST] = given_words[SECOND] = 0;
+    BEGAN(5); is("no other job parks", t_park(hw, turns, disks, ASK, other, 6), 0);
+    is("nobody waits for a record while its mailbox is the machine's", R2(WAIT, 1, 5), 0); is("whose job it is", mail1[0] == 5 && mail1[2] == vm + 1 && mail1[1] == 1, 1);
+    is("not before the cut's job", R(ASIDE, 1, 6), 0); is("nor another machine's", R2(ASIDE, 1, 5), 0);
+    is("out", R(OUT, 1, 5), 1); for (int i = 0; i < 1024; i++) again[i] = r[i];
+    is("and the same again", R(OUT, 1, 5), 1); bad = 0; for (int i = 0; i < 1024; i++) bad += r[i] != again[i]; is("words that differ", bad, 0);
+    slow = NEVER; is("one that is silent", R(OUT, 1, 5), 0); is("is not set aside", R(ASIDE, 1, 5), 0); is("nor is a place told to wait", R2(WAIT, 1, 5), 0); slow = 0; AP(0, 0, 0);
+    is("set aside", R(ASIDE, 1, 5), 1); is("where it is parked", held[21] / 65536 % 65536, SECOND + 1); is("whose", held[3], vm + 1); is("once", R(ASIDE, 1, 5), 0);
+    is("its mailbox is the copy's", R2(WAIT, 1, 5), 1);
+    for (int i = 0; i < 1024; i++) r[i] = again[i];                   /* as it was given before the silence */
+    is("in", R2(IN, 1, 5), 1); is("parked where it was held", WORD(at1, 24), 5); is("the machine still is", WORD(SECOND, 24), 5);
+    PK(GO, 5); is("which does not go on before the copy", given_words[SECOND], 0);
+    R2(WHEN, t_park(hw, turns, disks, 6, vm, 0), 5); t_park(hw, turns, disks, GO, other, 5); is("nor the copy without all of its processors", given_words[at1], 0);
+    /* What happens when it is given up here: the copy first, and then the machine goes on from where it is noted. */
+    is("the copy is stopped", R2(STOP, 0, 0), 1); is("its place is scrubbed", WORD(at1, 24) || kept[at1][0], 0); is("nothing is held", held[0] || held[1] || held[5], 0); is("the machine is still noted", held[3], vm + 1);
+    is("nobody else has room", t_record(hw, layout, ONLY_ROOM, p, r, 11, 1, 6), 3);
+    PK(GO, 5); is("both go on where they were", given_words[FIRST] == order[0] && given_words[SECOND] == order[1], 1); AP(0, 0, 0); is("which they say", PK(GOES, 5), 1);
+    is("with what they had", kept[SECOND][0], 0x2222); is("nothing is noted", held[2] || held[3] || held[21], 0);
+    is("the first has the clock that the other has", WORD(FIRST, 12) == WORD(SECOND, 12) && WORD(FIRST, 12) == shared_words[t_place(0, vm, 48)], 1);
+    for (int k = 0; k < 2; k++) taken_words[FIRST + k] = given_words[FIRST + k] = 0;
+    is("it stops", R(STOP, 0, 0), 1); for (int k = 0; k < 2; k++) for (int i = 0; i < 32; i++) SET(FIRST + k, i, 0);
+
+    put("a machine that is stopped while it is noted\n");
+    for (int k = 0; k < 2; k++) given_words[FIRST + k] = order[k]; is("room", R2(ONLY_ROOM, 2, 7), 0); BEGAN(7); cpus[8] = 0;
+    is("out", R(OUT, 1, 7), 1); is("aside", R(ASIDE, 1, 7), 1); is("its mailbox is the copy's", R2(WAIT, 1, 7), 1);
+    is("it does not stop while another has its mailbox", R(STOP, 0, 0), 0); is("and is closed", shared_words[t_place(0, vm, 49)], 7); is("with what it kept", WORD(SECOND, 24), 7);
+    is("the copy goes", R2(STOP, 0, 0), 1); PK(GO, 7); is("but the machine, whose power went, does not go on", given_words[FIRST] || given_words[SECOND], 0);
+    is("and the machine", R(STOP, 0, 0), 1); is("the place is scrubbed", WORD(SECOND, 24) || kept[SECOND][0], 0); is("nothing is noted", held[2] || held[3] || held[21], 0);
+    PK(GO, 7); is("it never goes on", given_words[FIRST] || given_words[SECOND], 0);
+    for (int k = 0; k < 2; k++) for (int i = 0; i < 32; i++) SET(FIRST + k, i, 0);
+    for (int i = 0; i < 64; i++) own[i] = own2[i] = shared_words[t_place(0, vm, i)] = shared_words[t_place(0, other, i)] = 0; for (int i = 0; i < 512; i++) cpus[i] = cpus2[i] = 0;
+    for (int i = 0; i < 256; i++) mail[i] = mail1[i] = 0; shared_words[0] = shared_words[512] = shared_words[1536] = 0; vm_ranges[vm * 2] = vm_ranges[vm * 2 + 1] = vm_ranges[other * 2] = vm_ranges[other * 2 + 1] = 0;
     ap_is = 0; me_is = 0;
 }
 /* The shared words have room for as many as the code may use, and no two of the new places are the same. */
@@ -944,6 +993,31 @@ static void sees(void) {
     if (answers) shared_words[512 + 1] = 1;                            /* CPU_AT: idle, and no more the firmware's */
     else for (int slot = 0; slot < 16; slot++) taken_words[16 + slot] = given_words[16 + slot];
 }
+/* What the parking has of a place is not the shell's to write, nor a held place its to let go while a job has the machine there. */
+static void kept_places(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u64 *sixes) {
+    const u64 vm = 1; u64 bad = 0;
+    #define SETTLE() t_settle(hw, shell, disks, fours, sixes)
+    put("a place that a job has\n");
+    is("two is stopped", t_vm(shell, vm, 0), 1); SETTLE();
+    for (int i = 1; i < 64; i++) *owner(vm, i) = 0xabc000 + i;
+    *owner(vm, 0) = 0; t_owner_set(shell, vm, t_vm(shell, vm, 3) + 1); SETTLE(); /* another owner, as far as what is noted of the place goes */
+    for (int i = 48; i < 64; i++) bad += *owner(vm, i) != (u64)(0xabc000 + i);
+    is("words of the parking that a new owner's took", bad, 0); is("the number is the new one's", *owner(vm, 0), t_vm(shell, vm, 3));
+    bad = 0; for (int i = 14; i < 16; i++) bad += *owner(vm, i) != 0; bad += *owner(vm, 3) != 0 || *owner(vm, 10) != 0;
+    is("words of the one before that are left", bad, 0);
+    for (int i = 48; i < 64; i++) *owner(vm, i) = 0;
+    t_hold(shell, 2, vm); is("held", t_hold(shell, 0, vm), 1); is("a job of a kind that has it", t_admit(shell, FORK, 0, vm + 1, 0), 1);
+    for (int i = 0; i < 3; i++) SETTLE();
+    is("it stays held, though nothing runs there", t_hold(shell, 0, vm), 1); is("and shut", t_gate(hw, shell, vm, 0), 0);
+    t_vm_set(shell, vm, 2); for (int i = 0; i < 3; i++) SETTLE();         /* the table says that it runs */
+    is("nor is it opened when it counts as running", t_hold(shell, 0, vm) == 1 && t_gate(hw, shell, vm, 0) == 0, 1);
+    t_hold(shell, 3, vm); SETTLE(); is("not even when it was let go", t_gate(hw, shell, vm, 0), 0); t_vm_set(shell, vm, 1); t_hold(shell, 2, vm);
+    t_hold(shell, 2, 2); SETTLE(); is("another place is let go", t_hold(shell, 0, 2), 0);
+    t_report(shell, t_job(shell, 0), NO_ANSWER, 0); is("it is blocked", t_job(shell, 2), 12); SETTLE(); is("and still held", t_hold(shell, 0, vm), 1);
+    t_report(shell, t_job(shell, 0), AGAIN, 0); lasts = 0; TYPE("vm cancel"); is("it goes back", said("the job goes back"), 1); SETTLE(); is("held until that is over", t_hold(shell, 0, vm), 1);
+    is("all is undone", t_report(shell, t_job(shell, 0), ALL_UNDONE, 0), 1); is("no job", t_job(shell, 1), 0);
+    SETTLE(); is("then it is let go", t_hold(shell, 0, vm), 0);
+}
 static void starts(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u64 *sixes) {
     const u64 vm = 1; u64 count = cpu_count[0], at = shared_words[512 + 1], was = t_vm(shell, vm, 3), gate = t_gate(hw, shell, vm, 0);
     #define STEP(line) do { TYPE(line); t_settle(hw, shell, disks, fours, sixes); } while (0)
@@ -1135,7 +1209,8 @@ void script(void *hw, u64 *layout, void *turns, void *disks, void *shell, u64 *f
     identity(hw);
     owners(hw);
     places(); new_place(hw, layout); parking(hw, turns, disks);
-    one_job(hw, layout, shell, disks, fours, sixes);
+    step_turns = turns; one_job(hw, layout, shell, disks, fours, sixes);
+    kept_places(hw, layout, shell, disks, fours, sixes);
     job_holds(hw, layout, shell, disks, fours, sixes);
     unsettled(hw, layout, shell, disks, fours, sixes);
     placed(hw, layout, shell, disks, fours, sixes);
