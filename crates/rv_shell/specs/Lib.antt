@@ -1362,6 +1362,7 @@ Attended old new =
   × (new.screen ≡ old.screen)
   × (new.job ≡ old.job)
   × (new.posted ≡ old.posted)
+  × (new.task ≡ old.task)
 
 -- Every field of `Shell` except `told` is unchanged.
 abbrev pub ShellKept : Shell → Shell → Type 0
@@ -1997,7 +1998,7 @@ at_phase j = cond (eqb j.phase 12) j.stuck j.phase
 unfoldable pub Ready : (ℕ → ℕ) → Job → Task → Type 0
 Ready s job task = (job.kind ≡ 2) ⊎ (job.kind ≡ 3) → task.why ≡ 0
   → (1 ≤ job.phase → job.phase < 11 → OfLoad job.kind job.phase × Known s job.phase job.done job.all task)
-    × (job.phase ≡ 12 → 6 ≤ job.stuck → job.stuck ≢ 11 → OfLoad job.kind job.stuck × Known s job.stuck job.done job.all task)
+    × (job.phase ≡ 12 → (job.stuck ≢ 2) × (6 ≤ job.stuck → job.stuck ≢ 11 → OfLoad job.kind job.stuck × Known s job.stuck job.done job.all task))
 
 -- What it knows when a step is over, and before that is counted: `what` is what the step says of it.
 unfoldable pub Reported : (ℕ → ℕ) → ℕ → Job → Task → Type 0
@@ -2006,12 +2007,15 @@ Reported s what job task = (job.kind ≡ 2) ⊎ (job.kind ≡ 3) → task.why �
         × (what ≡ 0 → (job.phase ≡ 5) × Known s job.phase (job.done + 131072) job.all task)
         × (what ≡ 1 → Known s (next_phase job.kind job.phase) job.done job.all task × (job.phase ≡ 5 → job.done ≡ job.all))
         × (what ≢ 0 → what ≢ 1 → (what ≢ 2) ⊎ (6 ≤ job.phase) → Known s job.phase job.done job.all task))
-    × (job.phase ≡ 12 → 6 ≤ job.stuck → job.stuck ≢ 11 → OfLoad job.kind job.stuck × Known s job.stuck job.done job.all task)
+    × (job.phase ≡ 12 → (what ≡ 3 → 6 ≤ job.stuck) × (6 ≤ job.stuck → job.stuck ≢ 11 → OfLoad job.kind job.stuck × Known s job.stuck job.done job.all task))
 
 -- And so it is known from one turn to the next: nobody else changes the job or its task, and if the machine in its place is not the one any more that it was admitted for,
--- then it is taken back. It has no other machine.
+-- then it is taken back. It has no other machine, and never holds one.
+abbrev pub Alone : Job → Type 0
+Alone job = (job.source ≡ 0) × (job.source_owner ≡ 0) × (job.phase ≢ 2) × (job.stuck ≢ 2)
+
 unfoldable pub JobKnows : (ℕ → ℕ) → Vms → Job → Task → Type 0
-JobKnows s v job task = ((job.kind ≡ 2) ⊎ (job.kind ≡ 3) → (job.source ≡ 0) × (job.source_owner ≡ 0)) × (owner_of v job.target ≡ job.target_owner → Ready s job task)
+JobKnows s v job task = ((job.kind ≡ 2) ⊎ (job.kind ≡ 3) → Alone job) × (owner_of v job.target ≡ job.target_owner → Ready s job task)
 
 abbrev pub Admitted : Job → Job → Vms → ℕ → ℕ → ℕ → ℕ → Type 0
 Admitted old new v kind source target all =
@@ -2031,7 +2035,7 @@ Early j = (j.kind ≢ 0) × (j.cancel ≡ 0)
 
 abbrev pub Cancelled : Job → Job → Type 0
 Cancelled old new = (new.generation ≡ old.generation + 1) × (new.cancel ≡ 1) × (new.kind ≡ old.kind)
-  × ((old.phase ≢ 12 → new.phase ≡ 11) × (old.phase ≡ 12 → (new.phase ≡ 12) × (new.stuck ≡ 11)))
+  × ((old.phase ≢ 12 → (new.phase ≡ 11) × (new.stuck ≡ old.stuck)) × (old.phase ≡ 12 → (new.phase ≡ 12) × (new.stuck ≡ 11)))
   × (new.source ≡ old.source) × (new.target ≡ old.target) × (new.source_owner ≡ old.source_owner) × (new.target_owner ≡ old.target_owner)
   × (new.done ≡ old.done) × (new.all ≡ old.all)
 

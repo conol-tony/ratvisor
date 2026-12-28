@@ -2360,6 +2360,7 @@ fn follow_machines(hw: &mut Hw, layout: &Layout, bank: &Bank, vms: &mut Vms, gon
     ensures pool { specs.SamePool vms.old vms.new }
     ensures followed { result ≡ true → (slot : ℕ) → slot < 64 → specs.RowFollowed bank.now vms.new slot }
     ensures running { (slot : ℕ) → slot < 64 → get_or vms.old.state slot 0 ≡ 2 → get_or vms.new.state slot 0 ≡ 2 }
+    ensures starts { (slot : ℕ) → slot < 64 → get_or vms.new.state slot 0 ≡ 2 → get_or vms.old.state slot 0 ≡ 2 }
     ensures gone { (gone.new ≤ 64) × (gone.new < 64 → get_or vms.new.state gone.new 0 ≡ 0) }
     ensures only { (slot : ℕ) → slot < 64 → get_or vms.old.state slot 0 ≢ 0 → get_or vms.new.state slot 0 ≡ 0 → slot ≡ gone.new }
 {
@@ -2471,6 +2472,8 @@ fn follow_inventory(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut
     ensures decoded { result ≡ true → specs.GraphDecoded disks.new.volumes.work.old.graph shell.new.wires.graph }
     ensures closed { result ≡ false → disks.new.volumes.mounted ≡ false }
     ensures running { (i : ℕ) → i < 64 → get_or shell.old.vms.state i 0 ≡ 2 → get_or shell.new.vms.state i 0 ≡ 2 }
+    ensures graph { disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph }
+    ensures starts { (i : ℕ) → i < 64 → get_or shell.new.vms.state i 0 ≡ 2 → get_or shell.old.vms.state i 0 ≡ 2 }
     ensures gone { specs.Disconnected shell.old.vms shell.new.vms fours.new sixes.new }
     ensures connections { specs.StaysConnected shell.new.vms fours.old fours.new sixes.old sixes.new }
 {
@@ -2526,6 +2529,7 @@ fn bring_in(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, 
           → (result ≡ false) × (shell.new.vms ≡ shell.old.vms) × (disks.new.of ≡ disks.old.of)
     }
     ensures running { (i : ℕ) → i < 64 → get_or shell.old.vms.state i 0 ≡ 2 → get_or shell.new.vms.state i 0 ≡ 2 }
+    ensures starts { (i : ℕ) → i < 64 → get_or shell.new.vms.state i 0 ≡ 2 → get_or shell.old.vms.state i 0 ≡ 2 }
     ensures gone { specs.Disconnected shell.old.vms shell.new.vms fours.new sixes.new }
     ensures connections { specs.StaysConnected shell.new.vms fours.old fours.new sixes.old sixes.new }
 {
@@ -5082,16 +5086,20 @@ pub fn job_report(job: &mut Job, vms: &Vms, report: &Report) -> bool
     }
     // What it is after that, for each thing that is said of it.
     ensures on {
-        result ≡ true → job.old.phase < 11 → report.now.what ≡ 1 → (job.new.kind ≡ 0) ⊎ (specs.next_phase job.old.kind job.old.phase ≢ 0) × (job.new ≡ record job.old { phase = specs.next_phase job.old.kind job.old.phase })
+        result ≡ true → job.old.phase < 11 → report.now.what ≡ 1 → (job.new.kind ≡ 0) × (job.new.phase ≡ 0) ⊎ (specs.next_phase job.old.kind job.old.phase ≢ 0) × (job.new ≡ record job.old { phase = specs.next_phase job.old.kind job.old.phase })
     }
     ensures counts { result ≡ true → job.old.phase < 11 → report.now.what ≡ 0 → job.new ≡ record job.old { done = job.old.done + report.now.bytes } }
     ensures waits { result ≡ true → job.old.phase < 12 → report.now.what ≡ 2 → job.new ≡ record job.old { phase = 12; stuck = job.old.phase } }
-    ensures wakes { result ≡ true → job.old.phase ≡ 12 → job.new ≡ record job.old { phase = job.old.stuck; stuck = 0 } }
+    ensures wakes { result ≡ true → job.old.phase ≡ 12 → (report.now.what ≡ 3) × (job.new ≡ record job.old { phase = job.old.stuck; stuck = 0 }) }
+    ensures undone { result ≡ true → job.old.phase ≡ 11 → report.now.what ≢ 2 → job.new.kind ≡ 0 }
+    ensures begun { result ≡ true → (1 ≤ job.old.phase) × (job.old.phase ≤ 12) }
+    ensures stays { job.new.kind ≢ 0 → job.new ≡ record job.old { phase = job.new.phase; stuck = job.new.stuck; done = job.new.done } }
     ensures says { result ≡ true → job.old.phase < 11 → report.now.what ≤ 2 }
     // And it is taken, if the machines are the ones of the job, and all was copied where the drive is to have it.
     ensures taken {
         1 ≤ job.old.phase → job.old.phase < 11 → job.old.kind ≢ 0 → report.now.generation ≡ job.old.generation → specs.OwnersAre vms.now job.old
           → (report.now.what ≡ 0 → job.old.phase ≡ 5 → 1 ≤ report.now.bytes → report.now.bytes ≤ 131072 → job.old.done + report.now.bytes ≤ job.old.all → result ≡ true)
+            × (report.now.what ≡ 2 → result ≡ true)
             × (report.now.what ≡ 1 → (specs.next_phase job.old.kind job.old.phase ≢ 0) ⊎ (6 ≤ job.old.phase)
                 → (6 ≤ job.old.phase) ⊎ (specs.next_phase job.old.kind job.old.phase < 6) ⊎ (job.old.done ≡ job.old.all) × (specs.next_phase job.old.kind job.old.phase ≡ 6) → result ≡ true)
     }
@@ -5162,7 +5170,8 @@ pub fn job_report(job: &mut Job, vms: &Vms, report: &Report) -> bool
 fn lose_owner(job: &mut Job)
     ensures { job.old.kind ≢ 0 → job.old.phase < 6 → job.new.phase ≢ 6 }
     // It goes back, or stays where it was to be given up; and it does not go on.
-    ensures back { job.old.kind ≢ 0 → 1 ≤ job.old.phase → job.old.phase < 6 → (job.new.phase ≡ 11) ⊎ (job.new.phase ≡ 12) × (job.new.stuck < 6) }
+    ensures back { job.old.kind ≢ 0 → job.old.phase < 6 → (job.new.phase ≡ 0) ⊎ (job.new.phase ≡ 11) ⊎ (job.new.phase ≡ 12) × (job.new.stuck ≡ job.old.phase) }
+    ensures off { job.old.phase ≢ 2 → job.old.stuck ≢ 2 → (job.new.phase ≢ 2) × (job.new.stuck ≢ 2) }
     ensures sources { (job.new.source ≡ job.old.source) × (job.new.source_owner ≡ job.old.source_owner) }
     ensures kept { job.new.kind ≡ job.old.kind }
 {
@@ -5542,6 +5551,7 @@ fn fork_place(hw: &mut Hw, config: &Config, layout: &Layout, vms: &mut Vms, job:
     ensures same { (i : ℕ) → get_or vms.old.state i 0 ≢ 0 → get_or vms.new.state i 0 ≡ get_or vms.old.state i 0 }
     ensures others { (i : ℕ) → i < 64 → i ≢ task.old.plan.slot % 64 → get_or vms.new.state i 0 ≡ get_or vms.old.state i 0 }
     ensures job { (job.new ≡ record job.old { target_owner = job.new.target_owner }) × (task.new.kind ≡ task.old.kind) × (task.new.plan ≡ task.old.plan) }
+    ensures why { task.new.why ≡ task.old.why }
     ensures enters { get_or vms.new.state (task.old.plan.slot % 64) 0 ≡ 2 → get_or vms.old.state (task.old.plan.slot % 64) 0 ≡ 2 }
 {
     let from = (task.source % 64) as usize;
@@ -5576,6 +5586,7 @@ fn fork_first(hw: &mut Hw, config: &Config, layout: &Layout, trial: &mut Graph, 
     ensures job { (job.new ≡ record job.old { target_owner = job.new.target_owner }) × (task.new.kind ≡ task.old.kind) }
     ensures enters { get_or vms.new.state (task.old.plan.slot % 64) 0 ≡ 2 → get_or vms.old.state (task.old.plan.slot % 64) 0 ≡ 2 }
     // Its guest said that it can be copied, for the question that was asked last: only then it is held.
+    ensures why { task.new.why ≡ task.old.why }
     ensures ready { result ≡ 0 → specs.Heard task.new (task.new.source % 64) 1 }
 {
     let source = task.source % 64;
@@ -5678,6 +5689,7 @@ fn fork_undo(hw: &mut Hw, vms: &mut Vms, wires: &mut Wires, job: &mut Job, task:
     ensures same { (i : ℕ) → i < 64 → i ≢ task.old.plan.slot % 64 → get_or vms.new.state i 0 ≡ get_or vms.old.state i 0 }
     ensures its { get_or vms.old.state (task.old.plan.slot % 64) 0 ≢ 0 → get_or vms.new.state (task.old.plan.slot % 64) 0 ≢ 0 }
     ensures job { (job.new ≡ record job.old { target_owner = job.new.target_owner }) × (task.new.kind ≡ task.old.kind) × (task.new.plan ≡ task.old.plan) }
+    ensures why { task.new.why ≡ task.old.why }
     ensures graph { wires.new.graph ≡ wires.old.graph }
     ensures shut {
         ((specs.gate wires.new (task.old.plan.slot % 64)).stage ≡ 0) ⊎ (specs.gate wires.new (task.old.plan.slot % 64) ≡ specs.gate wires.old (task.old.plan.slot % 64))
@@ -5786,6 +5798,7 @@ fn fork_step(hw: &mut Hw, config: &Config, layout: &Layout, trial: &mut Graph, v
     ensures same { (i : ℕ) → i < 64 → i ≢ task.old.plan.slot % 64 → get_or vms.new.state i 0 ≡ get_or vms.old.state i 0 }
     ensures its { get_or vms.old.state (task.old.plan.slot % 64) 0 ≢ 0 → get_or vms.new.state (task.old.plan.slot % 64) 0 ≢ 0 }
     ensures job { (job.new ≡ record job.old { target_owner = job.new.target_owner }) × (task.new.kind ≡ task.old.kind) }
+    ensures why { task.new.why ≡ task.old.why }
     ensures graph { wires.new.graph ≡ wires.old.graph }
     ensures shut {
         phase ≢ 10 → ((specs.gate wires.new (task.old.plan.slot % 64)).stage ≢ 2) ⊎ (specs.gate wires.new (task.old.plan.slot % 64) ≡ specs.gate wires.old (task.old.plan.slot % 64))
@@ -5802,7 +5815,7 @@ fn fork_step(hw: &mut Hw, config: &Config, layout: &Layout, trial: &mut Graph, v
           → (get_or vms.old.state (task.old.plan.slot % 64) 0 ≡ 2)
             ⊎ (disks.old.volumes.mounted ≡ true) × (get_or disks.old.volumes.work.old.graph (64 + task.old.plan.slot % 64 * 64) 0 ≡ task.old.plan.machine)
     }
-    ensures made { phase ≡ 6 → task.old.why ≡ 0 → result ≡ 0 → specs.CopyOf disks.new.volumes.work.old.graph (task.new.plan.slot % 64) (task.new.source % 64) task.new.plan.machine }
+    ensures made { phase ≡ 6 → task.new.why ≡ 0 → result ≡ 0 → specs.CopyOf disks.new.volumes.work.old.graph (task.new.plan.slot % 64) (task.new.source % 64) task.new.plan.machine }
     ensures others { (i : ℕ) → i < 64 → i ≢ task.old.plan.slot % 64 → specs.gate wires.new i ≡ specs.gate wires.old i }
 {
     if phase == 1 {
@@ -7230,7 +7243,7 @@ fn load_step(hw: &mut Hw, config: &Config, layout: &Layout, trial: &mut Graph, v
           → (get_or vms.old.state (task.old.plan.slot % 64) 0 ≡ 2)
             ⊎ (disks.old.volumes.mounted ≡ true) × specs.GoesOn disks.old.volumes.work.old.graph task.old
     }
-    ensures used { phase ≡ 6 → result ≡ 0 → task.old.why ≡ 0 → specs.GoesOn disks.new.volumes.work.old.graph task.new }
+    ensures used { phase ≡ 6 → result ≡ 0 → task.new.why ≡ 0 → specs.GoesOn disks.new.volumes.work.old.graph task.new }
     // The image that a restore is of stays as it is.
     ensures image {
         phase ≡ 6 → result ≡ 0 → task.old.kind ≢ 2 → task.old.why ≡ 0 → (a : ℕ) → specs.ImageAt disks.old.volumes.work.old.graph task.old.image.id a
@@ -7346,6 +7359,7 @@ fn fork_lost(vms: &Vms, job: &mut Job, task: &mut Task)
           × (task.new ≡ record task.old { why = task.new.why })
     }
     ensures why { task.old.why ≡ 0 → task.new.why ≡ 0 → specs.owner_of vms.now job.old.target ≡ job.old.target_owner }
+    ensures stays { task.new.why ≡ 0 → task.old.why ≡ 0 }
     ensures now { specs.OwnersAre vms.now job.new }
 {
     let copy = owner_now(vms, job.target);
@@ -7381,7 +7395,7 @@ fn any_step(hw: &mut Hw, config: &Config, layout: &Layout, trial: &mut Graph, vm
     ensures its { get_or vms.old.state (task.old.plan.slot % 64) 0 ≢ 0 → get_or vms.new.state (task.old.plan.slot % 64) 0 ≢ 0 }
     ensures job { (job.new ≡ record job.old { source_owner = job.new.source_owner; target_owner = job.new.target_owner }) × (task.new.kind ≡ task.old.kind) }
     // **After its publication a job goes on as one that is published only if the inventory that the drive took has it.**
-    ensures has { phase ≡ 6 → result ≡ 0 → task.old.kind ≡ job.old.kind → task.old.why ≡ 0 → specs.Published job.old.kind disks.new.volumes.work.old.graph task.new }
+    ensures has { phase ≡ 6 → result ≡ 0 → task.old.kind ≡ job.old.kind → task.new.why ≡ 0 → specs.Published job.old.kind disks.new.volumes.work.old.graph task.new }
     // A machine comes to run by a step only if the drive had it as one that runs, or as this very copy, and nothing was refused before.
     ensures enters {
         get_or vms.new.state (task.old.plan.slot % 64) 0 ≡ 2
@@ -7397,7 +7411,8 @@ fn any_step(hw: &mut Hw, config: &Config, layout: &Layout, trial: &mut Graph, vm
             × (result ≡ 0 → specs.Known s (specs.next_phase job.old.kind phase) job.old.done job.old.all task.new × (phase ≡ 5 → job.old.done ≡ job.old.all))
             × (result ≡ 0 → phase ≡ 9 → specs.Known s phase job.old.done job.old.all task.new)
     }
-    ensures why { (job.old.kind ≡ 2) ⊎ (job.old.kind ≡ 3) → task.new.why ≡ task.old.why }
+    // Only a save forgets why it was refused, if the drive has the image after all.
+    ensures why { job.old.kind ≢ 1 → task.new.why ≡ task.old.why }
     ensures still { (job.old.kind ≡ 2) ⊎ (job.old.kind ≡ 3) → (job.new.source_owner ≡ job.old.source_owner) × (phase ≡ 5 → (vms.new ≡ vms.old) × (job.new ≡ job.old)) }
     // And one that is saved is stopped only if the drive has it as suspended, by this image.
     ensures retired {
@@ -7438,16 +7453,18 @@ fn fork_work(hw: &mut Hw, config: &Config, layout: &Layout, shell: &mut Shell, d
     }
     ensures kind { shell.new.job.kind ≡ shell.old.job.kind }
     ensures has {
-        shell.old.job.phase ≡ 6 → result ≡ 1 → shell.new.task.why ≡ 0 → shell.old.task.why ≡ 0
+        shell.old.job.phase ≡ 6 → result ≡ 1 → shell.new.task.why ≡ 0
           → specs.Published shell.old.job.kind disks.new.volumes.work.old.graph shell.new.task
     }
     ensures knows {
         (s : ℕ → ℕ) → specs.HasState disks.old.volumes shell.old.task.image.id s → specs.Ready s shell.old.job shell.old.task → specs.Reported s result shell.new.job shell.new.task
     }
+    ensures six { shell.old.job.phase ≡ 6 → shell.new.job.phase ≡ 6 }
+    ensures off { shell.old.job.phase ≢ 2 → shell.old.job.stuck ≢ 2 → (shell.new.job.phase ≢ 2) × (shell.new.job.stuck ≢ 2) }
     // And nothing of the table is another while the memory is read.
     ensures still {
         (shell.old.job.kind ≡ 2) ⊎ (shell.old.job.kind ≡ 3) → (shell.new.job.source ≡ shell.old.job.source) × (shell.new.job.source_owner ≡ shell.old.job.source_owner)
-          × (shell.new.job.phase ≡ 5 → (shell.new.vms ≡ shell.old.vms) × (shell.new.job.target ≡ shell.old.job.target) × (shell.new.job.target_owner ≡ shell.old.job.target_owner))
+          × (shell.new.job.phase ≡ 5 → (shell.old.job.phase ≡ 5) × (shell.new.vms ≡ shell.old.vms) × (shell.new.job.target ≡ shell.old.job.target) × (shell.new.job.target_owner ≡ shell.old.job.target_owner))
     }
     ensures enters {
         get_or shell.new.vms.state (shell.old.task.plan.slot % 64) 0 ≡ 2
@@ -7776,6 +7793,7 @@ fn wind_up(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, f
           × (shell.new.begun ≡ shell.old.begun) × (shell.new.screen ≡ shell.old.screen)
     }
     ensures running { (i : ℕ) → i < 64 → get_or shell.old.vms.state i 0 ≡ 2 → get_or shell.new.vms.state i 0 ≡ 2 }
+    ensures starts { (i : ℕ) → i < 64 → get_or shell.new.vms.state i 0 ≡ 2 → get_or shell.old.vms.state i 0 ≡ 2 }
     ensures gone { specs.Disconnected shell.old.vms shell.new.vms fours.new sixes.new }
     ensures connections { specs.StaysConnected shell.new.vms fours.old fours.new sixes.old sixes.new }
 {
@@ -7809,6 +7827,36 @@ fn job_does(hw: &mut Hw, config: &Config, layout: &Layout, shell: &mut Shell, di
         (i : ℕ) → i < 64 → (specs.has_steps shell.old.job.kind ≡ true → i ≢ shell.old.task.plan.slot % 64)
           → get_or shell.new.vms.state i 0 ≡ get_or shell.old.vms.state i 0
     }
+    // **What it knows of its state goes with it**, whatever becomes of its machine; and a step is counted only for the machine that it was made for.
+    ensures knows {
+        (s : ℕ → ℕ) → specs.HasState disks.old.volumes shell.old.task.image.id s → specs.JobKnows s shell.old.vms shell.old.job shell.old.task
+          → specs.Reported s result shell.new.job shell.new.task × ((shell.old.job.kind ≡ 2) ⊎ (shell.old.job.kind ≡ 3) → specs.Alone shell.new.job)
+    }
+    ensures kind { shell.new.job.kind ≡ shell.old.job.kind }
+    ensures six { shell.old.job.phase ≡ 6 → specs.has_steps shell.old.job.kind ≡ true → shell.new.job.phase ≡ 6 }
+    ensures owners {
+        result ≡ 0 → (shell.old.job.kind ≡ 2) ⊎ (shell.old.job.kind ≡ 3) → shell.new.job.phase ≡ 5 → specs.OwnersAre shell.new.vms shell.new.job
+    }
+    // **What the job does to a machine it does by what the drive has**: it goes on as published only with what was to be published (`Published`);
+    ensures has {
+        shell.old.job.phase ≡ 6 → result ≡ 1 → specs.has_steps shell.old.job.kind ≡ true → shell.new.task.why ≡ 0
+          → specs.Published shell.old.job.kind disks.new.volumes.work.old.graph shell.new.task
+    }
+    // its machine comes to run only in the phase after that, if nothing was refused, the machine is the one that the job was admitted for, and the drive had it as one that runs;
+    ensures enters {
+        specs.has_steps shell.old.job.kind ≡ true → get_or shell.new.vms.state (shell.old.task.plan.slot % 64) 0 ≡ 2
+          → (get_or shell.old.vms.state (shell.old.task.plan.slot % 64) 0 ≡ 2)
+            ⊎ (disks.old.volumes.mounted ≡ true) × (shell.old.task.why ≡ 0) × (specs.at_phase shell.old.job ≡ 9)
+                × (specs.owner_of shell.old.vms shell.old.job.target ≡ shell.old.job.target_owner)
+                × specs.Entered shell.old.job.kind disks.old.volumes.work.old.graph shell.old.task
+    }
+    // and one that is saved ceases to only when the drive had it as suspended by the image that was made.
+    ensures retired {
+        shell.old.job.kind ≡ 1 → get_or shell.old.vms.state (shell.old.task.plan.slot % 64) 0 ≡ 2
+          → (get_or shell.new.vms.state (shell.old.task.plan.slot % 64) 0 ≡ 2)
+            ⊎ (disks.old.volumes.mounted ≡ true) × (shell.old.task.why ≡ 0)
+                × specs.SuspendedBy disks.old.volumes.work.old.graph (shell.old.task.plan.slot % 64) shell.old.task.image.id
+    }
     ensures there { (i : ℕ) → i < 64 → get_or shell.old.vms.state i 0 ≢ 0 → get_or shell.new.vms.state i 0 ≢ 0 }
 {
     let forks = has_steps(shell.job.kind);
@@ -7839,6 +7887,11 @@ fn job_after(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks,
           × (shell.new.begun ≡ shell.old.begun) × (shell.new.screen ≡ shell.old.screen)
     }
     ensures running { (i : ℕ) → i < 64 → get_or shell.old.vms.state i 0 ≡ 2 → get_or shell.new.vms.state i 0 ≡ 2 }
+    // Nothing comes to run by it.
+    ensures starts { (i : ℕ) → i < 64 → get_or shell.new.vms.state i 0 ≡ 2 → get_or shell.old.vms.state i 0 ≡ 2 }
+    ensures graph { shell.old.job.kind ≢ 0 → disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph }
+    ensures still { shell.old.job.kind ≢ 0 → (moved ≡ false) ⊎ (shell.old.job.phase ≢ 9) → (disks.new ≡ disks.old) × (shell.new ≡ shell.old) }
+    ensures task { shell.old.job.kind ≢ 0 → (shell.new.task ≡ record shell.old.task { why = shell.new.task.why }) × (shell.new.task.why ≡ 0 → shell.old.task.why ≡ 0) }
     ensures gone { specs.Disconnected shell.old.vms shell.new.vms fours.new sixes.new }
     ensures connections { specs.StaysConnected shell.new.vms fours.old fours.new sixes.old sixes.new }
 {
@@ -7879,6 +7932,32 @@ pub fn job_step(hw: &mut Hw, config: &Config, layout: &Layout, shell: &mut Shell
     ensures running {
         (i : ℕ) → i < 64 → (specs.has_steps shell.old.job.kind ≡ true → i ≢ shell.old.task.plan.slot % 64)
           → get_or shell.old.vms.state i 0 ≡ 2 → get_or shell.new.vms.state i 0 ≡ 2
+    }
+    // **From one turn to the next** the job of a resume or a restore knows of its state what it knew before, and what this turn read; so in the phase in which its machine is
+    // entered it knows that all of the state has the checksums of its header, to the last word (`Loads`).
+    ensures knows {
+        (s : ℕ → ℕ) → specs.HasState disks.old.volumes shell.old.task.image.id s → specs.JobKnows s shell.old.vms shell.old.job shell.old.task
+          → specs.JobKnows s shell.new.vms shell.new.job shell.new.task
+    }
+    // **What the job does to a machine it does by what the drive has**: it goes on as published only with what was to be published (`Published`);
+    ensures has {
+        shell.old.job.phase ≡ 6 → 7 ≤ shell.new.job.phase → shell.new.job.phase ≤ 10 → specs.has_steps shell.old.job.kind ≡ true → shell.new.task.why ≡ 0
+          → specs.Published shell.old.job.kind disks.new.volumes.work.old.graph shell.new.task
+    }
+    // its machine comes to run only in the phase after that, if nothing was refused, the machine is the one that the job was admitted for, and the drive had it as one that runs;
+    ensures enters {
+        specs.has_steps shell.old.job.kind ≡ true → get_or shell.new.vms.state (shell.old.task.plan.slot % 64) 0 ≡ 2
+          → (get_or shell.old.vms.state (shell.old.task.plan.slot % 64) 0 ≡ 2)
+            ⊎ (disks.old.volumes.mounted ≡ true) × (shell.old.task.why ≡ 0) × (specs.at_phase shell.old.job ≡ 9)
+                × (specs.owner_of shell.old.vms shell.old.job.target ≡ shell.old.job.target_owner)
+                × specs.Entered shell.old.job.kind disks.old.volumes.work.old.graph shell.old.task
+    }
+    // and one that is saved ceases to only when the drive had it as suspended by the image that was made.
+    ensures retired {
+        shell.old.job.kind ≡ 1 → get_or shell.old.vms.state (shell.old.task.plan.slot % 64) 0 ≡ 2
+          → (get_or shell.new.vms.state (shell.old.task.plan.slot % 64) 0 ≡ 2)
+            ⊎ (disks.old.volumes.mounted ≡ true) × (shell.old.task.why ≡ 0)
+                × specs.SuspendedBy disks.old.volumes.work.old.graph (shell.old.task.plan.slot % 64) shell.old.task.image.id
     }
     ensures gone { specs.Disconnected shell.old.vms shell.new.vms fours.new sixes.new }
     ensures connections { specs.StaysConnected shell.new.vms fours.old fours.new sixes.old sixes.new }

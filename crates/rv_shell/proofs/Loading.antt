@@ -119,6 +119,7 @@ Following m0 v0 bank m v gone n = (ShareOnly m0 m × Good v × Named v × Linked
   × ((j : ℕ) → n ≤ j → get_or v.state j 0 ≡ get_or v0.state j 0)
   × (gone ≤ 64) × (gone < 64 → (gone < n) × (get_or v.state gone 0 ≡ 0))
   × ((j : ℕ) → j < 64 → get_or v0.state j 0 ≢ 0 → get_or v.state j 0 ≡ 0 → j ≡ gone)
+  × ((j : ℕ) → j < 64 → get_or v.state j 0 ≡ 2 → get_or v0.state j 0 ≡ 2)
 
 -- Nothing is to do for the machine in place `n`, or for the place without one.
 nothing_to_do : (m0 : Machine) (v0 : Vms) (bank : List ℕ) (m : Machine) (v : Vms) (gone n : ℕ) → Following m0 v0 bank m v gone n
@@ -126,7 +127,7 @@ nothing_to_do : (m0 : Machine) (v0 : Vms) (bank : List ℕ) (m : Machine) (v : V
 nothing_to_do m0 v0 bank m v gone n f here =
     ( f.0, f.1,
       (λ j lt lj. elim (ℕ_discrete j n) [ yes is ↦ subst (λ k. RowFollowed bank v k) (sym is) here | no ne ↦ f.2 j (omega (lt, ne)) lj ]),
-      f.3, (λ j le. f.4 j (omega le)), f.5, (λ lt. (omega (f.6 lt).0, (f.6 lt).1)), f.7 )
+      f.3, (λ j le. f.4 j (omega le)), f.5, (λ lt. (omega (f.6 lt).0, (f.6 lt).1)), f.7, f.8 )
 
 -- The row's machine is made, where none was.
 one_made : (m0 : Machine) (v0 : Vms) (bank : List ℕ) (m : Machine) (v new : Vms) (gone n size vcpus lo hi : ℕ) → n < 64 → Following m0 v0 bank m v gone n
@@ -144,9 +145,12 @@ one_made m0 v0 bank m v new gone n size vcpus lo hi ln f good named pool made he
       (λ j le. state j (omega le) ∙ f.4 j (omega le)),
       f.5,
       (λ lt. let g = f.6 lt in (omega g.0, state gone (omega g.0) ∙ g.1)),
-      λ j lj some none. elim (ℕ_discrete j n) [
+      (λ j lj some none. elim (ℕ_discrete j n) [
         | yes is ↦ absurd (omega (ap (λ k. get_or new.state k 0) (sym is) ∙ none, made.1))
-        | no ne ↦ f.7 j lj some (sym (state j ne) ∙ none) ] )
+        | no ne ↦ f.7 j lj some (sym (state j ne) ∙ none) ]),
+      (λ j lj two. elim (ℕ_discrete j n) [
+        | yes is ↦ absurd (omega (ap (λ k. get_or new.state k 0) (sym is) ∙ two, made.1))
+        | no ne ↦ f.8 j lj (sym (state j ne) ∙ two) ]) )
 
 -- The machine is removed, for which there is no row, and it is the first.
 one_gone : (m0 : Machine) (v0 : Vms) (bank : List ℕ) (m after : Machine) (v new : Vms) (gone n : ℕ) → n < 64 → 64 ≤ gone → Following m0 v0 bank m v gone n
@@ -167,9 +171,12 @@ one_gone m0 v0 bank m after v new gone n ln none f share good named linked pool 
       (λ j le. state j (omega le) ∙ f.4 j (omega le)),
       omega ln,
       (λ _. (omega, removed.0)),
-      λ j lj some off. elim (ℕ_discrete j n) [
+      (λ j lj some off. elim (ℕ_discrete j n) [
         | yes is ↦ is
-        | no ne ↦ absurd (omega (f.7 j lj some (sym (state j ne) ∙ off), lj, none)) ] )
+        | no ne ↦ absurd (omega (f.7 j lj some (sym (state j ne) ∙ off), lj, none)) ]),
+      (λ j lj two. elim (ℕ_discrete j n) [
+        | yes is ↦ absurd (omega (ap (λ k. get_or new.state k 0) (sym is) ∙ two, removed.0))
+        | no ne ↦ f.8 j lj (sym (state j ne) ∙ two) ]) )
 
 -- The same of what is equal.
 the_same : (m0 : Machine) (v0 : Vms) (bank : List ℕ) (m m1 : Machine) (v v1 : Vms) (gone gone1 n n1 : ℕ) → m1 ≡ m → v1 ≡ v → gone1 ≡ gone → n1 ≡ n

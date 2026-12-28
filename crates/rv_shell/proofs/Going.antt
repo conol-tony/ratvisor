@@ -14,16 +14,18 @@ from Rattle.rv_shell.crate.needs use
     fork_work-returns-then-not-has_steps-clause-knows-goal, fork_work-returns-then-not-answers_again-clause-knows-goal, fork_work-returns-then-at-ne11-clause-knows-goal,
     fork_work-returns-then-went-eq11-clause-knows-goal, fork_work-returns-then-went-eq1-clause-knows-goal, fork_work-returns-then-blocked-clause-knows-goal,
     fork_work-returns-then-went-eq12-clause-knows-goal, fork_work-returns-then-went-eq0-clause-knows-goal, fork_work-returns-then-at-lt6-clause-knows-goal,
-    fork_work-returns-then-why-ne0-clause-knows-goal, fork_work-returns-clause-knows-goal
+    fork_work-returns-then-why-ne0-clause-knows-goal, fork_work-returns-clause-knows-goal,
+    job_does-returns-then-forks-clause-knows-goal, job_does-returns-clause-knows-goal, job_step-returns-then-kind-eq0-clause-knows-goal, job_step-returns-clause-knows-goal,
+    job_step-returns-clause-has-goal
 from Rattle.rv_area.specs use BranchAsked, Copied, ImageAt, Medium, Token, at_word
 from Rattle.rv_area.types use Disks
 from Rattle.rv_state.specs use crc_words
 from Rattle.rv_shell.crate.proofs.Sums use header_words, words_from_get
-from Rattle.rv_shell.specs use DiskIs, GoesOn, HasState, Known, Loads, Ready, Reported, OfLoad, Right, SoFar, Unnamed, Whole, next_phase, run_from, words_from
-from Rattle.rv_shell.types use Image as JobImage, Job, Plan, Shell, Task
+from Rattle.rv_shell.specs use Alone, DiskIs, GoesOn, HasState, JobKnows, Known, Loads, OwnersAre, Published, Ready, Reported, has_steps, owner_of, OfLoad, Right, SoFar, Unnamed, Whole, next_phase, run_from, words_from
+from Rattle.rv_shell.types use Image as JobImage, Job, Plan, Shell, Task, Vms
 from Rattle.rv_volumes.types use Change
 from Rattle.rv_volumes.specs use ImageRow, MachineRow, Restored, Restoring, VolumeRow, refers
-from native.Bool use eqb
+from native.Bool use eqb, leb
 from native.Decide use ℕ_discrete
 from native.List use drop, get_elem?, get_elem?-eq-get_or, get_or, get_or-take, length, length-drop, length-take, take, take-append, take-length
 from std.Bool use Bool
@@ -394,10 +396,11 @@ abbrev Kinds : Job → Type 0
 Kinds job = (job.kind ≡ 2) ⊎ (job.kind ≡ 3)
 
 report_as : (s : ℕ → ℕ) (what p : ℕ) (job : Job) (was now : Task) → AtIs p job → (Kinds job → now.why ≡ 0 → was.why ≡ 0) → Ready s job was
+    → (Kinds job → now.why ≡ 0 → (job.phase ≡ 12) → p ≢ 2 → what ≡ 3 → 6 ≤ p)
     → (Kinds job → now.why ≡ 0 → OfLoad job.kind p → Known s p job.done job.all was → Out s what job.kind p job.done job.all now × (job.phase ≡ 12 → 6 ≤ p → (what ≢ 0) × (what ≢ 1)))
     → Reported s what job now
 unfolding Ready Reported
-report_as s what p job was now at why ready out = λ kinds none.
+report_as s what p job was now at why ready again out = λ kinds none.
     let had = ready kinds (why kinds none) in
     ( (λ some low.
         let is : p ≡ job.phase = elim at [ | inl blocked ↦ absurd (omega (blocked.0, low)) | inr on ↦ on.1 ] in
@@ -405,22 +408,26 @@ report_as s what p job was now at why ready out = λ kinds none.
         let on = out kinds none (subst (λ (x : ℕ). OfLoad job.kind x) (sym is) its.0) (subst (λ (x : ℕ). Known s x job.done job.all was) (sym is) its.1) in
         let there = subst (λ (x : ℕ). Out s what job.kind x job.done job.all now) is on.0 in
         (its.0, there.0, there.1, there.2)),
-      (λ blocked late open_.
+      (λ blocked.
         let is : p ≡ job.stuck = elim at [ | inl b ↦ b.1 | inr on ↦ absurd (on.0 blocked) ] in
-        let its = had.1 blocked late open_ in
-        let on = out kinds none (subst (λ (x : ℕ). OfLoad job.kind x) (sym is) its.0) (subst (λ (x : ℕ). Known s x job.done job.all was) (sym is) its.1) in
-        let not_ = on.1 blocked (omega (is, late)) in
-        (its.0, subst (λ (x : ℕ). Known s x job.done job.all now) is (on.0.2 not_.0 not_.1 (inr (omega (is, late)))))) )
+        let its = had.1 blocked in
+        ( (λ three. subst (λ (x : ℕ). 6 ≤ x) is (again kinds none blocked (λ two. its.0 (sym is ∙ two)) three)),
+          (λ late open_.
+            let k = its.1 late open_ in
+            let on = out kinds none (subst (λ (x : ℕ). OfLoad job.kind x) (sym is) k.0) (subst (λ (x : ℕ). Known s x job.done job.all was) (sym is) k.1) in
+            let not_ = on.1 blocked (omega (is, late)) in
+            (k.0, subst (λ (x : ℕ). Known s x job.done job.all now) is (on.0.2 not_.0 not_.1 (inr (omega (is, late)))))) )) )
 
 -- The job is the one that it was, but for who its machines are.
 report_of : (s : ℕ → ℕ) (what p : ℕ) (old new : Job) (was now : Task) → new ≡ record old { source_owner = new.source_owner; target_owner = new.target_owner } → AtIs p old
     → (Kinds old → now.why ≡ 0 → was.why ≡ 0) → Ready s old was
+    → (Kinds old → now.why ≡ 0 → (old.phase ≡ 12) → p ≢ 2 → what ≡ 3 → 6 ≤ p)
     → (Kinds old → now.why ≡ 0 → OfLoad old.kind p → Known s p old.done old.all was → Out s what old.kind p old.done old.all now × (old.phase ≡ 12 → 6 ≤ p → (what ≢ 0) × (what ≢ 1)))
     → Reported s what new now
 unfolding Ready Reported
-report_of s what p old new was now same at why ready out =
+report_of s what p old new was now same at why ready again out =
     subst (λ (j : Job). Reported s what j now) (sym same)
-      (report_as s what p (record old { source_owner = new.source_owner; target_owner = new.target_owner }) was now at why ready out)
+      (report_as s what p (record old { source_owner = new.source_owner; target_owner = new.target_owner }) was now at why ready again out)
 
 -- What is known of a task is known of one with the same image, memory and root, and in the reserving phase at the same step.
 abbrev Like : Task → Task → Type 0
@@ -437,6 +444,9 @@ known_like s p done all a b like step k =
         | inl low ↦ inl low | inr five ↦ elim step [ | inl ne ↦ absurd (ne five.0) | inr same ↦ inr (five.0, omega (five.1, same)) ] ] in
     ( subst (λ (n : ℕ). Loads s p b.step done n b.image) (sym like.1) (subst (λ (i : JobImage). Loads s p b.step done a.fork.size i) (sym like.0) first),
       (λ is low. k.1 (past is) low ∙ sym like.2), (λ is low. k.2 (far is) low ∙ sym like.1) )
+
+not_save : (job : Job) → Kinds job → job.kind ≢ 1
+not_save job kinds one = elim kinds [ | inl two ↦ omega (one, two) | inr three ↦ omega (one, three) ]
 
 abbrev Alike : Task → Task → Type 0
 Alike a b = Like a b × (b.step ≡ a.step) × (b.why ≡ a.why)
@@ -464,26 +474,27 @@ unfolding Reported
 refused s what job now some = λ _ none. absurd (some none)
 
 -- Nothing was done, and nothing is counted.
-report_same : (s : ℕ → ℕ) (what : ℕ) (job : Job) (was now : Task) → what ≢ 0 → what ≢ 1 → Alike was now → Ready s job was → Reported s what job now
-report_same s what job was now zero_ one like ready =
+report_same : (s : ℕ → ℕ) (what : ℕ) (job : Job) (was now : Task) → what ≢ 0 → what ≢ 1 → ((p : ℕ) → AtIs p job → what ≡ 3 → 6 ≤ p) → Alike was now → Ready s job was → Reported s what job now
+report_same s what job was now zero_ one again like ready =
     let go : (p : ℕ) → AtIs p job → Reported s what job now = λ p at.
-        report_as s what p job was now at (λ _ none. sym like.2 ∙ none) ready
+        report_as s what p job was now at (λ _ none. sym like.2 ∙ none) ready (λ _ _ _ _ three. again p at three)
           (λ _ _ _ k. (((λ is. absurd (zero_ is)), (λ is. absurd (one is)), (λ _ _ _. known_like s p job.done job.all was now like.0 (inr like.1) k)), (λ _ _. (zero_, one)))) in
     elim (ℕ_discrete job.phase 12) [ | yes is ↦ go job.stuck (inl (is, refl)) | no ne ↦ go job.phase (inr (ne, refl)) ]
 
 pub fork_work-returns-then-not-has_steps-clause-knows {𝓁} : fork_work-returns-then-not-has_steps-clause-knows-goal {𝓁}
 fork_work-returns-then-not-has_steps-clause-knows known s has ready =
     let what : 2 ≤ known.if-phase-eq11.value = elim known.if-phase-eq11.branch [ | inl v ↦ omega (v.value-is) | inr v ↦ omega (v.value-is) ] in
+    let never : known.if-phase-eq11.value ≢ 3 = elim known.if-phase-eq11.branch [ | inl v ↦ (λ three. omega (three, v.value-is)) | inr v ↦ (λ three. omega (three, v.value-is)) ] in
     let old = known.args.shell.old in
     subst (λ (x : Shell). Reported s known.if-phase-eq11.value x.job x.task) (sym known.end-shell)
-      (report_same s known.if-phase-eq11.value old.job old.task old.task (omega (what)) (omega (what)) (alike_same old.task old.task refl) ready)
+      (report_same s known.if-phase-eq11.value old.job old.task old.task (omega (what)) (omega (what)) (λ _ _ three. absurd (omega (three, never))) (alike_same old.task old.task refl) ready)
 
 pub fork_work-returns-then-not-answers_again-clause-knows {𝓁} : fork_work-returns-then-not-answers_again-clause-knows-goal {𝓁}
 fork_work-returns-then-not-answers_again-clause-knows known s has ready =
     let old = known.args.shell.old in
     let task = known.borrow-answers_again.new in
     subst (λ (x : Shell). Reported s 2 x.job x.task) (sym known.end-shell)
-      (report_same s 2 old.job old.task task omega omega (alike_looked old.task task known.answers_again.ensures.job) ready)
+      (report_same s 2 old.job old.task task omega omega (λ _ _ three. absurd (omega (three))) (alike_looked old.task task known.answers_again.ensures.job) ready)
 
 pub fork_work-returns-then-at-ne11-clause-knows {𝓁} : fork_work-returns-then-at-ne11-clause-knows-goal {𝓁}
 fork_work-returns-then-at-ne11-clause-knows known s has ready =
@@ -495,7 +506,13 @@ fork_work-returns-then-at-ne11-clause-knows known s has ready =
         | inl v ↦ refused s 3 known.if-at-lt6.shell-job now (omega (v.shell-task-why-is))
         | inr v ↦ subst (λ (j : Job). Reported s 3 j now) (sym v.shell-job-is)
             (subst (λ (n : ℕ). Reported s 3 old.job (record task { why = n })) (sym v.shell-task-why-is)
-              (report_same s 3 old.job old.task task omega omega (alike_looked old.task task known.answers_again.ensures.job) ready)) ])
+              (report_same s 3 old.job old.task task omega omega
+                (λ p at _.
+                  let is : known.if-blocked.at ≡ p = elim known.if-blocked.branch [
+                    | inl b ↦ elim at [ | inl c ↦ b.at-is ∙ sym c.1 | inr c ↦ absurd (c.0 (grind only (known.blocked.is, b.if-blocked.is))) ]
+                    | inr b ↦ absurd (grind only (known.if-blocked-2.is, b.if-blocked.is)) ] in
+                  omega (is, v.if-at-lt6.is))
+                (alike_looked old.task task known.answers_again.ensures.job) ready)) ])
 
 pub fork_work-returns-then-went-eq11-clause-knows {𝓁} : fork_work-returns-then-went-eq11-clause-knows-goal {𝓁}
 fork_work-returns-then-went-eq11-clause-knows known s has ready =
@@ -506,6 +523,7 @@ fork_work-returns-then-went-eq11-clause-knows known s has ready =
     let p = known.if-blocked.at in
     let at = at_is old.job known.blocked.result p known.blocked.is (elim known.if-blocked.branch [ | inl b ↦ inl (b.if-blocked.is, b.at-is) | inr b ↦ inr (b.if-blocked.is, b.at-is) ]) in
     let what : 2 ≤ w.value = elim w.branch [ | inl v ↦ omega (v.value-is) | inr v ↦ omega (v.value-is) ] in
+    let never : w.value ≢ 3 = elim w.branch [ | inl v ↦ (λ three. omega (three, v.value-is)) | inr v ↦ (λ three. omega (three, v.value-is)) ] in
     let like : Alike task w.shell-task = elim w.branch [
         | inl v ↦ subst (λ (t : Task). Alike task t) (sym v.shell-task-is) (elim v.after-if-blocked-then-went-eq11-2.branch [
           | inl u ↦ alike_same task v.after-if-blocked-then-went-eq11-2.shell-task u.shell-task-is
@@ -517,9 +535,9 @@ fork_work-returns-then-went-eq11-clause-knows known s has ready =
           | inr (inr (inr u)) ↦ subst (λ (t : Task). Alike task t) (sym u.shell-task-is) (alike_since task u.borrow-late.new u.late.ensures.value) ]) ] in
     subst (λ (x : Shell). Reported s w.value x.job x.task) (sym known.end-shell)
       (report_of s w.value p old.job known.borrow-any_step-4.new old.task w.shell-task e.job.0 at
-        (λ kinds none. sym (e.why kinds) ∙ sym like.2 ∙ none) ready
+        (λ kinds none. sym (e.why (not_save old.job kinds)) ∙ sym like.2 ∙ none) ready (λ _ _ _ _ three. absurd (never three))
         (λ kinds none of_ k.
-          let went = (e.loads s has known.if-kind-kind.is (sym (e.why kinds) ∙ sym like.2 ∙ none) of_ k).0 (inr (inl known.if-went-eq11.is)) in
+          let went = (e.loads s has known.if-kind-kind.is (sym (e.why (not_save old.job kinds)) ∙ sym like.2 ∙ none) of_ k).0 (inr (inl known.if-went-eq11.is)) in
           (((λ is. absurd (omega (is, what))), (λ is. absurd (omega (is, what))), (λ _ _ _. known_like s p old.job.done old.job.all task w.shell-task like.0 (inr like.1) went)),
             (λ _ _. (omega (what), omega (what))))))
 
@@ -530,9 +548,9 @@ fork_work-returns-then-went-eq1-clause-knows known s has ready =
     let p = known.if-blocked.at in
     let at = at_is old.job known.blocked.result p known.blocked.is (elim known.if-blocked.branch [ | inl b ↦ inl (b.if-blocked.is, b.at-is) | inr b ↦ inr (b.if-blocked.is, b.at-is) ]) in
     subst (λ (x : Shell). Reported s 2 x.job x.task) (sym known.end-shell)
-      (report_of s 2 p old.job known.borrow-any_step-4.new old.task known.borrow-any_step-5.new e.job.0 at (λ kinds none. sym (e.why kinds) ∙ none) ready
+      (report_of s 2 p old.job known.borrow-any_step-4.new old.task known.borrow-any_step-5.new e.job.0 at (λ kinds none. sym (e.why (not_save old.job kinds)) ∙ none) ready (λ _ _ _ _ three. absurd (omega (three)))
         (λ kinds none of_ k.
-          let on = (e.loads s has known.if-kind-kind.is (sym (e.why kinds) ∙ none) of_ k).0 in
+          let on = (e.loads s has known.if-kind-kind.is (sym (e.why (not_save old.job kinds)) ∙ none) of_ k).0 in
           (((λ is. absurd (omega (is))), (λ is. absurd (omega (is))),
             (λ _ _ some. on (inr (inr (known.if-went-eq1.is, elim some [ | inl ne ↦ absurd (ne refl) | inr late ↦ late ]))))), (λ _ _. (omega, omega)))))
 
@@ -547,9 +565,15 @@ fork_work-returns-then-blocked-clause-knows known s has ready =
     let w = known.if-blocked-then-blocked-2 in
     let what : 3 ≤ w.value = elim w.branch [ | inl v ↦ omega (v.value-is) | inr v ↦ omega (v.value-is) ] in
     subst (λ (x : Shell). Reported s w.value x.job x.task) (sym known.end-shell)
-      (report_of s w.value p old.job known.borrow-any_step-4.new old.task now e.job.0 at (λ kinds none. sym (e.why kinds) ∙ none) ready
+      (report_of s w.value p old.job known.borrow-any_step-4.new old.task now e.job.0 at (λ kinds none. sym (e.why (not_save old.job kinds)) ∙ none) ready
+        (λ _ _ blocked two _. elim known.not-then-blocked.branch [
+          | inl u ↦ absurd (is_blocked old.job known.blocked.result known.blocked.is u.if-blocked-2.is blocked)
+          | inr (inl u) ↦ absurd (two u.if-at-ne2.is)
+          | inr (inr (inl u)) ↦ omega (u.if-at-ne7.is)
+          | inr (inr (inr (inl u))) ↦ omega (u.if-at-ne9.is)
+          | inr (inr (inr (inr u))) ↦ omega (u.if-at-ne11.is) ])
         (λ kinds none of_ k.
-          let on = e.loads s has known.if-kind-kind.is (sym (e.why kinds) ∙ none) of_ k in
+          let on = e.loads s has known.if-kind-kind.is (sym (e.why (not_save old.job kinds)) ∙ none) of_ k in
           let went : Known s p old.job.done old.job.all task = elim known.after-if-went-eq10-2.branch [
             | inl v ↦ on.0 (inl v.if-went-eq10.is)
             | inr v ↦ on.3 v.if-went-eq0.is (elim known.not-then-blocked.branch [
@@ -568,9 +592,9 @@ fork_work-returns-then-went-eq12-clause-knows known s has ready =
     let p = known.if-blocked.at in
     let at = at_is old.job known.blocked.result p known.blocked.is (elim known.if-blocked.branch [ | inl b ↦ inl (b.if-blocked.is, b.at-is) | inr b ↦ inr (b.if-blocked.is, b.at-is) ]) in
     subst (λ (x : Shell). Reported s 0 x.job x.task) (sym known.end-shell)
-      (report_of s 0 p old.job known.borrow-any_step-4.new old.task known.borrow-any_step-5.new e.job.0 at (λ kinds none. sym (e.why kinds) ∙ none) ready
+      (report_of s 0 p old.job known.borrow-any_step-4.new old.task known.borrow-any_step-5.new e.job.0 at (λ kinds none. sym (e.why (not_save old.job kinds)) ∙ none) ready (λ _ _ _ _ three. absurd (omega (three)))
         (λ kinds none of_ k.
-          let on = (e.loads s has known.if-kind-kind.is (sym (e.why kinds) ∙ none) of_ k).1 known.if-went-eq12.is in
+          let on = (e.loads s has known.if-kind-kind.is (sym (e.why (not_save old.job kinds)) ∙ none) of_ k).1 known.if-went-eq12.is in
           (((λ _. on), (λ is. absurd (omega (is))), (λ ne. absurd (ne refl))), (λ _ late. absurd (omega (late, on.0))))))
 
 pub fork_work-returns-then-went-eq0-clause-knows {𝓁} : fork_work-returns-then-went-eq0-clause-knows-goal {𝓁}
@@ -585,9 +609,10 @@ fork_work-returns-then-went-eq0-clause-knows known s has ready =
     let zero_ = known.if-went-eq0-2.is in
     let not_ = is_blocked old.job known.blocked.result known.blocked.is (elim known.not-then-went-eq0.branch [ | inl v ↦ absurd (v.if-went-eq0.is zero_) | inr v ↦ v.if-blocked-then-went-eq0.is ]) in
     subst (λ (x : Shell). Reported s w.value x.job x.task) (sym known.end-shell)
-      (report_of s w.value p old.job known.borrow-any_step-4.new old.task now e.job.0 at (λ kinds none. sym (e.why kinds) ∙ none) ready
+      (report_of s w.value p old.job known.borrow-any_step-4.new old.task now e.job.0 at (λ kinds none. sym (e.why (not_save old.job kinds)) ∙ none) ready
+        (λ _ _ blocked. absurd (not_ blocked))
         (λ kinds none of_ k.
-          let on = (e.loads s has known.if-kind-kind.is (sym (e.why kinds) ∙ none) of_ k).2 zero_ in
+          let on = (e.loads s has known.if-kind-kind.is (sym (e.why (not_save old.job kinds)) ∙ none) of_ k).2 zero_ in
           let one : w.value ≡ 1 = elim w.branch [ | inl v ↦ absurd (omega (of_, v.if-at-eq11.is)) | inr v ↦ v.value-is ] in
           let ne = not_one old.job.kind p of_ in
           (((λ is. absurd (omega (is, one))), (λ _. (known_like s (next_phase old.job.kind p) old.job.done old.job.all task now (refl, refl, refl) (inl ne) on.0, on.1)), (λ _ other. absurd (other one))),
@@ -604,3 +629,317 @@ fork_work-returns-then-why-ne0-clause-knows known s has ready =
 pub fork_work-returns-clause-knows {𝓁} : fork_work-returns-clause-knows-goal {𝓁}
 fork_work-returns-clause-knows known s has ready =
     refused s known.if-at-eq6.value known.args.shell.new.job known.args.shell.new.task (λ none. known.if-went-eq0-2.is (sym (ap (λ (x : Shell). x.task.why) known.end-shell) ∙ none))
+
+-- ---- One turn of the job.
+
+steps_of : (job : Job) → Kinds job → has_steps job.kind ≡ true
+steps_of job kinds = elim kinds [
+  | inl two ↦ ap has_steps two
+  | inr three ↦ ap has_steps three ]
+
+-- One that is taken back, or is to be, claims nothing.
+idle_ready : (s : ℕ → ℕ) (job : Job) (task : Task) → (job.phase ≡ 0) ⊎ (job.phase ≡ 11) ⊎ (job.phase ≡ 12) × (job.stuck < 6) × (job.stuck ≢ 2) → Ready s job task
+unfolding Ready
+idle_ready s job task is = λ _ _. elim is [
+  | inl none ↦ ((λ some _. absurd (omega (some, none))), (λ blocked. absurd (omega (blocked, none))))
+  | inr (inl back) ↦ ((λ _ low. absurd (omega (low, back))), (λ blocked. absurd (omega (blocked, back))))
+  | inr (inr back) ↦ ((λ _ low. absurd (omega (low, back.0))), (λ _. (back.2, (λ late. absurd (omega (late, back.1)))))) ]
+
+-- Another reason, and other owners, say nothing of the state.
+ready_lost : (s : ℕ → ℕ) (old new : Job) (was now : Task) → new ≡ record old { source_owner = new.source_owner; target_owner = new.target_owner } → now ≡ record was { why = now.why }
+    → (now.why ≡ 0 → Ready s old was × (was.why ≡ 0)) → Ready s new now
+unfolding Ready
+ready_lost s old new was now job task go =
+    subst (λ (j : Job). Ready s j now) (sym job) (λ kinds none.
+      let had = (go none).0 kinds (go none).1 in
+      let like : Like was now = (ap (λ (t : Task). t.image) task, ap (λ (t : Task). t.fork.size) task, ap (λ (t : Task). t.plan.from) task) in
+      let step : now.step ≡ was.step = ap (λ (t : Task). t.step) task in
+      ( (λ some low. let k = had.0 some low in (k.0, known_like s old.phase old.done old.all was now like (inr step) k.1)),
+        (λ blocked. let its = had.1 blocked in
+          (its.0, (λ late open_. let k = its.1 late open_ in (k.0, known_like s old.stuck old.done old.all was now like (inr step) k.1)))) ))
+
+-- What `lose_owner` leaves of the job, or what it is if it is taken back already.
+abbrev Kept : Job → Job → Type 0
+Kept old new = ((new.phase ≡ 0) ⊎ (new.phase ≡ 11) ⊎ (new.phase ≡ 12) × (new.stuck < 6) × (new.stuck ≡ old.phase)) × (new.kind ≡ old.kind) × (new.source ≡ old.source)
+  × (new.source_owner ≡ old.source_owner) × (old.phase ≢ 2 → old.stuck ≢ 2 → (new.phase ≢ 2) × (new.stuck ≢ 2))
+
+lost_ready : (s : ℕ → ℕ) (old new : Job) (task : Task) → Kept old new → (Kinds old → Alone old) → Ready s new task
+unfolding Ready
+lost_ready s old new task is alone = λ kinds none.
+    let its = alone (subst (λ (n : ℕ). (n ≡ 2) ⊎ (n ≡ 3)) is.1 kinds) in
+    let gone : (new.phase ≡ 0) ⊎ (new.phase ≡ 11) ⊎ (new.phase ≡ 12) × (new.stuck < 6) × (new.stuck ≢ 2) = elim is.0 [
+        | inl z ↦ inl z | inr (inl b) ↦ inr (inl b) | inr (inr b) ↦ inr (inr (b.0, b.1, (λ two. its.2 (sym b.2 ∙ two)))) ] in
+    idle_ready s new task gone kinds none
+
+pub job_does-returns-then-forks-clause-knows {𝓁} : job_does-returns-then-forks-clause-knows-goal {𝓁}
+unfolding JobKnows
+job_does-returns-then-forks-clause-knows known s has knows =
+    let old = known.args.shell.old in
+    let w = known.if-not-same_owners in
+    let e = known.fork_work.ensures in
+    let steps = sym known.has_steps-forks.ensures.value ∙ known.if-forks-2.is in
+    let mid : (Ready s w.shell-job w.shell-task) × (w.shell-task.image.id ≡ old.task.image.id) × (w.shell-job.kind ≡ old.job.kind)
+        × (Kinds old.job → Alone w.shell-job) = elim w.branch [
+      | inr way ↦
+          let own = known.same_owners.ensures.value way.if-not-same_owners.is in
+          ( subst (λ (j : Job). Ready s j w.shell-task) (sym way.shell-job-is) (subst (λ (t : Task). Ready s old.job t) (sym way.shell-task-is) (knows.1 own.1)),
+            ap (λ (t : Task). t.image.id) way.shell-task-is, ap (λ (j : Job). j.kind) way.shell-job-is,
+            (λ kinds. (ap (λ (j : Job). j.source) way.shell-job-is ∙ (knows.0 kinds).0, ap (λ (j : Job). j.source_owner) way.shell-job-is ∙ (knows.0 kinds).1,
+              (λ two. (knows.0 kinds).2 (sym (ap (λ (j : Job). j.phase) way.shell-job-is) ∙ two)), (λ two. (knows.0 kinds).3 (sym (ap (λ (j : Job). j.stuck) way.shell-job-is) ∙ two)))) )
+      | inl way ↦ elim way.after-if-forks.branch [
+        | inl u ↦
+            let f = u.fork_lost.ensures in
+            let j = u.borrow-fork_lost.new in
+            let t = u.borrow-fork_lost-then-phase-ne11.new in
+            let job = way.shell-job-is ∙ u.shell-job-is in
+            let task = way.shell-task-is ∙ u.shell-task-is in
+            let kind : j.kind ≡ old.job.kind = ap (λ (x : Job). x.kind) f.value.0 in
+            let source : j.source ≡ old.job.source = ap (λ (x : Job). x.source) f.value.0 in
+            ( subst (λ (x : Job). Ready s x w.shell-task) (sym job) (subst (λ (x : Task). Ready s j x) (sym task)
+                (ready_lost s old.job j old.task t f.value.0 f.value.1 (λ none. (knows.1 (f.why (f.stays none) none), f.stays none)))),
+              ap (λ (x : Task). x.image.id) task ∙ ap (λ (x : Task). x.image.id) f.value.1, ap (λ (x : Job). x.kind) job ∙ kind,
+              (λ kinds.
+                let none = source ∙ (knows.0 kinds).0 in
+                let mine : j.kind ≢ 5 = elim kinds [ | inl two ↦ (λ five. omega (five, kind, two)) | inr three ↦ (λ five. omega (five, kind, three)) ] in
+                (ap (λ (x : Job). x.source) job ∙ none, ap (λ (x : Job). x.source_owner) job ∙ sym (f.now.0 mine) ∙ ap (λ n. owner_of old.vms n) none,
+                  (λ two. (knows.0 kinds).2 (sym (ap (λ (x : Job). x.phase) f.value.0) ∙ sym (ap (λ (x : Job). x.phase) job) ∙ two)),
+                  (λ two. (knows.0 kinds).3 (sym (ap (λ (x : Job). x.stuck) f.value.0) ∙ sym (ap (λ (x : Job). x.stuck) job) ∙ two)))) )
+        | inr u ↦
+            let task = way.shell-task-is ∙ u.shell-task-is in
+            let job = way.shell-job-is ∙ u.shell-job-is in
+            let v = u.if-phase-lt11 in
+            let some : old.job.kind ≢ 0 = λ none. absurd (grind only (ap has_steps none, steps)) in
+            let is : Kept old.job v.shell-job = elim v.branch [
+              | inl x ↦
+                  let l = x.lose_owner.ensures in
+                  let early : old.job.phase < 6 = elim u.not-then-forks.branch [
+                    | inl y ↦ absurd (grind only (y.if-forks.is, known.if-forks-2.is)) | inr (inl y) ↦ y.if-phase-ge6.is | inr (inr y) ↦ absurd (omega (y.if-phase-ne11.is, x.if-phase-lt11.is)) ] in
+                  subst (λ (j : Job). Kept old.job j) (sym x.shell-job-is)
+                    ( elim (l.back some early) [ | inl none ↦ inl none | inr (inl back) ↦ inr (inl back) | inr (inr back) ↦ inr (inr (back.0, omega (back.1, early), back.1)) ], l.kept, l.sources.0, l.sources.1, l.off )
+              | inr x ↦
+                  let back : old.job.phase ≡ 11 = elim u.not-then-forks.branch [
+                    | inl y ↦ absurd (grind only (y.if-forks.is, known.if-forks-2.is)) | inr (inl y) ↦ absurd (omega (y.if-phase-ge6.is, x.if-phase-lt11.is)) | inr (inr y) ↦ y.if-phase-ne11.is ] in
+                  subst (λ (j : Job). Kept old.job j) (sym x.shell-job-is) (inr (inl back), refl, refl, refl, (λ a b. (a, b))) ] in
+            ( (λ (alone : Kinds old.job → Alone old.job).
+                lost_ready s old.job w.shell-job w.shell-task (subst (λ (x : Job). Kept old.job x) (sym job) is) alone) knows.0,
+              ap (λ (x : Task). x.image.id) task, ap (λ (x : Job). x.kind) job ∙ is.1,
+              (λ kinds.
+                let its = knows.0 kinds in
+                let off = is.4 its.2 its.3 in
+                (ap (λ (x : Job). x.source) job ∙ is.2 ∙ its.0, ap (λ (x : Job). x.source_owner) job ∙ is.3 ∙ its.1,
+                  (λ two. off.0 (sym (ap (λ (x : Job). x.phase) job) ∙ two)), (λ two. off.1 (sym (ap (λ (x : Job). x.stuck) job) ∙ two)))) ) ] ] in
+    let has_ = subst (λ (id : ℕ). HasState known.args.disks.old.volumes id s) (sym mid.1) has in
+    ( e.knows s has_ mid.0,
+      (λ kinds.
+        let k = subst (λ (n : ℕ). (n ≡ 2) ⊎ (n ≡ 3)) (sym mid.2) kinds in
+        let same = e.still k in
+        let its = mid.3 kinds in
+        let off = e.off its.2 its.3 in
+        (same.0 ∙ its.0, same.1 ∙ its.1, off.0, off.1)) )
+
+pub job_does-returns-clause-knows {𝓁} : job_does-returns-clause-knows-goal {𝓁}
+unfolding Reported
+job_does-returns-clause-knows known s has knows =
+    let not_ : Kinds known.args.shell.old.job → ⊥ = λ kinds. absurd (grind only (steps_of known.args.shell.old.job kinds, known.has_steps-forks.ensures.value, known.if-forks-2.is)) in
+    let w = known.if-not-same_owners in
+    let old = known.args.shell.old.job in
+    let mid : w.shell-job.kind ≡ old.kind = elim w.branch [
+      | inr way ↦ ap (λ (j : Job). j.kind) way.shell-job-is
+      | inl way ↦ ap (λ (j : Job). j.kind) way.shell-job-is ∙ elim way.after-if-forks.branch [
+        | inl u ↦ absurd (grind only (u.if-forks.is, known.if-forks-2.is))
+        | inr u ↦ ap (λ (j : Job). j.kind) u.shell-job-is ∙ elim u.if-phase-lt11.branch [
+          | inl x ↦ ap (λ (j : Job). j.kind) x.shell-job-is ∙ x.lose_owner.ensures.kept
+          | inr x ↦ ap (λ (j : Job). j.kind) x.shell-job-is ] ] ] in
+    let kind : known.args.shell.new.job.kind ≡ old.kind = ap (λ (x : Shell). x.job.kind) known.end-shell ∙ known.work.ensures.kind ∙ mid in
+    ( (λ kinds. absurd (not_ (subst (λ (n : ℕ). (n ≡ 2) ⊎ (n ≡ 3)) kind kinds))), (λ kinds. absurd (not_ kinds)) )
+
+pub job_step-returns-then-kind-eq0-clause-knows {𝓁} : job_step-returns-then-kind-eq0-clause-knows-goal {𝓁}
+unfolding JobKnows Ready
+job_step-returns-then-kind-eq0-clause-knows known s has knows =
+    let kind : known.args.shell.new.job.kind ≡ 0 = elim known.after-if-over.branch [
+      | inl way ↦ ap (λ (j : Job). j.kind) way.tell_end.ensures.only.1 ∙ known.if-kind-eq0.is
+      | inr way ↦ ap (λ (x : Shell). x.job.kind) way.end-shell ∙ known.if-kind-eq0.is ] in
+    let not_ : Kinds known.args.shell.new.job → ⊥ = λ kinds. elim kinds [ | inl two ↦ omega (kind, two) | inr three ↦ omega (kind, three) ] in
+    ((λ kinds. absurd (not_ kinds)), (λ _ kinds. absurd (not_ kinds)))
+
+-- The phase that comes after one of these is one of these, or the job is over.
+next_of : (kind p : ℕ) → OfLoad kind p → next_phase kind p ≢ 0 → OfLoad kind (next_phase kind p)
+next_of kind p of_ some =
+    let n = next_is kind of_.0 in
+    let where_ : (p ≡ 1) ⊎ (p ≡ 4) ⊎ (p ≡ 5) ⊎ (p ≡ 6) ⊎ (p ≡ 8) ⊎ (p ≡ 9) = omega (of_.1, of_.2) in
+    let from_ : (q x : ℕ) → p ≡ q → next_phase kind q ≡ x → next_phase kind p ≡ x = λ q x is at. ap (λ (y : ℕ). next_phase kind y) is ∙ at in
+    elim where_ [
+    | inl is ↦ subst (λ (y : ℕ). OfLoad kind y) (sym (from_ 1 4 is n.0)) (of_.0, omega, omega, omega, omega, omega)
+    | inr (inl is) ↦ subst (λ (y : ℕ). OfLoad kind y) (sym (from_ 4 5 is n.1)) (of_.0, omega, omega, omega, omega, omega)
+    | inr (inr (inl is)) ↦ subst (λ (y : ℕ). OfLoad kind y) (sym (from_ 5 6 is n.2)) (of_.0, omega, omega, omega, omega, omega)
+    | inr (inr (inr (inl is))) ↦ subst (λ (y : ℕ). OfLoad kind y) (sym (from_ 6 8 is n.3)) (of_.0, omega, omega, omega, omega, omega)
+    | inr (inr (inr (inr (inl is)))) ↦ subst (λ (y : ℕ). OfLoad kind y) (sym (from_ 8 9 is n.4)) (of_.0, omega, omega, omega, omega, omega)
+    | inr (inr (inr (inr (inr is)))) ↦ absurd (some (from_ 9 0 is n.5)) ]
+
+both : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+both true = inl refl
+both false = inr refl
+
+-- None of these jobs holds a machine, in any phase.
+never_holds : (kind p : ℕ) → (kind ≡ 2) ⊎ (kind ≡ 3) → next_phase kind p ≢ 2
+never_holds kind p is = elim is [
+  | inl two ↦ (λ holds. let at = sym (ap (λ (k : ℕ). next_phase k p) two) ∙ holds in grind (at))
+  | inr three ↦ (λ holds. let at = sym (ap (λ (k : ℕ). next_phase k p) three) ∙ holds in grind (at)) ]
+
+-- How much is still to be read is known while the memory is.
+room : (s : ℕ → ℕ) (done all : ℕ) (t : Task) → Known s 5 (done + 131072) all t → done + 131072 ≤ all
+unfolding Known Loads
+room s done all t k = omega ((k.0.3 refl).0, k.2 (inl omega) omega)
+
+-- **A report is counted for what it is**: what the job knows after it is what the step knew, in the phase that the job goes on in.
+counted : (s : ℕ → ℕ) (v dv : Vms) (old new : Job) (t now : Task) (what bytes : ℕ) (r : Bool)
+    → Reported s what old t → (Kinds old → Alone old) → (what ≡ 0 → bytes ≡ 131072)
+    → now ≡ record t { why = now.why } → (now.why ≡ 0 → t.why ≡ 0) → (what ≡ 0 → Kinds old → old.phase ≡ 5 → OwnersAre dv old)
+    → (r ≡ false → (new ≡ old) × (v ≡ dv))
+    → (r ≡ true → old.phase < 11 → what ≡ 1 → (new.kind ≡ 0) × (new.phase ≡ 0) ⊎ (next_phase old.kind old.phase ≢ 0) × (new ≡ record old { phase = next_phase old.kind old.phase }))
+    → (r ≡ true → old.phase < 11 → what ≡ 0 → new ≡ record old { done = old.done + bytes })
+    → (r ≡ true → old.phase < 12 → what ≡ 2 → new ≡ record old { phase = 12; stuck = old.phase })
+    → (r ≡ true → old.phase ≡ 12 → (what ≡ 3) × (new ≡ record old { phase = old.stuck; stuck = 0 }))
+    → (r ≡ true → old.phase ≡ 11 → what ≢ 2 → new.kind ≡ 0)
+    → (r ≡ true → (1 ≤ old.phase) × (old.phase ≤ 12)) → (r ≡ true → old.phase < 11 → what ≤ 2)
+    → (1 ≤ old.phase → old.phase < 11 → OwnersAre dv old
+        → (what ≡ 0 → old.phase ≡ 5 → 1 ≤ bytes → bytes ≤ 131072 → old.done + bytes ≤ old.all → r ≡ true) × (what ≡ 2 → r ≡ true)
+          × (what ≡ 1 → (next_phase old.kind old.phase ≢ 0) ⊎ (6 ≤ old.phase)
+              → (6 ≤ old.phase) ⊎ (next_phase old.kind old.phase < 6) ⊎ (old.done ≡ old.all) × (next_phase old.kind old.phase ≡ 6) → r ≡ true))
+    → JobKnows s v new now
+unfolding JobKnows Ready Reported
+counted s v dv old new t now what bytes r had alone size same why owned missing on counts waits wakes undone begun says taken =
+    let like : Like t now = (ap (λ (x : Task). x.image) same, ap (λ (x : Task). x.fork.size) same, ap (λ (x : Task). x.plan.from) same) in
+    let step : now.step ≡ t.step = ap (λ (x : Task). x.step) same in
+    let over : (p done all : ℕ) → Known s p done all t → Known s p done all now = λ p done all k. known_like s p done all t now like (inr step) k in
+    elim (both r) [
+    | inr missed ↦
+        let still = missing missed in
+        let is : Alone old → JobKnows s v old now = λ mine.
+            ( (λ _. mine),
+              (λ here kinds none.
+                let k = had kinds (why none) in
+                let owners : OwnersAre dv old = ((λ _. ap (λ (n : ℕ). owner_of dv n) mine.0 ∙ sym mine.1), ap (λ (x : Vms). owner_of x old.target) (sym still.1) ∙ here) in
+                ( (λ some low.
+                    let its = k.0 some low in
+                    let next = next_is old.kind kinds in
+                    let where_ : (old.phase ≡ 1) ⊎ (old.phase ≡ 4) ⊎ (old.phase ≡ 5) ⊎ (6 ≤ old.phase) = omega (its.0.1, its.0.2) in
+                    let to = taken some low owners in
+                    let not_yes : r ≡ true → ⊥ = λ sure. absurd (grind only (sure, missed)) in
+                    let not_none : what ≢ 0 = λ zero_.
+                        let five = its.1 zero_ in
+                        let far : old.done + 131072 ≤ old.all = room s old.done old.all t (subst (λ (x : ℕ). Known s x (old.done + 131072) old.all t) five.0 five.1) in
+                        not_yes (to.0 zero_ five.0 (omega (size zero_)) (omega (size zero_)) (omega (size zero_, far))) in
+                    let not_done : what ≢ 1 = λ one.
+                        let at : (q x : ℕ) → old.phase ≡ q → next_phase old.kind q ≡ x → next_phase old.kind old.phase ≡ x = λ q x p n. ap (λ (y : ℕ). next_phase old.kind y) p ∙ n in
+                        not_yes (elim where_ [
+                          | inl p ↦ let n = at 1 4 p next.0 in to.2 one (inl (omega (n))) (inr (inl (omega (n))))
+                          | inr (inl p) ↦ let n = at 4 5 p next.1 in to.2 one (inl (omega (n))) (inr (inl (omega (n))))
+                          | inr (inr (inl p)) ↦ let n = at 5 6 p next.2 in to.2 one (inl (omega (n))) (inr (inr ((its.2 one).1 p, n)))
+                          | inr (inr (inr p)) ↦ to.2 one (inr p) (inl p) ]) in
+                    (its.0, over old.phase old.done old.all (its.3 not_none not_done (inl (λ two. not_yes (to.1 two)))))),
+                  (λ blocked.
+                    let its = k.1 blocked in
+                    (mine.3, (λ late open_. let on_ = its.1 late open_ in (on_.0, over old.stuck old.done old.all on_.1)))) )) ) in
+        let either : Kinds new → Alone old = λ kinds. alone (subst (λ (x : Job). Kinds x) still.0 kinds) in
+        ( (λ kinds. subst (λ (x : Job). Alone x) (sym still.0) (either kinds)),
+          (λ here kinds none. (subst (λ (x : Job). JobKnows s v x now) (sym still.0) (is (either kinds))).1 here kinds none) )
+    | inl sure ↦
+        let from_ = begun sure in
+        let where_ : (old.phase < 11) × (what ≡ 1) ⊎ (old.phase < 11) × (what ≡ 0) ⊎ (old.phase < 12) × (what ≡ 2) ⊎ (old.phase ≡ 11) × (what ≢ 2) ⊎ (old.phase ≡ 12) =
+            let half : (old.phase < 11) ⊎ (11 ≤ old.phase) = omega in
+            elim half [
+            | inl low ↦ (let top = says sure low in let c : (what ≡ 0) ⊎ (what ≡ 1) ⊎ (what ≡ 2) = omega (top) in
+                elim c [ | inl z ↦ inr (inl (low, z)) | inr (inl o) ↦ inl (low, o) | inr (inr w) ↦ inr (inr (inl (omega (low), w))) ])
+            | inr high ↦ (let c : (old.phase ≡ 11) × (what ≡ 2) ⊎ (old.phase ≡ 11) × (what ≢ 2) ⊎ (old.phase ≡ 12) = omega (high, from_.1) in
+                elim c [ | inl b ↦ inr (inr (inl (omega (b.0), b.1))) | inr (inl b) ↦ inr (inr (inr (inl b))) | inr (inr b) ↦ inr (inr (inr (inr b))) ]) ] in
+        let gone : new.kind ≡ 0 → JobKnows s v new now = λ none.
+            let not_ : Kinds new → ⊥ = λ kinds. elim kinds [ | inl two ↦ omega (none, two) | inr three ↦ omega (none, three) ] in
+            ((λ kinds. absurd (not_ kinds)), (λ _ kinds. absurd (not_ kinds))) in
+        elim where_ [
+        | inl a ↦ elim (on sure a.0 a.1) [
+          | inl none ↦ gone none.0
+          | inr to ↦ subst (λ (x : Job). JobKnows s v x now) (sym to.1)
+              ( (λ kinds. let mine = alone kinds in (mine.0, mine.1, never_holds old.kind old.phase kinds, mine.3)),
+                (λ _ kinds none.
+                  let its = (had kinds (why none)).0 from_.0 a.0 in
+                  let of_ = next_of old.kind old.phase its.0 to.0 in
+                  ( (λ _ _. (of_, over (next_phase old.kind old.phase) old.done old.all (its.2 a.1).0)), (λ blocked. absurd (omega (of_.1, blocked))) )) ) ]
+        | inr (inl a) ↦ subst (λ (x : Job). JobKnows s v x now) (sym (counts sure a.0 a.1))
+            ( alone,
+              (λ _ kinds none.
+                let its = (had kinds (why none)).0 from_.0 a.0 in
+                ( (λ _ _. (its.0, over old.phase (old.done + bytes) old.all (subst (λ (n : ℕ). Known s old.phase (old.done + n) old.all t) (sym (size a.1)) (its.1 a.1).1))),
+                  (λ blocked. absurd (omega (a.0, blocked))) )) )
+        | inr (inr (inl a)) ↦ subst (λ (x : Job). JobKnows s v x now) (sym (waits sure a.0 a.1))
+            ( (λ kinds. let mine = alone kinds in (mine.0, mine.1, omega, mine.2)),
+              (λ _ kinds none.
+                ( (λ _ low. absurd (omega (low))),
+                  (λ _. ((alone kinds).2, (λ late open_.
+                    let its = (had kinds (why none)).0 from_.0 (omega (a.0, open_)) in
+                    (its.0, over old.phase old.done old.all (its.3 (omega (a.1)) (omega (a.1)) (inr late)))))) )) )
+        | inr (inr (inr (inl a))) ↦ gone (undone sure a.0 a.1)
+        | inr (inr (inr (inr a))) ↦
+            let up = wakes sure a in
+            subst (λ (x : Job). JobKnows s v x now) (sym up.1)
+              ( (λ kinds. let mine = alone kinds in (mine.0, mine.1, mine.3, omega)),
+                (λ _ kinds none.
+                  let its = (had kinds (why none)).1 a in
+                  ( (λ _ low. let on_ = its.1 (its.0 up.0) (omega (low)) in (on_.0, over old.stuck old.done old.all on_.1)),
+                    (λ blocked. absurd (omega ((its.1 (its.0 up.0) (omega (blocked))).0.1, blocked))) )) ) ] ]
+
+-- It is only of these kinds that anything is said.
+reopen : (s : ℕ → ℕ) (v : Vms) (job : Job) (task : Task) → (Kinds job → JobKnows s v job task) → JobKnows s v job task
+unfolding JobKnows Ready
+reopen s v job task is = ((λ kinds. (is kinds).0 kinds), (λ here kinds none. (is kinds).1 here kinds none))
+
+pub job_step-returns-clause-knows {𝓁} : job_step-returns-clause-knows-goal {𝓁}
+job_step-returns-clause-knows known s has knows =
+    let does = known.job_does-what.ensures in
+    let e = known.job_report-moved.ensures in
+    let a = known.job_after.ensures in
+    let d = known.borrow-job_does-3.new in
+    let m = known.borrow-job_report.new in
+    let what = known.job_does-what.result in
+    let went = does.knows s has knows in
+    let old_kind : d.job.kind ≡ known.args.shell.old.job.kind = does.kind in
+    let some : d.job.kind ≢ 0 = λ none. absurd (known.if-kind-eq0.is (sym old_kind ∙ none)) in
+    let size : what ≡ 0 → known.if-what-eq0.value ≡ 131072 = λ zero_. elim known.if-what-eq0.branch [ | inl w ↦ w.value-is | inr w ↦ absurd (w.if-what-eq0.is zero_) ] in
+    let kinds_ : Kinds d.job → (known.args.shell.old.job.kind ≡ 2) ⊎ (known.args.shell.old.job.kind ≡ 3) = λ kinds. subst (λ (n : ℕ). (n ≡ 2) ⊎ (n ≡ 3)) old_kind kinds in
+    let is : (m.kind ≢ 0) → JobKnows s known.args.shell.new.vms m known.args.shell.new.task = λ goes.
+        counted s known.args.shell.new.vms d.vms d.job m d.task known.args.shell.new.task what known.if-what-eq0.value known.job_report-moved.result
+          went.0 (λ kinds. went.1 (kinds_ kinds)) size (a.task goes).0 (a.task goes).1 (λ zero_ kinds five. does.owners zero_ (kinds_ kinds) five)
+          (λ missed. (e.no missed, ap (λ (x : Shell). x.vms) (a.still goes (inl missed)).1))
+          e.on e.counts e.waits e.wakes e.undone e.begun e.says (λ low high owners. e.taken low high some refl owners) in
+    let not_ : Kinds m → m.kind ≢ 0 = λ kinds none. elim kinds [ | inl two ↦ omega (none, two) | inr three ↦ omega (none, three) ] in
+    subst (λ (x : Job). JobKnows s known.args.shell.new.vms x known.args.shell.new.task) (sym a.kept.1)
+      (reopen s known.args.shell.new.vms m known.args.shell.new.task (λ kinds. is (not_ kinds)))
+
+-- The turn in which it is published is the one that finds it so: only a step that is over takes a job on from phase 6.
+pub job_step-returns-clause-has {𝓁} : job_step-returns-clause-has-goal {𝓁}
+unfolding Published GoesOn
+job_step-returns-clause-has known six low high steps none =
+    let does = known.job_does-what.ensures in
+    let e = known.job_report-moved.ensures in
+    let a = known.job_after.ensures in
+    let d = known.borrow-job_does-3.new in
+    let m = known.borrow-job_report.new in
+    let what = known.job_does-what.result in
+    let at : d.job.phase ≡ 6 = does.six six steps in
+    let some : d.job.kind ≢ 0 = λ zero_. absurd (known.if-kind-eq0.is (sym does.kind ∙ zero_)) in
+    let same = ap (λ (j : Job). j.phase) a.kept.1 in
+    let moved : known.job_report-moved.result ≡ true = elim (both known.job_report-moved.result) [
+        | inl sure ↦ sure | inr missed ↦ absurd (omega (ap (λ (j : Job). j.phase) (e.no missed), same, at, low)) ] in
+    let top = e.says moved (omega (at)) in
+    let cases : (what ≡ 0) ⊎ (what ≡ 1) ⊎ (what ≡ 2) = omega (top) in
+    let one : what ≡ 1 = elim cases [
+      | inl z ↦ absurd (omega (ap (λ (j : Job). j.phase) (e.counts moved (omega (at)) z), same, at, low))
+      | inr (inl o) ↦ o
+      | inr (inr t) ↦ absurd (omega (ap (λ (j : Job). j.phase) (e.waits moved (omega (at)) t), same, high)) ] in
+    let kept : m.kind ≢ 0 = elim (e.on moved (omega (at)) one) [
+      | inl over ↦ (λ _. absurd (omega (over.1, same, low)))
+      | inr to ↦ (λ zero_. some (sym (ap (λ (j : Job). j.kind) to.1) ∙ zero_)) ] in
+    let task = a.task kept in
+    let had = does.has six one steps (task.1 none) in
+    subst (λ (g : List ℕ). Published known.args.shell.old.job.kind g known.args.shell.new.task) (sym (a.graph kept))
+      (subst (λ (t : Task). Published known.args.shell.old.job.kind known.borrow-job_does-4.new.volumes.work.old.graph t) (sym task.0) had)
