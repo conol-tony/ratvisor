@@ -2466,8 +2466,6 @@ def scenario_negative(shell, report, expect_disk=True):
         "vm resume 0",
         "vm restore image copy",
         "vm restore image copy root",
-        "stor images",
-        "stor image image",
         "stor discard image",
     ):
         ask(
@@ -2478,6 +2476,9 @@ def scenario_negative(shell, report, expect_disk=True):
             expect=("this build cannot do that yet, and nothing was changed",),
             absent=("unknown command",),
         )
+    # What only looks is there in every build.
+    ask(shell, report, "stor images", "no images at first", exact="no images")
+    ask(shell, report, "stor image image", "no image of that name", exact="no such image")
     if sentinel_vm and sentinel_fwd:
         # What the switches' commands refuse, and that each change is what the lists say afterwards. The machine's forwarded port goes first and comes back.
         ask(shell, report, "net switches", "no switches at first", exact="there are no switches")
