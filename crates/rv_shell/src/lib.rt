@@ -5179,6 +5179,7 @@ fn lose_owner(job: &mut Job)
     ensures off { job.old.phase ≢ 2 → job.old.stuck ≢ 2 → (job.new.phase ≢ 2) × (job.new.stuck ≢ 2) }
     ensures sources { (job.new.source ≡ job.old.source) × (job.new.source_owner ≡ job.old.source_owner) }
     ensures kept { job.new.kind ≡ job.old.kind }
+    ensures some { job.old.phase ≢ 0 → job.new.phase ≢ 0 }
 {
     if cancel_job(job) != ASKED_BACK && job.kind != 0 && job.phase != 0 && job.phase < UNDOING {
         job.stuck = job.phase;
@@ -5748,6 +5749,13 @@ fn fork_move(hw: &mut Hw, config: &Config, layout: &Layout, vms: &Vms, task: &mu
     ensures disks { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
     ensures job { task.new ≡ record task.old { fork = task.new.fork } }
     ensures same { (disks.new.volumes.mounted ≡ disks.old.volumes.mounted) × (disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph) }
+    // The rings are touched only where the machine is held, and once when the copy is given its devices: there it is found out where what it sends of its own begins.
+    ensures turns { phase ≢ 2 → (phase ≡ 5) ⊎ (task.old.step ≡ 1) ⊎ (task.old.fork.at ≢ 0) → turns.new ≡ turns.old }
+    ensures begun { phase ≡ 9 → task.old.step ≢ 1 → task.old.fork.at ≡ 0 → (result ≡ 1) × (task.new.fork.at ≡ 1) × specs.SendsItsOwn hw.old hw.new turns.new (hw.old.share.at (task.old.plan.slot % 64)) (specs.turn_of (task.old.plan.slot % 64) 25) ⊎ (2 ≤ result) }
+    // Every step that says that there is more is one processor's record, or one that was heard to go on; and it is over when all were.
+    ensures counted { phase ≡ 9 → (result ≡ 1 → task.new.fork.at ≡ task.old.fork.at + 1) × (result ≢ 1 → task.new.fork ≡ task.old.fork) }
+    ensures filled { phase ≡ 9 → result ≡ 0 → task.old.step ≢ 1 → specs.AllGiven task.old.fork }
+    ensures gone { phase ≡ 9 → result ≡ 0 → task.old.step ≡ 1 → 3 ≤ task.old.fork.at }
 {
     let from = (task.source % 64) as usize;
     let to = (task.plan.slot % 64) as usize;
@@ -5822,6 +5830,8 @@ fn fork_step(hw: &mut Hw, config: &Config, layout: &Layout, trial: &mut Graph, v
     }
     ensures made { phase ≡ 6 → task.new.why ≡ 0 → result ≡ 0 → specs.CopyOf disks.new.volumes.work.old.graph (task.new.plan.slot % 64) (task.new.source % 64) task.new.plan.machine }
     ensures others { (i : ℕ) → i < 64 → i ≢ task.old.plan.slot % 64 → specs.gate wires.new i ≡ specs.gate wires.old i }
+    // **What a copy has before it runs**, one step after the other (`CopyStep`).
+    ensures copies { specs.CopyStep phase result task.old task.new hw.old hw.new turns.old turns.new vms.old vms.new disks.old.volumes }
 {
     if phase == 1 {
         return fork_first(hw, config, layout, trial, vms, job, task, disks);
@@ -7443,6 +7453,11 @@ fn any_step(hw: &mut Hw, config: &Config, layout: &Layout, trial: &mut Graph, vm
         phase ≡ 6 → result ≡ 0 → task.old.kind ≡ job.old.kind → job.old.kind ≡ 3 → task.old.why ≡ 0 → (a : ℕ) → specs.ImageAt disks.old.volumes.work.old.graph task.old.image.id a
           → specs.ImageAt disks.new.volumes.work.old.graph task.old.image.id a
     }
+    ensures copies { job.old.kind ≡ 4 → specs.CopyStep phase result task.old task.new hw.old hw.new turns.old turns.new vms.old vms.new disks.old.volumes }
+    ensures up {
+        job.old.kind ≡ 4 → phase ≡ 10 → task.old.why ≡ 0 → result ≡ 0
+          → ((specs.gate wires.old (task.old.plan.slot % 64)).stage ≡ 1) × ((specs.gate wires.new (task.old.plan.slot % 64)).stage ≡ 2) × specs.Heard task.new (task.old.plan.slot % 64) 2
+    }
 {
     let kind = job.kind;
     if kind == JOB_FORK {
@@ -7516,6 +7531,14 @@ fn fork_work(hw: &mut Hw, config: &Config, layout: &Layout, shell: &mut Shell, d
     ensures again { result ≡ 3 → shell.new.task.why ≡ 0 → (shell.old.job.phase ≡ 12) × ((shell.new.job.stuck ≡ 2) ⊎ (6 ≤ shell.new.job.stuck)) }
     ensures why { shell.old.job.kind ≢ 1 → shell.new.task.why ≡ 0 → shell.old.task.why ≡ 0 }
     ensures mine { (shell.new.task.kind ≡ shell.new.job.kind) ⊎ (result ≡ 2) ⊎ (result ≡ 4) }
+    // **What a clone is given, and what its guest said** (`CopyTurn`).
+    ensures copies { shell.old.job.kind ≡ 4 → specs.CopyTurn (specs.at_phase shell.old.job) (result ≡ 1) shell.old.task shell.new.task hw.old hw.new turns.old turns.new shell.new.vms disks.old.volumes }
+    ensures up {
+        shell.old.job.kind ≡ 4 → shell.old.job.phase ≡ 10 → result ≡ 1 → shell.new.task.why ≡ 0
+          → ((specs.gate shell.old.wires (shell.old.task.plan.slot % 64)).stage ≡ 1) × ((specs.gate shell.new.wires (shell.old.task.plan.slot % 64)).stage ≡ 2)
+    }
+    ensures undone { result ≡ 4 → specs.at_phase shell.old.job ≡ 11 }
+    ensures forth { result ≡ 1 → shell.new.task.why ≡ 0 → (shell.old.job.phase ≢ 11) × (shell.old.job.phase ≢ 12) }
 {
     let phase = shell.job.phase;
     if shell.task.kind != shell.job.kind || !has_steps(shell.job.kind) {
@@ -7911,9 +7934,18 @@ fn job_does(hw: &mut Hw, config: &Config, layout: &Layout, shell: &mut Shell, di
     }
     ensures phase { specs.has_steps shell.old.job.kind ≡ true → shell.old.job.phase < 6 → specs.StaysIn shell.old.job shell.new.job ⊎ (shell.new.job.phase ≡ 0) ⊎ (shell.new.job.phase ≡ 12) × (shell.new.job.stuck ≡ shell.old.job.phase) }
     ensures again { specs.has_steps shell.old.job.kind ≡ true → result ≡ 3 → shell.new.task.why ≡ 0 → (shell.new.job.stuck ≡ 2) ⊎ (6 ≤ shell.new.job.stuck) }
-    ensures why { (shell.old.job.kind ≡ 2) ⊎ (shell.old.job.kind ≡ 3) → shell.new.task.why ≡ 0 → shell.old.task.why ≡ 0 }
-    ensures at { (shell.old.job.kind ≡ 2) ⊎ (shell.old.job.kind ≡ 3) → 1 ≤ specs.at_phase shell.new.job → specs.at_phase shell.new.job ≤ 10 → (specs.at_phase shell.new.job ≡ specs.at_phase shell.old.job) × (shell.new.job.phase < 11 → shell.new.job.phase ≡ shell.old.job.phase) }
+    ensures why { specs.has_steps shell.old.job.kind ≡ true → shell.old.job.kind ≢ 1 → shell.new.task.why ≡ 0 → shell.old.task.why ≡ 0 }
+    ensures at { specs.has_steps shell.old.job.kind ≡ true → shell.old.job.kind ≢ 1 → 1 ≤ specs.at_phase shell.new.job → specs.at_phase shell.new.job ≤ 10 → (specs.at_phase shell.new.job ≡ specs.at_phase shell.old.job) × (shell.new.job.phase < 11 → shell.new.job.phase ≡ shell.old.job.phase) }
     ensures mine { specs.has_steps shell.old.job.kind ≡ true → (shell.new.task.kind ≡ shell.new.job.kind) ⊎ (result ≡ 2) ⊎ (result ≡ 4) }
+    // **What a clone is given, and what its guest said** (`CopyTurn`).
+    ensures copies { shell.old.job.kind ≡ 4 → specs.CopyTurn (specs.at_phase shell.old.job) (result ≡ 1) shell.old.task shell.new.task hw.old hw.new turns.old turns.new shell.new.vms disks.old.volumes }
+    ensures up {
+        shell.old.job.kind ≡ 4 → shell.old.job.phase ≡ 10 → result ≡ 1 → shell.new.task.why ≡ 0
+          → ((specs.gate shell.old.wires (shell.old.task.plan.slot % 64)).stage ≡ 1) × ((specs.gate shell.new.wires (shell.old.task.plan.slot % 64)).stage ≡ 2)
+    }
+    ensures undone { specs.has_steps shell.old.job.kind ≡ true → shell.old.job.kind ≢ 1 → result ≡ 4 → (shell.old.job.phase < 6) ⊎ (specs.at_phase shell.old.job ≡ 11) }
+    // Once it is published, a step counts only for the machine that the job was admitted for.
+    ensures owned { specs.has_steps shell.old.job.kind ≡ true → shell.old.job.kind ≢ 1 → 6 ≤ shell.old.job.phase → shell.old.job.phase ≤ 10 → shell.new.task.why ≡ 0 → specs.owner_of shell.old.vms shell.old.job.target ≡ shell.old.job.target_owner }
 {
     let forks = has_steps(shell.job.kind);
     if !same_owners(&shell.vms, &shell.job) {
@@ -8031,9 +8063,11 @@ pub fn job_step(hw: &mut Hw, config: &Config, layout: &Layout, shell: &mut Shell
           → specs.ImageAt disks.new.volumes.work.old.graph shell.old.task.image.id a
     }
     // It goes on in a later phase than the first only from there, or from the first one when that is over.
-    ensures on { (shell.old.job.kind ≡ 2) ⊎ (shell.old.job.kind ≡ 3) → specs.GoesFrom shell.old.job shell.old.task shell.new.job shell.new.task }
+    ensures on { specs.has_steps shell.old.job.kind ≡ true → shell.old.job.kind ≢ 1 → specs.GoesFrom shell.old.job shell.old.task shell.new.job shell.new.task }
     // All that is said here of one turn (`Turn`), of which any number come one after another until the machine is entered (`entered_whole` in `proofs/Turns.antt`).
     ensures turn { (shell.old.job.kind ≡ 2) ⊎ (shell.old.job.kind ≡ 3) → specs.Turn shell.old disks.old.volumes shell.new disks.new.volumes }
+    // And all that is said of one turn of a clone (`CloneTurn`): `copied_whole` in `proofs/Clones.antt` says it of any number of them.
+    ensures clone { shell.old.job.kind ≡ 4 → specs.CloneTurn shell.old disks.old.volumes shell.new disks.new.volumes hw.old turns.old turns.new }
 {
     if shell.job.kind == 0 {
         if shell.posted {

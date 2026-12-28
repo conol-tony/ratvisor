@@ -24,7 +24,7 @@ pub from Rattle.rv_vm.specs use Freed, SendsItsOwn, turn_of, Looked, open_places
 pub from Rv.Machine use WordsOnlyIn
 from Rv.Machine use Machine
 pub from Rv.Machine use Window
-from Rattle.rv_vm.types use Fork
+from Rattle.rv_vm.types use Turns, Fork
 pub from Rv.Share use Quiet
 from native.Bool use leb, eqb, ltb
 pub from native.List use get_or
@@ -1969,6 +1969,45 @@ Entered kind bank task = (kind ≡ 4) × (get_or bank (64 + task.plan.slot % 64 
 abbrev pub Heard : Task → ℕ → ℕ → Type 0
 Heard task vm operation = (task.heard.vm ≡ vm) × (task.heard.challenge ≡ task.asked) × (task.heard.operation ≡ operation)
 
+-- Each processor of the copy was given its record: `at` counts them from 1 on, one for each step (`fork_fill`), after the one that gave it its devices.
+abbrev pub AllGiven : Fork → Type 0
+AllGiven f = (1 ≤ f.at) × ((f.count < f.at) ⊎ (64 < f.at))
+
+-- The copy comes to run: each of its processors has its record, the drive has the machine with its ID, and its guest is asked a question that was not asked before.
+abbrev pub Enters : Task → Task → Vms → Volumes Token Medium → Type 0
+Enters old new w d = (new.step ≡ 1) × AllGiven old.fork × (get_or w.state (old.plan.slot % 64) 0 ≡ 2)
+  × (get_or d.work.old.graph (64 + old.plan.slot % 64 * 64) 0 ≡ old.plan.machine) × (new.asked ≢ old.asked)
+
+-- **One step of a clone in phase `phase`**, if nothing was refused before. Its memory is done with a count of 0. In phase 9 it gets its devices first, and with that it is
+-- found out where in its ring begins what it sends of its own (`SendsItsOwn`), and no ring is touched after that; then it gets its processors, one by one; it comes to
+-- run only when all of them have theirs, and the drive has it; and that phase is over only when all of its processors were heard to go on. In phase 10 it is as
+-- itself when its own guest has answered the question that was put to it, and no other one.
+unfoldable pub CopyStep : ℕ → ℕ → Task → Task → Machine → Machine → Turns → Turns → Vms → Vms → Volumes Token Medium → Type 0
+CopyStep phase result old new was now told tnew v w d = old.why ≡ 0 →
+  (phase ≡ 5 → result ≡ 0 → new.fork.at ≡ 0)
+  × (phase ≡ 6 → (new.fork ≡ old.fork) × (new.step ≡ old.step))
+  × (phase ≡ 9 → old.step ≢ 1 → (result ≡ 0) ⊎ (result ≡ 10) → (result ≡ 10)
+      × (old.fork.at ≡ 0 → (new.fork.at ≡ 1) × (new.step ≡ old.step) × SendsItsOwn was now tnew (was.share.at (old.plan.slot % 64)) (turn_of (old.plan.slot % 64) 25))
+      × (old.fork.at ≢ 0 → (new.step ≡ old.step) × (new.fork.at ≡ old.fork.at + 1) ⊎ Enters old new w d))
+  × (phase ≡ 9 → old.step ≢ 1 → old.fork.at ≢ 0 → tnew ≡ told)
+  × (phase ≡ 9 → (result ≢ 0) × (result ≢ 10) → (new.step ≡ old.step) × (new.fork ≡ old.fork))
+  × (phase ≡ 9 → old.step ≡ 1 → (new.step ≡ 1) × (new.asked ≡ old.asked) × (result ≡ 0 → 2 ≤ old.fork.at))
+  × (phase ≡ 10 → (new.asked ≡ old.asked) × (result ≡ 0 → Heard new (old.plan.slot % 64) 2))
+  × ((phase ≡ 9) ⊎ (phase ≡ 10) → (new.plan ≡ old.plan) × (new.source ≡ old.source))
+
+-- What a turn of its job (`job_step`) does of that in the phase `at` that it is in: `over` if that phase is over by it.
+unfoldable pub CopyTurn : ℕ → Type 0 → Task → Task → Machine → Machine → Turns → Turns → Vms → Volumes Token Medium → Type 0
+CopyTurn at over old new was now told tnew w d = old.why ≡ 0 → new.why ≡ 0 →
+  (at ≡ 5 → over → (new.fork.at ≡ 0) × (new.step ≡ 0))
+  × (at ≡ 6 → (new.fork ≡ old.fork) × (new.step ≡ old.step))
+  × (at ≡ 9 → old.step ≢ 1 → (over → ⊥)
+      × (old.fork.at ≡ 0 → (new.fork ≡ old.fork) × (new.step ≡ old.step)
+          ⊎ (new.fork.at ≡ 1) × (new.step ≡ old.step) × SendsItsOwn was now tnew (was.share.at (old.plan.slot % 64)) (turn_of (old.plan.slot % 64) 25))
+      × (old.fork.at ≢ 0 → (tnew ≡ told) × ((new.step ≡ old.step) × (1 ≤ new.fork.at) ⊎ Enters old new w d)))
+  × (at ≡ 9 → old.step ≡ 1 → (new.step ≡ 1) × (new.asked ≡ old.asked) × (over → 2 ≤ old.fork.at))
+  × (at ≡ 10 → (new.asked ≡ old.asked) × (over → Heard new (old.plan.slot % 64) 2))
+  × ((at ≡ 9) ⊎ (at ≡ 10) → (new.plan ≡ old.plan) × (new.source ≡ old.source))
+
 -- The new generation has the image and its suspended machine (`SaveOver`), and the header that the state begins with is one that `head_check` lets through,
 -- with the checksums `crcs` of what was written.
 unfoldable pub ImageReady : Volumes Token Medium → Volumes Token Medium → List ℕ → Type 0
@@ -2045,6 +2084,17 @@ abbrev pub GoesFrom : Job → Task → Job → Task → Type 0
 GoesFrom old was new now = ((new.kind ≡ old.kind) ⊎ (new.kind ≡ 0) × (new.phase ≡ 0)) × (now.why ≡ 0 → was.why ≡ 0)
   × (1 ≤ at_phase new → at_phase new ≤ 10 → (at_phase new ≡ at_phase old)
       ⊎ (1 ≤ old.phase) × (old.phase < 11) × (new.phase ≡ next_phase old.kind old.phase))
+
+-- A phase is over by a turn after which the job is in another one, or over without having been taken back.
+abbrev pub OverBy : Job → Job → Type 0
+OverBy old new = (new.kind ≡ 0) × (6 ≤ old.phase) × (at_phase old ≢ 11) ⊎ (at_phase new ≢ at_phase old) × (1 ≤ at_phase new) × (at_phase new ≤ 10)
+
+-- **One turn of the job of a clone**: as `Turn`, with what the copy is given (`CopyTurn`), what is published of it, and whose machine it was all done for.
+unfoldable pub CloneTurn : Shell → Volumes Token Medium → Shell → Volumes Token Medium → Machine → Turns → Turns → Type 0
+CloneTurn a d b e was told tnew = GoesFrom a.job a.task b.job b.task
+  × ((mid : Machine) × CopyTurn (at_phase a.job) (OverBy a.job b.job) a.task b.task was mid told tnew b.vms d)
+  × (a.job.phase ≡ 6 → 7 ≤ b.job.phase → b.job.phase ≤ 10 → b.task.why ≡ 0 → CopyOf e.work.old.graph (b.task.plan.slot % 64) (b.task.source % 64) b.task.plan.machine)
+  × (6 ≤ a.job.phase → a.job.phase ≤ 10 → b.task.why ≡ 0 → owner_of a.vms a.job.target ≡ a.job.target_owner)
 
 -- **One turn of the job of a resume or a restore** (`job_step`), from the shell `a` and the inventory `d` to `b` and `e`: what it knows of its state, whatever that is, it
 -- knows after it too; it is the task of the same image, place and root; its branch is one that nothing referred to; and its machine comes to run only as what the drive had.
