@@ -1,0 +1,343 @@
+-- What is written to the state of a machine that is being saved, and read from it: which volume that is, and what the inventory says of it.
+from RattleGenerated.Prelude use ThisTarget, ◌≢◌, ◌⊎◌
+mod Saving ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from Rattle.rv_area.crate.needs use sync_next-returns-clause-words-goal, store_hidden-give_back-requires-goal, store_hidden-returns-goal,
+    put_state-returns-then-count-all-clause-crash-goal, put_state-returns-clause-done-goal, put_state-returns-clause-crash-goal, publish_kept-returns-goal,
+    end_state-returns-clause-done-goal, end_saving-returns-clause-made-goal, get_state-give_back-requires-goal, get_state-returns-goal, get_state-returns-clause-done-goal,
+    get_header-returns-clause-done-goal, free_numbers-give_back-requires-goal, free_numbers-returns-goal, draft_save-returns-clause-made-goal, draft_branch-returns-clause-made-goal,
+    sealed_by-loop-slot-preserved-goal,
+    draft_branched-returns-clause-made-goal, draft_resume-returns-clause-made-goal, draft_discard-returns-clause-made-goal, draft_unrooted-returns-clause-made-goal
+from Rattle.rv_area.crate.proofs.Disks use item, orderly_after
+from Rattle.rv_area.crate.proofs.Volumes use false_true, get_or-take, opened, shown_low, steady_carried
+from Rattle.rv_volumes.specs use through
+from Rattle.rv_area.specs use Among, Exclusive, bound, refers, tied, SaveAsked, BranchAsked, there, plain, SaveOver, Saved, StateRead, HeaderRead, Written, Untouched, content, crc_of, word_of, at_word, size_of, Consumed, Discarded, Restored, Unrooted, Carried, Copied, Disk, Holds, Image, LentAs, Medium, Orderly, Serving, Shown, Sound, Stated, StateOnly, Steady, Token, Covers, disk_of, get_or, take
+from Rattle.rv_area.types use Disks, Volumes
+from Rattle.rv_volumes.specs use put, Restoring, Saving, Survives, Publishing
+from Rattle.rv_volumes.types use Seal
+from native.Decide use ℕ_discrete
+from native.List use get_elem?-eq-get_or, length, length-take_of_le
+from std.Bool use cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The inventory's volumes, lent for one request ----
+
+abbrev Given : Volumes Token Medium → Volumes Token Medium → Type 0
+Given v l = l ≡ record v { usable = true; mounted = false }
+
+-- After a request that left the inventory's words, what `give_back` asks for is there.
+back_again : (v l n : Volumes Token Medium) → Sound v → v.mounted ≡ true → length v.work.old.graph ≡ 16384 → Given v l → Sound n → Carried l n
+    → Sound n × (n.usable ≡ true → (n.seal.chunks ≡ (disk_of n).now 1) × Shown (disk_of n).now n.seal.area n.seal.generation n.seal.sum n.work.old.graph)
+back_again v l n sound on long is good c =
+    let m = opened v sound on in
+    let seal : n.seal ≡ v.seal = c.1 ∙ ap (λ (x : Volumes Token Medium). x.seal) is in
+    let graph : n.work.old.graph ≡ v.work.old.graph = c.2 ∙ ap (λ (x : Volumes Token Medium). x.work.old.graph) is in
+    let disk : (disk_of l).now ≡ (disk_of v).now = ap (λ (x : Volumes Token Medium). (disk_of x).now) is in
+    ( good,
+      λ u.
+        let low : (w : ℕ) → w < 65536 → (disk_of n).now w ≡ (disk_of v).now w = λ w lt. c.3 u w lt ∙ ap (λ (f : Image). f w) disk in
+        ( ap (λ (s : Seal). s.chunks) seal ∙ m.4 ∙ sym (low 1 omega),
+          subst (λ (s : Seal). Shown (disk_of n).now s.area s.generation s.sum n.work.old.graph) (sym seal)
+            (subst (λ g. Shown (disk_of n).now v.seal.area v.seal.generation v.seal.sum g) (sym graph)
+              (shown_low (disk_of v).now (disk_of n).now v.seal.area v.seal.generation v.seal.sum v.work.old.graph long low m.5)) ) )
+
+abbrev Returned : Volumes Token Medium → Volumes Token Medium → Type 0
+Returned n b = b ≡ record n { usable = false; mounted = n.usable; closed = cond n.usable n.closed 3 }
+
+-- And each machine has what it had.
+still_orderly : (d new : Disks Token Medium) (l n : Volumes Token Medium) → Orderly d → Given d.volumes l → ((u : ℕ) → Holds (disk_of l) u → Holds (disk_of n) u)
+    → Sound new.volumes → Returned n new.volumes → new.of ≡ d.of → Orderly new × (new.of ≡ d.of)
+still_orderly d new l n was is holds sound back same =
+    orderly_after d new was sound same (λ u h.
+      subst (λ x. Holds x u) (sym (ap (λ (x : Volumes Token Medium). disk_of x) back))
+        (holds u (subst (λ x. Holds x u) (sym (ap (λ (x : Volumes Token Medium). disk_of x) is)) h)))
+
+pub sync_next-returns-clause-words {𝓁} : sync_next-returns-clause-words-goal {𝓁}
+sync_next-returns-clause-words known = grind only (known.end-disks, known.lend.ensures.is, known.sync-did.ensures.words, known.give_back.ensures.is)
+
+pub store_hidden-give_back-requires {𝓁} : store_hidden-give_back-requires-goal {𝓁}
+store_hidden-give_back-requires known =
+    let l = known.lend.ensures.is in
+    let e = known.store_all-did.ensures in
+    back_again known.args.disks.old.volumes known.borrow-lend.new known.borrow-store_all.new known.requires.0.0 known.requires.1 (grind only (known.ranges)) l e.value e.carried
+
+pub store_hidden-returns {𝓁} : store_hidden-returns-goal {𝓁}
+store_hidden-returns known =
+    let end_ = known.end-disks in
+    let g = known.give_back.ensures in
+    let its = still_orderly known.args.disks.old known.args.disks.new known.borrow-lend.new known.borrow-store_all.new known.requires.0 known.lend.ensures.is known.store_all-did.ensures.holds
+        (subst (λ (n : Disks Token Medium). Sound n.volumes) (sym end_) g.value) (ap (λ (n : Disks Token Medium). n.volumes) end_ ∙ g.is) (ap (λ (n : Disks Token Medium). n.of) end_) in
+    (its.0, its.1, ap (λ (n : Disks Token Medium). n.bare) end_)
+
+pub put_state-returns-then-count-all-clause-crash {𝓁} : put_state-returns-then-count-all-clause-crash-goal {𝓁}
+unfolding StateOnly
+put_state-returns-then-count-all-clause-crash known = inl (ap (λ (n : Disks Token Medium). disk_of n.volumes) known.end-disks)
+
+pub put_state-returns-clause-done {𝓁} : put_state-returns-clause-done-goal {𝓁}
+unfolding Stated
+put_state-returns-clause-done known = λ did.
+    let its = known.state_target-vol.ensures.its grind_qf in
+    let e = known.store_hidden.ensures.done did in
+    (e.0, grind_qf, (known.state_target-vol.result, grind_qf, its.0, its.1, its.2, e.1, e.2))
+
+pub put_state-returns-clause-crash {𝓁} : put_state-returns-clause-crash-goal {𝓁}
+unfolding StateOnly
+put_state-returns-clause-crash known =
+    let its = known.state_target-vol.ensures.its grind_qf in
+    inr (known.state_target-vol.result, grind_qf, its.0, known.store_hidden.ensures.crash)
+
+pub publish_kept-returns {𝓁} : publish_kept-returns-goal {𝓁}
+publish_kept-returns known =
+    let old = known.args.disks.old in
+    let e = known.matches!publish.ensures in
+    let done = orderly_after old known.args.disks.new known.requires.0 (subst (λ (n : Disks Token Medium). Sound n.volumes) (sym known.end-disks) e.value)
+        (ap (λ (n : Disks Token Medium). n.of) known.end-disks)
+        (λ u h. subst (λ (n : Disks Token Medium). Holds (disk_of n.volumes) u) (sym known.end-disks) (e.holds u h)) in
+    (done.0, done.1, ap (λ (n : Disks Token Medium). n.bare) known.end-disks)
+
+pub draft_branched-returns-clause-made {𝓁} : draft_branched-returns-clause-made-goal {𝓁}
+unfolding Copied
+draft_branched-returns-clause-made known = λ made. (known.borrow-draft.new.volumes.work.old.draft, known.draft.ensures.copied, 
+    subst (λ (n : Disks Token Medium). Restored known.borrow-draft.new.volumes.work.old.draft n.volumes.work.old.draft known.args.id) (sym known.end-disks) (known.end_restore.ensures.value made))
+
+pub draft_resume-returns-clause-made {𝓁} : draft_resume-returns-clause-made-goal {𝓁}
+unfolding Copied
+draft_resume-returns-clause-made known = λ made. (known.borrow-draft.new.volumes.work.old.draft, known.draft.ensures.copied, 
+    subst (λ (n : Disks Token Medium). Consumed known.borrow-draft.new.volumes.work.old.draft n.volumes.work.old.draft known.args.slot) (sym known.end-disks) (known.consume.ensures.value made))
+
+pub draft_discard-returns-clause-made {𝓁} : draft_discard-returns-clause-made-goal {𝓁}
+unfolding Copied
+draft_discard-returns-clause-made known = λ made. (known.borrow-draft.new.volumes.work.old.draft, known.draft.ensures.copied, 
+    subst (λ (n : Disks Token Medium). Discarded known.borrow-draft.new.volumes.work.old.draft n.volumes.work.old.draft known.args.id) (sym known.end-disks) (known.discard.ensures.value made))
+
+pub draft_unrooted-returns-clause-made {𝓁} : draft_unrooted-returns-clause-made-goal {𝓁}
+unfolding Copied
+draft_unrooted-returns-clause-made known = λ made. (known.borrow-draft.new.volumes.work.old.draft, known.draft.ensures.copied, 
+    subst (λ (n : Disks Token Medium). Unrooted known.borrow-draft.new.volumes.work.old.draft n.volumes.work.old.draft known.args.slot) (sym known.end-disks) (known.drop_root.ensures.value made))
+
+-- The CRC of the first 512 words, which are the header; and a word of it, where it was put.
+header_crc : (part_ now_ was : List ℕ) → length was ≡ 16384 → part_ ≡ take 512 now_ → now_ ≡ was → crc_of (word_of part_) (length part_) ≡ crc_of (word_of (take 512 was)) 512
+header_crc part_ now_ was long is same =
+    let e : part_ ≡ take 512 was = is ∙ ap (λ l. take 512 l) same in
+    ap (λ l. crc_of (word_of l) (length l)) e ∙ ap (λ n. crc_of (word_of (take 512 was)) n) (length-take_of_le 512 was (grind only (long)))
+
+header_word : (f : Image) (ws : List ℕ) (i : ℕ) → length ws ≡ 16384 → i < 512 → put f 0 (take 512 ws) i ≡ get_or ws i 0
+unfolding put
+header_word f ws i long lt =
+    let size : length (take 512 ws) ≡ 512 = length-take_of_le 512 ws (grind only (long)) in
+    grind only (size, lt, get_or-take 512 i ws lt)
+
+pub end_state-returns-clause-done {𝓁} : end_state-returns-clause-done-goal {𝓁}
+unfolding Stated
+end_state-returns-clause-done known = λ _.
+    let its = known.state_target-vol.ensures.its grind_qf in
+    let one = known.matches!sync_next.ensures in
+    let was = one.same grind_qf in
+    let mid = known.matches!borrow-sync_next.new.volumes in
+    let head = known.borrow-store_hidden.new.volumes in
+    let done = known.store_hidden.ensures.done known.if-not-store_hidden.is in
+    let two = known.matches!sync_next-else-not-store_hidden.ensures in
+    let last = known.matches!borrow-sync_next-else-not-store_hidden.new.volumes in
+    let old = known.args.disks.old.volumes in
+    let v = known.state_target-vol.result in
+    let end_ : known.args.disks.new.volumes ≡ last = ap (λ (d : Disks Token Medium). d.volumes) known.end-disks in
+    let wrote : Written (disk_of old).now (disk_of last).now v 0 (take 512 old.work.old.words) =
+        subst (λ (I : Image). Written (disk_of old).now I v 0 (take 512 old.work.old.words)) (sym (two.same grind_qf))
+          (subst (λ (I : Image). Written I (disk_of head).now v 0 (take 512 old.work.old.words)) was
+            (subst (λ l. Written (disk_of mid).now (disk_of head).now v 0 (take 512 l)) one.words done.2)) in
+    let since : (disk_of last).since ≡ (disk_of last).now ∷ [] = two.done grind_qf ∙ ap (λ (I : Image). I ∷ []) (sym (two.same grind_qf)) in
+    ( grind only (end_, two.same_inventory.2 grind_qf),
+      (v, grind_qf, its.0, its.1, its.2, subst (λ (I : Image). 0 + 8 ≤ size_of I v) was done.1,
+        subst (λ (x : Volumes Token Medium). Written (disk_of old).now (disk_of x).now v 0 (take 512 old.work.old.words)) (sym end_) wrote),
+      subst (λ (x : Volumes Token Medium). (disk_of x).since ≡ (disk_of x).now ∷ []) (sym end_) since,
+      known.end-sum ∙ known.crc-sum.ensures.value ∙ header_crc known.index.result.now last.work.old.words old.work.old.words (grind only (known.ranges)) known.index.ensures.value (two.words ∙ known.store_hidden.ensures.words ∙ one.words) )
+
+pub end_saving-returns-clause-made {𝓁} : end_saving-returns-clause-made-goal {𝓁}
+unfolding SaveOver Copied Stated put
+end_saving-returns-clause-made known = λ made.
+    let e = known.end_state.ensures.done known.if-not-end_state.is in
+    let d = known.draft.ensures in
+    let old = known.args.disks.old.volumes in
+    let new = known.args.disks.new.volumes in
+    let p = known.publish_kept.ensures.done grind_qf in
+    let end_ : new ≡ known.borrow-publish_kept.new.volumes = ap (λ (n : Disks Token Medium). n.volumes) known.end-disks in
+    let mid = known.borrow-draft.new.volumes.work.old.draft in
+    let s = e.1 in
+    ( grind only (end_, p.0),
+      ( mid, (λ i ne. d.copied i ne ∙ ap (λ g. get_or g i 0) known.end_state.ensures.graph.0),
+        subst (λ (x : Volumes Token Medium). Saved mid x.work.old.graph (crc_of (word_of (take 512 old.work.old.words)) 512)) (sym end_)
+          (subst (λ g. Saved mid g (crc_of (word_of (take 512 old.work.old.words)) 512)) (sym p.1)
+            (subst (λ n. Saved mid known.borrow-end_save.new n) e.3 (known.end_save-change.ensures.value grind_qf))),
+        (s.0, s.1, s.2, λ i lt.
+          ap (λ (x : Volumes Token Medium). content (disk_of x).now s.0 i) end_ ∙ (p.2 s.0 s.1).0.2 i omega
+            ∙ ap (λ (x : Medium). content (plain x.disk).now s.0 i) d.same.4 ∙ s.6.4 i omega ∙ header_word (content (disk_of old).now s.0) old.work.old.words i (grind only (known.ranges)) lt) ) )
+
+pub get_state-give_back-requires {𝓁} : get_state-give_back-requires-goal {𝓁}
+get_state-give_back-requires known =
+    let e = known.fetch_all-did.ensures in
+    back_again known.args.disks.old.volumes known.borrow-lend.new known.borrow-fetch_all.new known.requires.0 known.if-not-mounted.is (grind only (known.ranges)) known.lend.ensures.is e.value e.carried
+
+pub get_state-returns {𝓁} : get_state-returns-goal {𝓁}
+get_state-returns known =
+    let end_ = known.end-disks in
+    let g = known.give_back.ensures in
+    let its = still_orderly known.args.disks.old known.args.disks.new known.borrow-lend.new known.borrow-fetch_all.new known.requires known.lend.ensures.is known.fetch_all-did.ensures.holds
+        (subst (λ (n : Disks Token Medium). Sound n.volumes) (sym end_) g.value) (ap (λ (n : Disks Token Medium). n.volumes) end_ ∙ g.is) (ap (λ (n : Disks Token Medium). n.of) end_) in
+    (its.0, its.1, ap (λ (n : Disks Token Medium). n.bare) end_)
+
+pub get_state-returns-clause-done {𝓁} : get_state-returns-clause-done-goal {𝓁}
+unfolding StateRead
+get_state-returns-clause-done known = λ did.
+    let old = known.args.disks.old.volumes in
+    let e = known.fetch_all-did.ensures.done grind_qf in
+    let l = known.lend.ensures.is in
+    let g = known.give_back.ensures.is in
+    let end_ : known.args.disks.new.volumes ≡ known.borrow-give_back.new = ap (λ (d : Disks Token Medium). d.volumes) known.end-disks in
+    let row = known.image_of-at.ensures.its grind_qf in
+    let lent : disk_of known.borrow-lend.new ≡ disk_of old = ap (λ (x : Volumes Token Medium). disk_of x) l in
+    ( grind_qf,
+      ap (λ (x : Volumes Token Medium). disk_of x) end_ ∙ ap (λ (x : Volumes Token Medium). disk_of x) g ∙ e.0.0 ∙ lent,
+      ( known.image_of-at.result, grind_qf, row.0, row.1, λ i lt.
+        ap (λ (x : Volumes Token Medium). get_or x.work.old.words i 0) end_ ∙ ap (λ (x : Volumes Token Medium). get_or x.work.old.words i 0) g ∙ e.2 i lt
+          ∙ ap (λ (x : Disk). content x.now known.element-disks-volumes-work-graph.value (known.args.sector * 64 + i)) lent
+          ∙ ap (λ v. content (disk_of old).now v (known.args.sector * 64 + i)) (item old.work.old.graph (known.image_of-at.result + 7) known.element-disks-volumes-work-graph.value (grind only (known.ranges, known.if-at-ge16384.is, known.image_of-at.ensures.value)) known.element-disks-volumes-work-graph.is) ) )
+
+pub get_header-returns-clause-done {𝓁} : get_header-returns-clause-done-goal {𝓁}
+unfolding HeaderRead StateRead
+get_header-returns-clause-done known = λ did.
+    let e = known.get_state.ensures.done known.if-not-get_state.is in
+    let n = known.borrow-get_state.new.volumes in
+    let end_ : known.args.disks.new.volumes ≡ n = ap (λ (d : Disks Token Medium). d.volumes) known.end-disks in
+    let r = e.2 in
+    ( grind only (end_, e.0),
+      ( (r.0, r.1, r.2, r.3, λ i lt. ap (λ (x : Volumes Token Medium). get_or x.work.old.words i 0) end_ ∙ r.4 i lt),
+      elim known.after-if-at-lt15488.branch [
+        | inl way ↦
+            let row = known.image_of-at.ensures.its grind_qf in
+            ( known.image_of-at.result, ap (λ (x : Volumes Token Medium). get_or x.work.old.graph known.image_of-at.result 0) end_ ∙ row.1,
+              ap (λ (x : Volumes Token Medium). crc_of (word_of (take 512 x.work.old.words)) 512) end_
+                ∙ sym (way.crc.ensures.value ∙ header_crc way.index.result.now n.work.old.words n.work.old.words (grind only (known.ranges-returned-disks)) way.index.ensures.value refl)
+                ∙ way.if-crc-graph.is
+                ∙ item n.work.old.graph (known.image_of-at.result + 15) way.element-disks-volumes-work-graph.value (grind only (known.ranges-returned-disks, way.if-at-lt15488.is)) way.element-disks-volumes-work-graph.is
+                ∙ ap (λ (x : Volumes Token Medium). get_or x.work.old.graph (known.image_of-at.result + 15) 0) (sym end_) )
+        | inr way ↦ absurd (false_true (sym way.value-is ∙ did)) ] ) )
+
+-- ---- The numbers that are free ----
+
+steady_on : (a b c : Volumes Token Medium) → Steady a b → Steady b c → Steady a c
+steady_on a b c one two = (two.0 ∙ one.0, two.1 ∙ one.1, two.2 ∙ one.2, λ u. let t = two.3 u in let o = one.3 t.0 in (o.0, t.1 ∙ o.1))
+
+abbrev Looked : Volumes Token Medium → Volumes Token Medium → Type 0
+Looked l n = Sound n × Steady l n × ((u : ℕ) → Holds (disk_of l) u → Holds (disk_of n) u)
+
+-- What the one or two looks for a number left.
+more : (l n m : Volumes Token Medium) → Looked l n → Looked n m → Looked l m
+more l n m one two = (two.0, steady_on l n m one.1 two.1, λ u h. two.2 u (one.2 u h))
+
+pub free_numbers-give_back-requires {𝓁} : free_numbers-give_back-requires-goal {𝓁}
+free_numbers-give_back-requires known =
+    let l = known.borrow-lend.new in
+    let one = known.unused_from-vol.ensures in
+    let first : Looked l known.borrow-unused_from.new = (one.value, one.steady, one.holds) in
+    let its : Looked l known.after-if-two.disks-volumes = elim known.after-if-two.branch [
+      | inl way ↦ subst (λ x. Looked l x) (sym way.disks-volumes-is)
+          (more l known.borrow-unused_from.new way.borrow-unused_from-then-vol-lt128.new first (way.unused_from-other.ensures.value, way.unused_from-other.ensures.steady, way.unused_from-other.ensures.holds))
+      | inr way ↦ subst (λ x. Looked l x) (sym way.disks-volumes-is) first ] in
+    back_again known.args.disks.old.volumes l known.after-if-two.disks-volumes known.requires.0.0 known.requires.1 (grind only (known.ranges)) known.lend.ensures.is its.0
+      (steady_carried l known.after-if-two.disks-volumes its.1)
+
+pub free_numbers-returns {𝓁} : free_numbers-returns-goal {𝓁}
+free_numbers-returns known =
+    let l = known.borrow-lend.new in
+    let one = known.unused_from-vol.ensures in
+    let first : Looked l known.borrow-unused_from.new = (one.value, one.steady, one.holds) in
+    let its : Looked l known.after-if-two.disks-volumes = elim known.after-if-two.branch [
+      | inl way ↦ subst (λ x. Looked l x) (sym way.disks-volumes-is)
+          (more l known.borrow-unused_from.new way.borrow-unused_from-then-vol-lt128.new first (way.unused_from-other.ensures.value, way.unused_from-other.ensures.steady, way.unused_from-other.ensures.holds))
+      | inr way ↦ subst (λ x. Looked l x) (sym way.disks-volumes-is) first ] in
+    let end_ = known.end-disks in
+    let g = known.give_back.ensures in
+    let did = still_orderly known.args.disks.old known.args.disks.new l known.after-if-two.disks-volumes known.requires.0 known.lend.ensures.is its.2
+        (subst (λ (n : Disks Token Medium). Sound n.volumes) (sym end_) g.value) (ap (λ (n : Disks Token Medium). n.volumes) end_ ∙ g.is) (ap (λ (n : Disks Token Medium). n.of) end_) in
+    (did.0, did.1, ap (λ (n : Disks Token Medium). n.bare) end_)
+
+pub draft_save-returns-clause-made {𝓁} : draft_save-returns-clause-made-goal {𝓁}
+unfolding SaveAsked Copied Saving
+draft_save-returns-clause-made known = λ made.
+    let n = known.free_numbers-state.ensures in
+    let same = n.same known.if-not-mounted-2.is in
+    let d = known.draft.ensures in
+    let end_ = known.end-disks in
+    let saving = known.begin_save.ensures.value made in
+    ( ap (λ (x : Disks Token Medium). x.volumes.mounted) end_ ∙ d.same.0 ∙ known.if-not-mounted-2.is,
+      ap (λ (x : Disks Token Medium). disk_of x.volumes) end_ ∙ ap (λ (x : Medium). plain x.disk) d.same.4 ∙ same.0,
+      ap (λ (x : Disks Token Medium). x.volumes.work.old.graph) end_ ∙ d.same.3 ∙ same.1,
+      ( known.borrow-draft.new.volumes.work.old.draft, known.free_numbers-state.result, known.borrow-free_numbers.new,
+        (λ i ne. d.copied i ne ∙ ap (λ g. get_or g i 0) same.1),
+        subst (λ (x : Disks Token Medium). Saving known.borrow-draft.new.volumes.work.old.draft x.volumes.work.old.draft known.args.slot known.free_numbers-state.result known.borrow-free_numbers.new) (sym end_) saving,
+        n.free saving.6.0, n.second ) )
+
+pub draft_branch-returns-clause-made {𝓁} : draft_branch-returns-clause-made-goal {𝓁}
+unfolding BranchAsked Copied Restoring
+draft_branch-returns-clause-made known = λ made.
+    let n = known.free_numbers-vol.ensures in
+    let same = n.same known.if-not-mounted-2.is in
+    let d = known.draft.ensures in
+    let end_ = known.end-disks in
+    let asked = known.begin_restore.ensures.value made in
+    ( ap (λ (x : Disks Token Medium). x.volumes.mounted) end_ ∙ d.same.0 ∙ known.if-not-mounted-2.is,
+      ap (λ (x : Disks Token Medium). disk_of x.volumes) end_ ∙ ap (λ (x : Medium). plain x.disk) d.same.4 ∙ same.0,
+      ap (λ (x : Disks Token Medium). x.volumes.work.old.graph) end_ ∙ d.same.3 ∙ same.1,
+      ( known.borrow-draft.new.volumes.work.old.draft, known.free_numbers-vol.result,
+        (λ i ne. d.copied i ne ∙ ap (λ g. get_or g i 0) same.1),
+        subst (λ (x : Disks Token Medium). Restoring known.borrow-draft.new.volumes.work.old.draft x.volumes.work.old.draft known.args.id known.free_numbers-vol.result) (sym end_) asked,
+        n.free asked.7.0 ) )
+
+pub sealed_by-loop-slot-preserved {𝓁} : sealed_by-loop-slot-preserved-goal {𝓁}
+sealed_by-loop-slot-preserved known =
+    let i = known.loop-slot.invariant in
+    let now_ = known.loop-slot.slot in
+    let next = known.slot.is in
+    ( grind only (next, known.loop-slot-test.is),
+      λ small s lt sealed is. elim (ℕ_discrete s now_) [
+        | yes e ↦ elim known.not-then-vol-lt128.branch [
+          | inl way ↦ omega (small, way.if-vol-lt128.is)
+          | inr (inl way) ↦ sealed (ap (λ n. get_or known.args.bank.now (64 + n * 64 + 6) 0) e
+              ∙ sym (item known.args.bank.now (64 + now_ * 64 + 6) way.element-bank.value (grind only (known.ranges, known.loop-slot-test.is)) way.element-bank.is) ∙ way.if-bank-ne0.is)
+          | inr (inr way) ↦ way.if-tied-vol.is (way.tied.ensures.value ∙ ap (λ n. tied known.args.bank.now n) (sym e) ∙ is) ]
+        | no ne ↦ i.1 small s (grind only (lt, next, ne)) sealed is ] )
+
+-- ---- What a cut finds ----
+
+-- Where the drive has kept all that it was given, a volume that survives a cut has every word that it had.
+kept_whole : (d : Disk) (s : Image) (v w : ℕ) → d.since ≡ d.now ∷ [] → Survives d s v v → w < 2147483648 → content s v w ≡ content d.now v w
+kept_whole d s v w kept is lt =
+    let held = is.3 (w / 64) omega in
+    let now_ : held.0 ≡ d.now = elim (subst (λ l. Among held.0 l) kept held.1) [ | inl e ↦ e | inr none ↦ absurd none ] in
+    let at : w / 64 * 64 + w % 64 ≡ w = omega in
+    subst (λ k. content s v k ≡ content d.now v k) at
+      (held.2 (w % 64) omega ∙ ap (λ (I : Image). through d.now I v (w / 64 * 64 + w % 64)) now_)
+
+-- **A cut anywhere in the publication that ends a save** (`publish_kept`) leaves the inventory from before or the new one as a whole, and either way each volume has every
+-- word that it had: so where an image is ready, its header and all of its state are there.
+pub ready_is_whole : (d : Disk) (area gen : ℕ) (words : List ℕ) (s : Image) (v w : ℕ) → d.since ≡ d.now ∷ [] → Publishing d area gen words s → v < 128
+    → w < 2147483648 → content s v w ≡ content d.now v w
+ready_is_whole d area gen words s v w kept is lv lt = kept_whole d s v w kept (is.2 v lv) lt
+
+-- **What a save writes is in no volume that a row refers to**: a machine's, an image's or a public one with a binding. So a state that is being written changes none of these,
+-- whatever comes of it.
+pub state_is_nobodys : (graph : List ℕ) (v k : ℕ) → Exclusive graph → refers graph 384 ≡ v + 1 → k < 384 → refers graph k ≢ v + 1
+state_is_nobodys graph v k once target lt is = grind only (once k 384 lt omega (is ∙ sym target), is)
+
+-- **A suspended machine reaches no volume**: the one that `serve` would have to find is none.
+pub sealed_reaches_none : (graph : List ℕ) (vm : ℕ) → get_or graph (64 + vm * 64 + 6) 0 ≢ 0 → bound graph vm ≡ 0
+unfolding bound
+sealed_reaches_none graph vm sealed = grind only (sealed)
+
+-- An ordinary one has what its row binds to it, as before.
+pub ordinary_reaches_its : (graph : List ℕ) (vm : ℕ) → get_or graph (64 + vm * 64 + 6) 0 ≡ 0 → bound graph vm ≡ tied graph vm
+unfolding bound
+ordinary_reaches_its graph vm none = grind only (none)

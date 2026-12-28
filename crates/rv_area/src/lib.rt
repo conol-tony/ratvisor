@@ -24,7 +24,7 @@
 #![targets("x86_64-linux")]
 #![never_panics]
 
-ghost { from Rattle.rv_volumes.types use Bad, BadName, BadSize, Empty, Found, Created, Done, DriveFailed, Failed, Full, NameTaken, NoSource, NotReady, NumberTaken, Refused, Right, Unread, Unsaid };
+ghost { from Rattle.rv_volumes.types use Made, Bad, BadName, BadSize, Empty, Found, Created, Done, DriveFailed, Failed, Full, NameTaken, NoSource, NotReady, NumberTaken, Refused, Right, Unread, Unsaid };
 
 use core::marker::Owns;
 use core::mem::replace;
@@ -32,7 +32,8 @@ use rv_hw::Hw;
 use rv_nvme::{AREA_DISK, AREA_SLOT, DISK_SLOTS, DRIVES, FLUSH, Line, OVER, READ, SILENT, Slots, WRITE};
 use rv_nvme::{drive_of, drive_works, line_has, new_slots, nvme_poll, slot_go, slot_late, slot_part};
 use rv_usb::{HAS_INVENTORY, HAS_VOLUMES, NOT_DONE, area_named, area_seen, stick_part, usb_has};
-use rv_volumes::{BUILD, Bank, Buffer, CHUNK_SECTORS, CLEAN, Choice, Creation, DATA, Fit, VOLUMES, Order, Outcome, SELECTOR, Seal, Store, TARGETS};
+use rv_volumes::{BUILD, Bank, Buffer, CHUNK_SECTORS, CLEAN, Change, Choice, Creation, DATA, Fit, VOLUMES, Order, Outcome, SELECTOR, Seal, Store, TARGETS};
+use rv_volumes::{begin_restore, begin_save, consume, discard, drop_root, end_restore, end_save, image_of};
 use rv_volumes::{chunks_of, no_more, clone_as, count_free, crc, create_as, find, first_bank, fits, follows, format_next, good, keep, load, prepared, record_for, record_of, refers, same_words, settles, who};
 use rv_volumes::{publish as publish_bank, select as select_bank, upgrade as upgrade_area};
 use rv_volumes::{clone as clone_volume, create as create_volume, delete as delete_volume, find_name as find_volume_name, read as read_volume, read_name as read_volume_name, write as write_volume};
@@ -1201,6 +1202,7 @@ pub fn sync(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots) -> Outcome
           × ((specs.disk_of volumes.new).now ≡ (specs.disk_of volumes.old).now)
           × ((specs.disk_of volumes.new).since ≡ (specs.disk_of volumes.old).now ∷ [])
     }
+    ensures words { volumes.new.work.old.words ≡ volumes.old.work.old.words }
     ensures failed { result ≡ Failed → volumes.new.usable ≡ false }
     ensures refused { result ≡ Refused → specs.Untouched volumes.old volumes.new × (volumes.old.usable ≡ false) }
     ensures full { result ≢ Full }
@@ -2209,6 +2211,29 @@ pub fn unused(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots) -> u64
     VOLUMES
 }
 
+/// The lowest number from `from` on that no volume has, or 128 if there is none or the drive did not say: the second one, for a request that makes two.
+pub fn unused_from(volumes: &mut Volumes, hw: &Hw, slots: &mut Slots, from: u64) -> u64
+    requires { specs.Sound volumes.old }
+    ensures { specs.Sound volumes.new }
+    ensures free { result < 128 → (from ≤ result) × (volumes.new.usable ≡ true) × (specs.there (specs.disk_of volumes.old).now result ≡ false) }
+    ensures usable_same { volumes.new.usable ≡ true → specs.Untouched volumes.old volumes.new }
+    ensures holds { (u : ℕ) → specs.Holds (specs.disk_of volumes.old) u → specs.Holds (specs.disk_of volumes.new) u }
+    ensures steady { specs.Steady volumes.old volumes.new }
+{
+    let mut vol = from;
+    while vol < VOLUMES {
+        let sectors = size_of(volumes, hw, slots, vol);
+        if !volumes.usable {
+            return VOLUMES;
+        }
+        if sectors == NO_VOLUME {
+            return vol;
+        }
+        vol += 1;
+    }
+    VOLUMES
+}
+
 /// Makes the area one of 0.2 with no volumes and nothing in its inventory (`make_area`), unless a machine has one.
 pub fn renew(disks: &mut Disks, hw: &Hw, anyway: bool) -> Outcome
     requires { specs.Orderly disks.old }
@@ -2252,10 +2277,10 @@ pub fn take_in(disks: &mut Disks, hw: &Hw, bytes: u64, at: u64)
     }
 }
 
-/// Which volume the inventory says is machine `vm`'s disk, by its binding: the volume's number + 1, or 0 for none.
-pub fn bound(bank: &Bank, vm: u64) -> u64
+/// Which volume the inventory says is machine `vm`'s disk, by its binding, sealed or not: the volume's number + 1, or 0 for none.
+fn tied(bank: &Bank, vm: u64) -> u64
     requires { vm < 64 }
-    ensures { result ≡ specs.bound bank.now vm }
+    ensures { result ≡ specs.tied bank.now vm }
     ensures its { result ≢ 0 → (k : ℕ) × (k < 128) × (specs.refers bank.now k ≡ result) }
 {
     let at = (64 + vm * 64) as usize;
@@ -2271,6 +2296,20 @@ pub fn bound(bank: &Bank, vm: u64) -> u64
         k += 1;
     }
     0
+}
+
+/// The volume that machine `vm` may use, the same way. A machine that is suspended, or there for branches only, has none, whatever its row binds to it: nothing
+/// that it asks for reaches the disk that its image was made of.
+pub fn bound(bank: &Bank, vm: u64) -> u64
+    requires { vm < 64 }
+    ensures { result ≡ specs.bound bank.now vm }
+    ensures its { result ≢ 0 → (k : ℕ) × (k < 128) × (specs.refers bank.now k ≡ result) }
+    ensures sealed { specs.get_or bank.now (64 + vm * 64 + 6) 0 ≢ 0 → result ≡ 0 }
+{
+    if bank[(64 + vm * 64 + 6) as usize] != 0 {
+        return 0;
+    }
+    tied(bank, vm)
 }
 
 /// For one request of a machine, the volumes of an inventory are used by their numbers, as those of an area of 0.1 are.
@@ -2347,7 +2386,8 @@ fn give_all(disks: &mut Disks, hw: &Hw) -> bool
         let at = (64 + vm * 64) as usize;
         let mark = bound(&disks.volumes.work.graph, vm);
         let its = disks.volumes.work.graph[at + 10];
-        let bare = disks.volumes.work.graph[at] != 0 && disks.volumes.work.graph[at + 11] == 0;
+        // One that is sealed has no partition either.
+        let bare = disks.volumes.work.graph[at] != 0 && (disks.volumes.work.graph[at + 11] == 0 || disks.volumes.work.graph[at + 6] != 0);
         if mark != 0 {
             if disks.of[vm as usize] == 0 && !matches!(attach(disks, hw, vm, mark - 1), Outcome::Done) {
                 return false;
@@ -2682,6 +2722,8 @@ fn sync_next(disks: &mut Disks, hw: &Hw) -> Outcome
     ensures done {
         result ≡ Done → (specs.disk_of disks.new.volumes).since ≡ (specs.disk_of disks.old.volumes).now ∷ []
     }
+    ensures same { result ≡ Done → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
+    ensures words { disks.new.volumes.work.old.words ≡ disks.old.volumes.work.old.words }
     ensures spent { specs.Spent disks.old.volumes → specs.Spent disks.new.volumes }
     ensures same_inventory {
         (disks.new.volumes.seal ≡ disks.old.volumes.seal)
@@ -2928,4 +2970,314 @@ pub fn upgrade(disks: &mut Disks, hw: &Hw) -> Outcome
         vm += 1;
     }
     convert(&mut disks.volumes, hw, &mut disks.slots)
+}
+
+// ---- A saved machine (docs/INVENTORY.md, "Images") ----
+//
+// The state of a machine is a volume that nobody can name. While the operation that makes it is pending, its sectors are written through
+// `put_state`, from sector 8 on, and its header last, by `end_state`: so a state with a header is a whole one. What an image says is read through `get_state`.
+
+/// The sectors of a state's header, which come first.
+pub const STATE_HEADER: u64 = 8;
+
+/// How many chunks of 256 KiB the state of a machine with `mib` MiB takes: 1 MiB for all that is no memory, and the memory. The image's root takes none
+/// before the machine or a branch writes.
+pub fn state_chunks(mib: u64) -> u64
+    requires { mib ≤ 15360 }
+    ensures { result ≡ 4 + mib * 4 }
+{
+    4 + mib * 4
+}
+
+/// The volume of the state that the pending BUILD makes, or 128 if none does.
+fn state_target(volumes: &Volumes) -> u64
+    ensures { result ≤ 128 }
+    ensures its {
+        result ≢ 128 → (specs.refers volumes.now.work.old.graph 384 ≡ result + 1) × (specs.get_or volumes.now.work.old.graph 12 0 ≡ 1)
+          × (specs.get_or volumes.now.work.old.graph 25 0 ≡ 2) × (volumes.now.mounted ≡ true)
+    }
+{
+    if volumes.work.graph[25] != 2 {
+        return VOLUMES;
+    }
+    target(volumes, 0, BUILD)
+}
+
+/// Writes the first `count` sectors of `work.words` to volume `vol` of the inventory, from its sector `sector` on.
+fn store_hidden(disks: &mut Disks, hw: &Hw, vol: u64, sector: u64, count: u64) -> bool
+    requires { specs.Orderly disks.old × (disks.old.volumes.mounted ≡ true) × (vol < 128) × (1 ≤ count) × (count ≤ 256) × (sector ≤ 33554432) }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures done {
+        result ≡ true → (disks.new.volumes.mounted ≡ true) × (sector + count ≤ specs.size_of (specs.disk_of disks.old.volumes).now vol)
+          × specs.Written (specs.disk_of disks.old.volumes).now (specs.disk_of disks.new.volumes).now vol sector
+              (specs.take (count * 64) disks.old.volumes.work.old.words)
+    }
+    ensures crash {
+        specs.Covers (specs.Serving (specs.disk_of disks.old.volumes) vol sector (specs.take (count * 64) disks.old.volumes.work.old.words))
+          (specs.disk_of disks.old.volumes) (specs.disk_of disks.new.volumes)
+    }
+    ensures words { disks.new.volumes.work.old.words ≡ disks.old.volumes.work.old.words }
+    ensures graph { (disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph) × (disks.new.volumes.seal ≡ disks.old.volumes.seal) }
+{
+    lend(&mut disks.volumes);
+    let did = store_all(&mut disks.volumes, hw, &mut disks.slots, vol, sector, count);
+    give_back(&mut disks.volumes);
+    did
+}
+
+/// Writes the first `count` sectors of `work.words` to the state that is being made, from its sector `sector` on: never to the header's, which come last
+/// (`end_state`), and never past its end. Nothing else is changed, whatever comes of it.
+pub fn put_state(disks: &mut Disks, hw: &Hw, sector: u64, count: u64) -> bool
+    requires { specs.Orderly disks.old }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures done { result ≡ true → (disks.new.volumes.mounted ≡ true) × (8 ≤ sector) × specs.Stated disks.old.volumes disks.new.volumes sector count }
+    ensures crash { specs.StateOnly disks.old.volumes disks.new.volumes sector (specs.take (count * 64) disks.old.volumes.work.old.words) }
+    ensures graph { (disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph) × (disks.new.volumes.seal ≡ disks.old.volumes.seal) }
+{
+    let vol = state_target(&disks.volumes);
+    let all = disks.volumes.work.graph[26];
+    if vol >= VOLUMES || count == 0 || count > 256 || all > 0x200_0000 || sector < STATE_HEADER || sector >= all || count > all - sector {
+        return false;
+    }
+    store_hidden(disks, hw, vol, sector, count)
+}
+
+/// Ends the state that is being made: the drive keeps all of it, then gets its header, the first 512 words of `work.words`, and keeps that too. **So a header
+/// is there only if the rest is.** `sum` is the header's CRC then, for the image's row.
+fn end_state(disks: &mut Disks, hw: &Hw, sum: &mut u64) -> bool
+    requires { specs.Orderly disks.old }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures done {
+        result ≡ true → (disks.new.volumes.mounted ≡ true) × specs.Stated disks.old.volumes disks.new.volumes 0 8
+          × ((specs.disk_of disks.new.volumes).since ≡ (specs.disk_of disks.new.volumes).now ∷ [])
+          × (sum.new ≡ specs.crc_of (specs.word_of (specs.take 512 disks.old.volumes.work.old.words)) 512)
+    }
+    ensures graph { (disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph) × (disks.new.volumes.seal ≡ disks.old.volumes.seal) }
+{
+    let vol = state_target(&disks.volumes);
+    if vol >= VOLUMES {
+        return false;
+    }
+    if !matches!(sync_next(disks, hw), Outcome::Done) || !store_hidden(disks, hw, vol, 0, STATE_HEADER) || !matches!(sync_next(disks, hw), Outcome::Done) {
+        return false;
+    }
+    *sum = crc(&disks.volumes.work.words[..512]);
+    true
+}
+
+/// Publishes the draft while the drive has nothing that it could lose: what the new generation says is ready is there, whatever comes.
+fn publish_kept(disks: &mut Disks, hw: &Hw) -> bool
+    requires {
+        specs.Orderly disks.old × (disks.old.volumes.mounted ≡ true) × ((specs.disk_of disks.old.volumes).since ≡ (specs.disk_of disks.old.volumes).now ∷ [])
+    }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures done {
+        result ≡ true → (disks.new.volumes.mounted ≡ true) × (disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.draft)
+          × specs.Alike (specs.disk_of disks.old.volumes).now (specs.disk_of disks.new.volumes).now
+    }
+    ensures crash {
+        specs.Covers (specs.Publishing (specs.disk_of disks.old.volumes) disks.old.volumes.seal.area disks.old.volumes.seal.generation disks.old.volumes.work.old.draft)
+          (specs.disk_of disks.old.volumes) (specs.disk_of disks.new.volumes)
+    }
+{
+    matches!(publish(&mut disks.volumes, hw, &mut disks.slots), Outcome::Done)
+}
+
+/// Ends a save, with the image's name: the state gets its header, which is in the first 512 words of `work.words`, and in one generation the image is ready and its
+/// machine is suspended. The machine has its disk no more from then on (`take_up`). After anything but `Made` the operation is pending still, or nobody
+/// knows, if the area is closed (`Drive`).
+pub fn end_saving(disks: &mut Disks, hw: &Hw, lo: u64, hi: u64) -> Change
+    requires { specs.Orderly disks.old }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures made {
+        result ≡ Made → (disks.new.volumes.mounted ≡ true)
+          × specs.SaveOver disks.old.volumes disks.new.volumes (specs.crc_of (specs.word_of (specs.take 512 disks.old.volumes.work.old.words)) 512)
+    }
+{
+    let mut sum: u64 = 0;
+    if !end_state(disks, hw, &mut sum) {
+        return Change::Drive;
+    }
+    draft(disks);
+    let change = end_save(&mut disks.volumes.work.draft, lo, hi, sum);
+    if !matches!(change, Change::Made) {
+        return change;
+    }
+    if publish_kept(disks, hw) { Change::Made } else { Change::Drive }
+}
+
+/// Reads `count` sectors of the state of the image with that ID, from its sector `sector` on, to the start of `work.words`. It says whether they are there.
+pub fn get_state(disks: &mut Disks, hw: &Hw, id: u64, sector: u64, count: u64) -> bool
+    requires { specs.Orderly disks.old }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures done {
+        result ≡ true → (disks.new.volumes.mounted ≡ true) × ((specs.disk_of disks.new.volumes) ≡ (specs.disk_of disks.old.volumes))
+          × specs.StateRead disks.old.volumes disks.new.volumes id sector count
+    }
+    ensures graph { (disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph) × (disks.new.volumes.seal ≡ disks.old.volumes.seal) }
+{
+    if !disks.volumes.mounted {
+        return false;
+    }
+    let at = image_of(&disks.volumes.work.graph, id);
+    if at >= 16384 {
+        return false;
+    }
+    let vol = disks.volumes.work.graph[(at + 7) as usize];
+    let all = disks.volumes.work.graph[(at + 10) as usize];
+    if vol >= VOLUMES || count == 0 || count > 256 || all > 0x200_0000 || sector >= all || count > all - sector {
+        return false;
+    }
+    lend(&mut disks.volumes);
+    let did = fetch_all(&mut disks.volumes, hw, &mut disks.slots, vol, sector, count);
+    give_back(&mut disks.volumes);
+    did && disks.volumes.mounted
+}
+
+/// Reads the header of the image with that ID, 512 words, to the start of `work.words`. It says whether it is there and is the very one that its row was
+/// published with.
+pub fn get_header(disks: &mut Disks, hw: &Hw, id: u64) -> bool
+    requires { specs.Orderly disks.old }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures done { result ≡ true → (disks.new.volumes.mounted ≡ true) × specs.HeaderRead disks.old.volumes disks.new.volumes id }
+    ensures graph { (disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph) × (disks.new.volumes.seal ≡ disks.old.volumes.seal) }
+{
+    if !get_state(disks, hw, id, 0, STATE_HEADER) {
+        return false;
+    }
+    let at = image_of(&disks.volumes.work.graph, id);
+    at < 15488 && crc(&disks.volumes.work.words[..512]) == disks.volumes.work.graph[(at + 15) as usize]
+}
+
+/// The lowest number that no volume of the inventory has, and if `two`, the one after it in `other`; each is 128 if there is none.
+fn free_numbers(disks: &mut Disks, hw: &Hw, two: bool, other: &mut u64) -> u64
+    requires { specs.Orderly disks.old × (disks.old.volumes.mounted ≡ true) }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures same {
+        disks.new.volumes.mounted ≡ true → ((specs.disk_of disks.new.volumes) ≡ (specs.disk_of disks.old.volumes))
+          × (disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph)
+    }
+    ensures free { result < 128 → specs.there (specs.disk_of disks.old.volumes).now result ≡ false }
+    ensures second { other.new < 128 → specs.there (specs.disk_of disks.old.volumes).now other.new ≡ false }
+{
+    lend(&mut disks.volumes);
+    let vol = unused_from(&mut disks.volumes, hw, &mut disks.slots, 0);
+    *other = VOLUMES;
+    if two && vol < VOLUMES {
+        *other = unused_from(&mut disks.volumes, hw, &mut disks.slots, vol + 1);
+    }
+    give_back(&mut disks.volumes);
+    vol
+}
+
+/// Has the draft be that of a save of the machine in place `slot` (`begin_save`), for `publish_draft`. All that it needs is looked for first, so that nothing is
+/// published if there is not enough: numbers for the state and the root, and the chunks of the state (`state_chunks`).
+pub fn draft_save(disks: &mut Disks, hw: &Hw, slot: u64, lo: u64, hi: u64, job: u64) -> Change
+    requires { specs.Orderly disks.old }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures made {
+        result ≡ Made → (disks.new.volumes.mounted ≡ true) × ((specs.disk_of disks.new.volumes) ≡ (specs.disk_of disks.old.volumes))
+          × (disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph) × specs.SaveAsked disks.old.volumes disks.new.volumes slot
+    }
+{
+    if !disks.volumes.mounted {
+        return Change::Drive;
+    }
+    if slot >= 64 {
+        return Change::Absent;
+    }
+    let m = 64 + slot * 64;
+    let mib = disks.volumes.work.graph[(m + 2) as usize];
+    if mib > 15360 {
+        return Change::Large;
+    }
+    if free_chunks(&disks.volumes) < state_chunks(mib) {
+        return Change::Room;
+    }
+    let with = disks.volumes.work.graph[(m + 8) as usize] == 2;
+    let mut root = VOLUMES;
+    let state = free_numbers(disks, hw, with, &mut root);
+    if !disks.volumes.mounted {
+        return Change::Drive;
+    }
+    draft(disks);
+    begin_save(&mut disks.volumes.work.draft, slot, state, root, lo, hi, job)
+}
+
+/// The same for a branch of the image with that ID (`begin_restore`).
+pub fn draft_branch(disks: &mut Disks, hw: &Hw, id: u64, lo: u64, hi: u64, slot: u64, job: u64) -> Change
+    requires { specs.Orderly disks.old }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures made {
+        result ≡ Made → (disks.new.volumes.mounted ≡ true) × ((specs.disk_of disks.new.volumes) ≡ (specs.disk_of disks.old.volumes))
+          × (disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph) × specs.BranchAsked disks.old.volumes disks.new.volumes id
+    }
+{
+    if !disks.volumes.mounted {
+        return Change::Drive;
+    }
+    let mut other = VOLUMES;
+    let vol = free_numbers(disks, hw, false, &mut other);
+    if !disks.volumes.mounted {
+        return Change::Drive;
+    }
+    draft(disks);
+    begin_restore(&mut disks.volumes.work.draft, id, vol, lo, hi, slot, job)
+}
+
+/// Has the draft end the restore of the image with that ID, for the machine with that row (`end_restore`).
+pub fn draft_branched(disks: &mut Disks, id: u64, row: &[u64; 64]) -> Change
+    requires { specs.Orderly disks.old }
+    ensures { specs.Drafted disks.old disks.new }
+    ensures made { result ≡ Made → (mid : List ℕ) × specs.Copied disks.old.volumes.work.old.graph mid × specs.Restored mid disks.new.volumes.work.old.draft id }
+{
+    draft(disks);
+    end_restore(&mut disks.volumes.work.draft, id, row)
+}
+
+/// Has the draft say that the suspended machine in place `slot` goes on (`consume`).
+pub fn draft_resume(disks: &mut Disks, slot: u64, job: u64) -> Change
+    requires { specs.Orderly disks.old }
+    ensures { specs.Drafted disks.old disks.new }
+    ensures made { result ≡ Made → (mid : List ℕ) × specs.Copied disks.old.volumes.work.old.graph mid × specs.Consumed mid disks.new.volumes.work.old.draft slot }
+{
+    draft(disks);
+    consume(&mut disks.volumes.work.draft, slot, job)
+}
+
+/// Has the draft say that the image with that ID goes (`discard`).
+pub fn draft_discard(disks: &mut Disks, id: u64, job: u64) -> Change
+    requires { specs.Orderly disks.old }
+    ensures { specs.Drafted disks.old disks.new }
+    ensures made { result ≡ Made → (mid : List ℕ) × specs.Copied disks.old.volumes.work.old.graph mid × specs.Discarded mid disks.new.volumes.work.old.draft id }
+{
+    draft(disks);
+    discard(&mut disks.volumes.work.draft, id, job)
+}
+
+/// Has the draft say that the disk of the suspended machine in place `slot` goes (`drop_root`).
+pub fn draft_unrooted(disks: &mut Disks, slot: u64, job: u64) -> Change
+    requires { specs.Orderly disks.old }
+    ensures { specs.Drafted disks.old disks.new }
+    ensures made { result ≡ Made → (mid : List ℕ) × specs.Copied disks.old.volumes.work.old.graph mid × specs.Unrooted mid disks.new.volumes.work.old.draft slot }
+{
+    draft(disks);
+    drop_root(&mut disks.volumes.work.draft, slot, job)
+}
+
+/// The suspended machine whose own disk volume `vol` is, by its place, or 64 if it is none's. What it holds may not be changed by anybody, and only
+/// `draft_unrooted` lets it go.
+pub fn sealed_by(bank: &Bank, vol: u64) -> u64
+    ensures { result ≤ 64 }
+    ensures its { result < 64 → (specs.get_or bank.now (64 + result * 64 + 6) 0 ≢ 0) × (specs.tied bank.now result ≡ vol + 1) }
+    ensures none { result ≡ 64 → vol < 128 → (s : ℕ) → s < 64 → specs.get_or bank.now (64 + s * 64 + 6) 0 ≢ 0 → specs.tied bank.now s ≢ vol + 1 }
+{
+    let mut slot: u64 = 0;
+    while slot < 64 {
+        if vol < VOLUMES && bank[(64 + slot * 64 + 6) as usize] != 0 && tied(bank, slot) == vol + 1 {
+            return slot;
+        }
+        slot += 1;
+    }
+    64
 }

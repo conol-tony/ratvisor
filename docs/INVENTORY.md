@@ -193,21 +193,25 @@ this format write to the area.
 |---|---|
 | 0 | stable ID |
 | 1–2 | name |
-| 3 | source machine's stable ID |
+| 3 | stable ID of the machine that it was made of |
 | 4–5 | its name |
 | 6 | its slot |
 | 7 | number of the hidden volume that has the state |
 | 8 | number of the one that has the root, or 128 |
-| 9 | stable ID of the disk that it was made from, or 0 |
-| 10 | the state's sectors |
-| 11 | the root's sectors, or 0 |
-| 12 | memory, MiB |
-| 13 | processors |
-| 14 | ABI |
-| 15 | CRC of the state's header |
+| 9 | stable ID of the disk that it was made from; 0 if and only if word 8 is 128 |
+| 10 | the state's sectors: 2,048 for each MiB of memory, and 2,048 more |
+| 11 | the root's sectors, at most 33,554,432; 0 if and only if word 8 is 128 |
+| 12 | memory, MiB, 1–15,360 |
+| 13 | processors, 1–64 |
+| 14 | the state's version, 1 (`docs/STATE.md`) |
+| 15 | CRC of the state's header: of all its 4096 bytes as they are on the volume, its own word 27 too |
 | 16 | status, 1 READY |
 | 17 | stable ID of the machine that it seals, or 0 |
 | 18–63 | zero |
+
+**A machine with word 6 not 0 is sealed by its image, and by that alone**: word 17 of the image is its ID, and so is word 3; and an image seals no other
+machine than that. The two say the same memory and processors. A *suspended* machine (1) has the disk that it had: its words 9 and 10 are the image's 9 and
+11. One *for branches only* (2) has no disk any more, and its image has a root.
 
 ## What fits together
 
@@ -263,6 +267,24 @@ anything is written. At the last generation the inventory can still be used, but
 **A pending operation that is found** when the area is opened is told, and refuses every other change. It is finished only when that
 is asked for: BUILD becomes CLEAN, and CLEAN deletes the targets that are still there. A target that is there and is
 not what its row says is not deleted, and the area is closed.
+
+**Images.** What is done with one is always one publication, between what it needs and what it leaves:
+
+| | Before | The publication | After |
+|---|---|---|---|
+| save | BUILD of the state and, with a disk, of the root; the root is made as a clone of the machine's volume; the state is written, its header last, and flushed | the image's row, and the machine suspended and sealed | |
+| resume | every CRC of the state is right | the machine is an ordinary one on the disk that it had, no image, CLEAN of its volumes | **only now** its processors may be entered; then the volumes are removed |
+| restore | BUILD of a public volume, made as a clone of the image's root | a machine on that volume. The image's own one keeps its ID and port, and is not sealed any more; its old disk is a volume that no machine has | |
+| delete of a sealed disk | | the machine is for branches only, without a disk; no binding; CLEAN of the volume | the volume is removed |
+| discard | not of a machine's for branches only | no image, CLEAN of its volumes; a suspended machine is an ordinary one, and what its memory had is lost | the volumes are removed |
+
+**The state is written in windows** of up to 256 sectors, and only while the BUILD that makes it is pending: from sector 8 on, in any order (`put_state` of `rv_area`), and
+at the end the header, sectors 0–7, between two flushes. So a header that is there is one of a whole state, and the generation that says that the image is ready
+is written only after the drive has kept the header (`end_saving`). A save needs 4 chunks and 4 for each MiB of the machine's memory; the clone of the
+disk needs none before one of the two is written. If they are not there, nothing is begun.
+
+**Nothing is written to a sealed machine's volume, nor to an image's root**: no machine that is not an ordinary one is given a volume, and nobody reaches a hidden
+one. So the memory of the state and the disk go together as long as there is the image.
 
 **The upgrade** of an area of 0.1, which is never undone, needs a backup and that nothing is attached. It checks every record's
 unused words, and takes sector 1 only if that has zeros, or is the empty selector of an upgrade that was cut off, with the

@@ -15,7 +15,7 @@ from Rattle.rv_area.types use Disks, Volumes
 from Rattle.rv_volumes.types use Seal
 pub from native.List use drop, take
 pub from Rattle.rv_nvme.specs use After, Awaited, Command, Part, Ready, Right, SameAsked, Traffic, Slate, Tried, Well
-pub from Rattle.rv_volumes.specs use Alike, Aside, Backed, Branching, Chosen, Cleaned, Exclusive, Low, LowBut, Making, Once, Published, Publishing, Recorded, Selector, Survives, Upgrading, bank_at, crc_of, refers, word_of,
+pub from Rattle.rv_volumes.specs use Consumed, Discarded, Restored, Restoring, Saved, Saving, Unrooted, at_word, Alike, Aside, Backed, Branching, Chosen, Cleaned, Exclusive, Low, LowBut, Making, Once, Published, Publishing, Recorded, Selector, Survives, Upgrading, bank_at, crc_of, refers, word_of,
     AllUsedBelow, Among, Blend, Broke, Cloning, Counted, Covers, Creating, Deleting, Disk, Flushed, Image, Kept, Left, Loaded, Lost,
     LowestFree, LowestNamed, MayWrite, Meant, Name, NameFree, NameOk, NameUsed, nothing, Others, Putting, PartWritten, Reads, Recovers,
     Reread, Same, Valid, WellFormed, Within, Written, Wrote, content, free_below, make_name, name_of, no_name, put, size_of, there, valid_name
@@ -241,10 +241,14 @@ bound_from _ _ zero _ = 0
 bound_from graph id (suc n) k = cond (eqb (get_or graph (6272 + k * 8) 0) id) (refers graph k) (bound_from graph id n (k + 1))
 
 -- What the inventory says is machine `vm`'s volume: by its row's stable ID, never by a number alone.
-unfoldable pub bound : List ℕ → ℕ → ℕ
-bound graph vm =
+unfoldable pub tied : List ℕ → ℕ → ℕ
+tied graph vm =
     let id = get_or graph (64 + vm * 64 + 9) 0 in
     cond (eqb (get_or graph (64 + vm * 64) 0) 0) 0 (cond (eqb (get_or graph (64 + vm * 64 + 8) 0) 2) (cond (eqb id 0) 0 (bound_from graph id 128 0)) 0)
+
+-- And the one that it may use: none, if the machine is suspended or for branches only.
+unfoldable pub bound : List ℕ → ℕ → ℕ
+bound graph vm = cond (eqb (get_or graph (64 + vm * 64 + 6) 0) 0) (tied graph vm) 0
 
 -- What a request on one volume leaves of the inventory: all that says which it is, and of the area each word before the maps.
 abbrev pub Carried : Volumes Token Medium → Volumes Token Medium → Type 0
@@ -340,3 +344,41 @@ Serving d v sector words s = Recovers d s v × PartWritten d s v sector words
 -- CLEAN (2). So no operation is begun that could never be ended for want of a generation.
 abbrev pub Ends : ℕ → ℕ → Type 0
 Ends g pending = g + cond (eqb pending 1) 2 (cond (eqb pending 2) 1 0) ≤ 18446744073709551615
+
+-- The state that the pending BUILD makes, which nothing else in the inventory refers to, has these sectors now, from `sector` on, and no other volume is changed.
+unfoldable pub Stated : Volumes Token Medium → Volumes Token Medium → ℕ → ℕ → Type 0
+Stated old new sector count = (v : ℕ) × (v < 128) × (refers old.work.old.graph 384 ≡ v + 1) × (get_or old.work.old.graph 12 0 ≡ 1) × (get_or old.work.old.graph 25 0 ≡ 2)
+  × (sector + count ≤ size_of (disk_of old).now v) × Written (disk_of old).now (disk_of new).now v sector (take (count * 64) old.work.old.words)
+
+-- Whatever came of it, a crash finds each volume as it was but that one, and of that one only these sectors changed; or nothing was asked of the drive.
+unfoldable pub StateOnly : Volumes Token Medium → Volumes Token Medium → ℕ → List ℕ → Type 0
+StateOnly old new sector words = (disk_of new ≡ disk_of old)
+  ⊎ ((v : ℕ) × (v < 128) × (refers old.work.old.graph 384 ≡ v + 1) × Covers (Serving (disk_of old) v sector words) (disk_of old) (disk_of new))
+
+-- The inventory's words but the generation: what a draft begins as.
+unfoldable pub Copied : List ℕ → List ℕ → Type 0
+Copied graph mid = (i : ℕ) → i ≢ 3 → get_or mid i 0 ≡ get_or graph i 0
+
+-- **The save is over**: the new generation has the image and the suspended machine, the CRC in its row is that of the header, and that very header is at the start of
+-- the state, whose volume the pending BUILD had made.
+unfoldable pub SaveOver : Volumes Token Medium → Volumes Token Medium → ℕ → Type 0
+SaveOver old new sum = (mid : List ℕ) × Copied old.work.old.graph mid × Saved mid new.work.old.graph sum
+  × ((v : ℕ) × (v < 128) × (refers old.work.old.graph 384 ≡ v + 1) × ((i : ℕ) → i < 512 → content (disk_of new).now v i ≡ get_or old.work.old.words i 0))
+
+-- An image with that ID is in the inventory, and the words are what its state holds from there on.
+unfoldable pub StateRead : Volumes Token Medium → Volumes Token Medium → ℕ → ℕ → ℕ → Type 0
+StateRead old new id sector count = (a : ℕ) × (a + 64 ≤ 15488) × (id ≢ 0) × (at_word old.work.old.graph a ≡ id)
+  × ((i : ℕ) → i < count * 64 → get_or new.work.old.words i 0 ≡ content (disk_of old).now (at_word old.work.old.graph (a + 7)) (sector * 64 + i))
+
+-- And those of its header, with the CRC that the row says.
+unfoldable pub HeaderRead : Volumes Token Medium → Volumes Token Medium → ℕ → Type 0
+HeaderRead old new id = StateRead old new id 0 8
+  × ((a : ℕ) × (at_word new.work.old.graph a ≡ id) × (crc_of (word_of (take 512 new.work.old.words)) 512 ≡ at_word new.work.old.graph (a + 15)))
+
+-- The draft is that of a save of that machine, into volumes that are not there; so there is nothing that its pair could be mistaken for.
+unfoldable pub SaveAsked : Volumes Token Medium → Volumes Token Medium → ℕ → Type 0
+SaveAsked old new slot = (mid : List ℕ) × (state root : ℕ) × Copied old.work.old.graph mid × Saving mid new.work.old.draft slot state root
+  × (there (disk_of old).now state ≡ false) × (root < 128 → there (disk_of old).now root ≡ false)
+
+unfoldable pub BranchAsked : Volumes Token Medium → Volumes Token Medium → ℕ → Type 0
+BranchAsked old new id = (mid : List ℕ) × (vol : ℕ) × Copied old.work.old.graph mid × Restoring mid new.work.old.draft id vol × (there (disk_of old).now vol ≡ false)
