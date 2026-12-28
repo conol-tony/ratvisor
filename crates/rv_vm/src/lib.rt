@@ -5921,12 +5921,16 @@ fn set_aside(hw: &Hw, vm: u64, k: u64, generation: u64) -> bool
 }
 
 /// Has the place that is kept for processor `k` of the reserved machine wait for its record (`import`). Only once no processor has a call
-/// that it did not answer, and nobody has the mailbox. False, and nothing is changed, if that is not so.
+/// that it did not answer, and nobody has the mailbox. False, and nothing that somebody has is changed, if that is not so.
+/// A mailbox with which the machine of an earlier job went on is nobody's, and is cleared; one of this very job is not taken again.
 pub fn adopt(hw: &mut Hw, vm: u64, k: u64, generation: u64) -> bool
     requires { (vm < 64) × (k < 64) }
     ensures { hw.new ≡ hw.old }
 {
     let code = noted(hw, HELD_PLACES, k);
+    if code != 0 && !outstanding(hw) && mail_free(hw, k) && mail(hw, k, MAIL_JOB) != generation {
+        clear_mail(hw, k);
+    }
     if generation == 0 || hw_word_get(hw, job_at(HELD_JOB)) != generation || hw_word_get(hw, job_at(HELD_VM)) != vm + 1 || code == 0
         || outstanding(hw) || mail(hw, k, MAIL_JOB) != 0
     {
