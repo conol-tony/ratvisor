@@ -31,7 +31,7 @@ import time
 import traceback
 from pathlib import Path
 
-CRATES = ("rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_volumes rv_state rv_switch rv_nvme rv_usb rv_area rv_nic "
+CRATES = ("rv_hw rv_screen rv_serial rv_tables rv_setup rv_microcode rv_exit rv_volumes rv_state rv_switch rv_nvme rv_usb rv_area rv_nic "
           "rv_vm rv_net rv_term rv_shell ratvisor").split()
 
 PRIVATE, UNPLUGGED, ACCESS, TRUNK = range(4)
@@ -540,7 +540,7 @@ def make(tree, out, first=None):
     names = "shared_words vm_ranges rv_mac rv_buffer area_memory".split()
     run("objcopy", *[f"--globalize-symbol={n}" for n in names], "build/hv.o", out / "hv.o")
     wraps = [f"--wrap={n}" for n in "hw_out8 hw_in8 hw_rdmsr hw_wrmsr hw_ipi hw_vmread hw_vmwrite hw_nic_there hw_nic_profile hw_nic_get hw_nic_put hw_tsc hw_tsc_khz".split()]
-    run("ld", "-m", "elf_x86_64", "-static", "-nostdlib", "-z", "noexecstack", "-T", "boot/hv.ld", "-e", "t_start", *wraps,
+    run("ld", "-m", "elf_x86_64", "-static", "-nostdlib", "-z", "noexecstack", "--no-warn-rwx-segments", "-T", "boot/hv.ld", "-e", "t_start", *wraps,
         "-o", out / "netswitch.image", out / "hv.o", out / "netswitch.o", out / "imports.o")
     run(rattle, "link", "--unproved", "--crate-name", "netswitch", "--table-space", "65536", "--output", out / "netswitch",
         "--image", out / "netswitch.image", *objects, core / "core.rts")
