@@ -5773,10 +5773,12 @@ pub fn export(hw: &mut Hw, p: &Profile, vm: u64, k: u64, generation: u64, r: &mu
 }
 
 /// The other way: processor `k` of a machine that was adopted gets what the record says. It is looked at first, and by the
-/// processor that gets it once more.
-pub fn import(hw: &mut Hw, p: &Profile, vm: u64, k: u64, generation: u64, r: &Record) -> bool
-    requires { (vm < 64) × (k < 64) }
+/// processor that gets it once more. **It counts itself**: `at` goes on by one when that processor said yes to every part, and by nothing else that is said here.
+pub fn import(hw: &mut Hw, p: &Profile, vm: u64, k: u64, generation: u64, r: &Record, at: &mut u64) -> bool
+    requires { (vm < 64) × (k < 64) × (at.old ≤ 128) }
     ensures { hw.new ≡ hw.old }
+    // A caller that goes on after a refusal has the count from before.
+    ensures counts { (result ≡ true → at.new ≡ at.old + 1) × (result ≡ false → at.new ≡ at.old) }
     ensures fits { result ≡ true → specs.Fits r.now p.now k }
 {
     let count = count_of(hw, vm);
@@ -5808,6 +5810,7 @@ pub fn import(hw: &mut Hw, p: &Profile, vm: u64, k: u64, generation: u64, r: &Re
         done += 1;
     }
     clear_values(hw, k);
+    *at += 1;
     true
 }
 
@@ -6343,15 +6346,18 @@ pub fn fork_copy(hw: &mut Hw, config: &Config, layout: &Layout, fork: &mut Fork,
 }
 
 /// Processor `k` of the machine gives its record, and the same of the copy takes it. In between its mailbox changes hands, and nothing else does.
-fn hand_over(hw: &mut Hw, fork: &Fork, k: u64, p: &Profile, r: &mut Record) -> bool
-    requires { (fork.now.from < 64) × (fork.now.to < 64) × (k < 64) }
+/// The step's count, `fork.at`, is given to `import`, and nobody else moves it.
+fn hand_over(hw: &mut Hw, fork: &mut Fork, k: u64, p: &Profile, r: &mut Record) -> bool
+    requires { (fork.old.from < 64) × (fork.old.to < 64) × (k < 64) × (fork.old.at ≤ 128) }
     ensures { hw.new ≡ hw.old }
     // It is the record of this processor, by this profile, and it is for a job: nothing is said of one that was not handed over.
-    ensures fits { result ≡ true → specs.Fits r.new p.now k × (fork.now.job ≢ 0) }
+    ensures fits { result ≡ true → specs.Fits r.new p.now k × (fork.old.job ≢ 0) }
+    // **The count goes on just if the copy's processor took it** (`import`): a refusal that is not heeded leaves it where it was.
+    ensures counts { (result ≡ true → fork.new ≡ record fork.old { at = fork.old.at + 1 }) × (result ≡ false → fork.new ≡ fork.old) }
     ensures long { length r.new ≡ 1024 }
 {
     export(hw, p, fork.from, k, fork.job, r) && set_aside(hw, fork.from, k, fork.job) && adopt(hw, fork.to, k, fork.job)
-        && import(hw, p, fork.to, k, fork.job, r)
+        && import(hw, p, fork.to, k, fork.job, r, &mut fork.at)
 }
 
 /// The devices, and then one processor at a time. The copy has all of it when this is over, and is still closed in.
@@ -6390,10 +6396,10 @@ pub fn fork_fill(hw: &mut Hw, config: &Config, layout: &Layout, turns: &mut Turn
         let record: &mut [u64; 1024] = chunk_at_mut(front, 4096);
         let heard: &mut [u64; 512] = chunk_at_mut(rest, 0);
         profile(hw, config, heard);
-        if !hand_over(hw, fork, fork.at - 1, heard, record) {
+        let k = fork.at - 1;
+        if !hand_over(hw, fork, k, heard, record) {
             return FORK_STATE;
         }
-        fork.at += 1;
         return FORK_MORE;
     }
     if hw_word_get(hw, owner_at(fork.from, OWNER_CUT_OF)) != fork.job {

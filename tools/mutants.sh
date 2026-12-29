@@ -4970,7 +4970,7 @@ rv_volumes ¦ d3-saved-pending ¦     quiet(&mut head);⏎    put_row(bank, 0, &
 # The header's CRC is not the one that was written.
 rv_volumes ¦ d3-saved-no-crc ¦     row[15] = sum;⏎ ¦
 # Another machine than the pending BUILD's is sealed.
-rv_volumes ¦ d3-saved-other-machine ¦     if its[0] == 0 || its[0] != head[15] { ¦     if its[0] == 0 {
+rv_volumes ¦ d3-saved-other-machine ¦     if its[0] == 0 || its[0] != head[15] || ¦     if its[0] == 0 ||
 # **A consumed image entered again**: a machine that is not suspended goes on from an image.
 rv_volumes ¦ d3-consume-twice ¦     if bank[(m + 6) as usize] != 1 {⏎        return Change::Sealed;⏎    }⏎    let at = image_of(bank, bank[(m + 7) as usize]); ¦     let at = image_of(bank, bank[(m + 7) as usize]);
 # A machine goes on from an image that seals another.
@@ -5281,7 +5281,7 @@ rv_shell ¦ w5-restore-asked-again ¦         task.asked = next_challenge(task.a
 # After each processor's record the turn counts one more, so every other processor of a copy has none.
 rv_shell ¦ w5-clone-skips-in-turn ¦         shell.task.since = if blocked { 0 } else { shell.task.since }; ¦         shell.task.since = if blocked { 0 } else { shell.task.since };⏎        if at == 9 && shell.task.step != LET_GO && shell.task.fork.at != 0 {⏎            shell.task.fork.at = shell.task.fork.at.wrapping_add(1);⏎        }
 # The step itself does.
-rv_vm ¦ w5-clone-skips-in-step ¦         fork.at += 1;⏎        return FORK_MORE;⏎    }⏎    if hw_word_get(hw, owner_at(fork.from, OWNER_CUT_OF)) != fork.job { ¦         fork.at += 2;⏎        return FORK_MORE;⏎    }⏎    if hw_word_get(hw, owner_at(fork.from, OWNER_CUT_OF)) != fork.job {
+rv_vm ¦ w5-clone-skips-in-step ¦         return FORK_MORE;⏎    }⏎    if hw_word_get(hw, owner_at(fork.from, OWNER_CUT_OF)) != fork.job { ¦         fork.at += 1;⏎        return FORK_MORE;⏎    }⏎    if hw_word_get(hw, owner_at(fork.from, OWNER_CUT_OF)) != fork.job {
 # The places of the copy's processors are taken for another job.
 rv_shell ¦ w5-clone-place-of-other ¦         job: job.generation, from: from as u64, to: to as u64, ¦         job: job.target_owner, from: from as u64, to: to as u64,
 # Or a turn goes on with those of another.
@@ -5344,17 +5344,46 @@ rv_volumes ¦ w6-row-no-disk-size ¦     row[11] = if with { its[10] } else { 0 
 # The draft that is published has the image by another name.
 rv_area ¦ w6-saved-other-name ¦ end_save(&mut disks.volumes.work.draft, lo, hi, sum) ¦ end_save(&mut disks.volumes.work.draft, hi, lo, sum)
 # A copy's last processor counts though it was not handed over.
-rv_vm ¦ w6-hand-last-lost ¦         if !hand_over(hw, fork, fork.at - 1, heard, record) { ¦         if !hand_over(hw, fork, fork.at - 1, heard, record) && fork.at != fork.count {
+rv_vm ¦ w6-hand-last-lost ¦         if !hand_over(hw, fork, k, heard, record) { ¦         if !hand_over(hw, fork, k, heard, record) && k + 1 != fork.count {
 # Or the ones before the last.
-rv_vm ¦ w6-hand-first-lost ¦         if !hand_over(hw, fork, fork.at - 1, heard, record) { ¦         if !hand_over(hw, fork, fork.at - 1, heard, record) && fork.at == fork.count {
+rv_vm ¦ w6-hand-first-lost ¦         if !hand_over(hw, fork, k, heard, record) { ¦         if !hand_over(hw, fork, k, heard, record) && k + 1 == fork.count {
 # Only the last is handed over at all.
-rv_vm ¦ w6-hand-only-last ¦         if !hand_over(hw, fork, fork.at - 1, heard, record) { ¦         if fork.at >= fork.count && !hand_over(hw, fork, fork.at - 1, heard, record) {
+rv_vm ¦ w6-hand-only-last ¦         if !hand_over(hw, fork, k, heard, record) { ¦         if k + 1 >= fork.count && !hand_over(hw, fork, k, heard, record) {
 # The one after it is handed over in its place.
-rv_vm ¦ w6-hand-other ¦         if !hand_over(hw, fork, fork.at - 1, heard, record) { ¦         if !hand_over(hw, fork, fork.at % 64, heard, record) {
+rv_vm ¦ w6-hand-other ¦         if !hand_over(hw, fork, k, heard, record) { ¦         if !hand_over(hw, fork, (k + 1) % 64, heard, record) {
 # The record of a processor that did not give it is taken as it is.
 rv_vm ¦ w6-hand-unasked ¦ export(hw, p, fork.from, k, fork.job, r) && set_aside(hw, fork.from, k, fork.job) ¦ (export(hw, p, fork.from, k, fork.job, r) || k > 0) && set_aside(hw, fork.from, k, fork.job)
-# Outside the proofs: that the copy's processor took its record is what its shared word says, of which nothing is assumed. The compiled test of a copy's processors catches this.
-~rv_vm ¦ w6-hand-refused ¦ && import(hw, p, fork.to, k, fork.job, r) ¦ && (import(hw, p, fork.to, k, fork.job, r) || true)
+# The copy's processor refuses its record, or can't build a VMCS of it, and that is not heeded.
+rv_vm ¦ w6-hand-refused ¦ && import(hw, p, fork.to, k, fork.job, r, &mut fork.at) ¦ && (import(hw, p, fork.to, k, fork.job, r, &mut fork.at) || true)
+# ---- Who counts a processor, and which place a header names (5th review of W3) ----
+# The copy's processor is never given its record.
+rv_vm ¦ w7-hand-export-only ¦  && adopt(hw, fork.to, k, fork.job)⏎        && import(hw, p, fork.to, k, fork.job, r, &mut fork.at) ¦  && adopt(hw, fork.to, k, fork.job)
+# A step that failed says that there is more.
+rv_vm ¦ w7-hand-failed-more ¦         if !hand_over(hw, fork, k, heard, record) {⏎            return FORK_STATE; ¦         if !hand_over(hw, fork, k, heard, record) {⏎            return FORK_MORE;
+# A refused part of the record is counted by the import itself.
+rv_vm ¦ w7-import-counts-refused ¦         if !exchange(hw, k, PART_IN + part) {⏎            clear_sent(hw, k); ¦         if !exchange(hw, k, PART_IN + part) {⏎            *at += 1;⏎            clear_sent(hw, k);
+# It says yes without having counted.
+rv_vm ¦ w7-import-not-counted ¦     clear_values(hw, k);⏎    *at += 1;⏎    true ¦     clear_values(hw, k);⏎    true
+# Outside the proofs: what the processor answered is a shared word, of which nothing is assumed. The import goes on after a part that was refused. The compiled test of a copy's processors catches this.
+~rv_vm ¦ w7-import-part-refused ¦         if !exchange(hw, k, PART_IN + part) { ¦         if !exchange(hw, k, PART_IN + part) && done > 8 {
+# Outside the proofs: whose registers they are is in shared words. The copy's own processor is asked for the record. The compiled test catches this.
+~rv_vm ¦ w7-hand-from-copy ¦ export(hw, p, fork.from, k, fork.job, r) && set_aside ¦ export(hw, p, fork.to, k, fork.job, r) && set_aside
+# Equivalent: a mailbox that was not set aside still has the job, and `adopt` refuses it.
+~rv_vm ¦ w7-hand-aside-unheard ¦ set_aside(hw, fork.from, k, fork.job) && adopt( ¦ (set_aside(hw, fork.from, k, fork.job) || true) && adopt(
+# Equivalent: one that was not adopted has no job, and `import` refuses it.
+~rv_vm ¦ w7-hand-adopt-unheard ¦  && adopt(hw, fork.to, k, fork.job)⏎ ¦  && (adopt(hw, fork.to, k, fork.job) || true)⏎
+# A resumed or restored machine goes on with a processor that refused its registers.
+rv_shell ¦ w7-load-refused ¦ || !import(hw, heard, vm, k, task.fork.job, record, &mut next) { ¦ || !(import(hw, heard, vm, k, task.fork.job, record, &mut next) || true) {
+# Just its last one.
+rv_shell ¦ w7-load-last-refused ¦ || !import(hw, heard, vm, k, task.fork.job, record, &mut next) { ¦ || !import(hw, heard, vm, k, task.fork.job, record, &mut next) && k + 1 != task.fork.count {
+# A save begins of a machine whose row names another place than the one that it is in: the loader would refuse its image.
+rv_volumes ¦ w7-save-any-place ¦ == 0 || bank[(64 + slot * 64 + 1) as usize] != slot {⏎        return Change::Absent;⏎    }⏎    let m = 64 + slot * 64;⏎    let its = row_at(bank, m);⏎    if its[6] != 0 {⏎        return Change::Sealed;⏎    }⏎    if its[8] == 1 { ¦ == 0 {⏎        return Change::Absent;⏎    }⏎    let m = 64 + slot * 64;⏎    let its = row_at(bank, m);⏎    if its[6] != 0 {⏎        return Change::Sealed;⏎    }⏎    if its[8] == 1 {
+# Or it ends of one.
+rv_volumes ¦ w7-saved-any-place ¦  || its[1] != head[16] - 1 { ¦  {
+# The image's row names the place after it.
+rv_volumes ¦ w7-row-next-place ¦     row[6] = its[1];⏎    row[7] = head[24] - 1; ¦     row[6] = head[16];⏎    row[7] = head[24] - 1;
+# The loader looks whether the header is the image's, and goes on though it is not, for machines in place 0.
+rv_shell ¦ w7-load-other-header ¦     if !head_check(h) || !head_is(h, &row, area) { ¦     if !head_check(h) || !head_is(h, &row, area) && row[6] != 0 {
 MUTANTS
 }
 

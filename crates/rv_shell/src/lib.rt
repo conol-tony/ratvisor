@@ -6550,8 +6550,8 @@ fn save_step(hw: &mut Hw, config: &Config, layout: &Layout, trial: &mut Graph, v
 /// Whether the header is the one of the image that the inventory has in this row, in the area with this ID.
 fn head_is(h: &[u64; 512], row: &[u64; 64], area: u64) -> bool
     ensures { result ≡ true → (get_or h.now 3 0 ≡ area) × (get_or h.now 4 0 ≡ get_or row.now 0 0) × (get_or h.now 12 0 ≡ get_or row.now 12 0) }
-    // In every word that `HeadRight` promises of a header that is written, and in the image's place.
-    ensures all { result ≡ true → specs.HeadOfRow h.now row.now 0 × (get_or h.now 11 0 ≡ get_or row.now 6 0) }
+    // In every word that `HeadRight` promises of a header that is written.
+    ensures all { result ≡ true → specs.HeadOfRow h.now row.now 0 }
 {
     let sectors = if row[8] < VOLUMES { row[11] } else { 0 };
     h[HEAD_AREA] == area && h[HEAD_IMAGE] == row[0] && h[HEAD_STATE] == row[7] && h[HEAD_ROOT] == row[8] && h[HEAD_NAME] == row[1] && h[HEAD_NAME + 1] == row[2]
@@ -7036,6 +7036,7 @@ fn load_part(hw: &mut Hw, config: &Config, layout: &Layout, task: &mut Task, dis
             return BAD_STATE;
         };
         task.image.crc = crc_more(task.image.crc, record);
+        let mut next = at;
         if at > 64 {
             let Some((heard, _)) = rest.split_first_chunk_mut::<512>() else {
                 return BAD_STATE;
@@ -7045,11 +7046,15 @@ fn load_part(hw: &mut Hw, config: &Config, layout: &Layout, task: &mut Task, dis
                 if !state_check(record, heard, k, task.fork.count) {
                     return BAD_STATE;
                 }
-            } else if !adopt(hw, vm, k, task.fork.job) || !import(hw, heard, vm, k, task.fork.job, record) {
+                next += 1;
+            } else if !adopt(hw, vm, k, task.fork.job) || !import(hw, heard, vm, k, task.fork.job, record, &mut next) {
                 return BAD_STATE;
             }
+        } else {
+            next += 1;
         }
-        task.image.at = at + 1;
+        // One whose processor did not take it is not counted: then `import` left `next` where it was.
+        task.image.at = next;
         return GOES_ON;
     }
     if crc_end(task.image.crc) != task.image.crcs[1] {
