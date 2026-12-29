@@ -23,7 +23,7 @@ my ($READY, $DONE, $TAKEN, $FAILED) = (1, 2, 3, 4);      # what is answered
 my ($PRIVATE, $UNPLUGGED, $ACCESS, $TRUNK) = (0, 1, 2, 3);
 my ($NOTHING, $GIVEN, $DHCP) = (0, 1, 2);                # how a VLAN gets its address
 my $LIMIT = 40;                                          # seconds for all of a new identity
-my $LATE = 7;                                            # seconds that an answer for an address may take: 4.2 were seen, on a busy host
+my $LATE = 7;                                            # seconds that an answer for an address may take: up to 5.9 were seen, on a busy host
 my $QUIET = 60;                                          # seconds without one, until an address that was another's may be ours
 my $STATE = "/run/ratvisor-clone-id.state";              # what is in force, if this program is started again
 my $RECORD = "/var/lib/ratvisor/machine";                # the stable ID that this disk was last used with
@@ -305,7 +305,8 @@ sub who_has {
             return $hw if $from == $ip || !$self && !$from && $to == $ip;      # it has it, or wants it as we do
         }
     }
-    push @open, [$link, $ip, $mac, $r, $asked] if !$self;
+    # In a private network there is nobody but ratvisor and this machine, so there is no late owner to wait for.
+    push @open, [$link, $ip, $mac, $r, $asked] if !$self && $now->{mode} != $PRIVATE;
     return;
 }
 
@@ -316,7 +317,7 @@ sub another_has {
     my $which = "$now->{self} $link $ip";
     if (my $by = who_has($link, 0, $ip)) { $theirs{$which} = [$by, clock()]; return $by }
     my $was = $theirs{$which} or return;
-    if (clock() < $was->[1] + $QUIET) { pop @open; return $was->[0] }
+    if (clock() < $was->[1] + $QUIET) { pop @open if $now->{mode} != $PRIVATE; return $was->[0] }
     delete $theirs{$which};
     return;
 }

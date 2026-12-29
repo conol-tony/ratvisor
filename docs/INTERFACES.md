@@ -461,6 +461,7 @@ The answer to an answer is EAX 1 if it was taken and 0 if not, and zeros in the 
 * **An address that another machine has.** ratvisor's DHCP server gives each place its address, whoever has it, and gives it again after it was declined. So the
   helper asks on the link who has it (ARP), three times and then once a second, and takes it only if nobody answered within 7 s. Until then the address is on no link and is told to nobody.
   One that was found to be another's is not taken again until nobody answered for it for 60 s, however often it is offered. An owner that is silent for longer than that is not found.
+  In a private network nobody else can have it: there it asks three times, and does not wait the 7 s.
   Where systemd-networkd gets the addresses (the cloud image) it puts them on the link first; the helper then looks for the same 7 s before it says that it is done.
 
 ## Commands
