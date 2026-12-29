@@ -5241,6 +5241,61 @@ rv_vm ¦ w4-count-stays ¦         turns.drop[ring] = 0;⏎        i += 1; ¦   
 rv_shell ¦ w4-restore-counts-next ¦         send_from_here(hw, layout, turns, vm);⏎    }⏎    set_cut ¦         send_from_here(hw, layout, turns, (vm + 1) % 64);⏎    }⏎    set_cut
 # Outside the proofs: that a save which is on the drive goes on when its machine has gone. The compiled test looks at the job then.
 ~rv_shell ¦ w4-save-owner-lost ¦         } else if job.kind != JOB_SUSPEND && source != job.source_owner && job.phase != 10 ¦         } else if source != job.source_owner && job.phase != 10
+# ---- The third review of wave 3 ----
+# The checksum of the profile that a save publishes is another one than that of what it gave to the drive: the image is never loaded again.
+rv_shell ¦ w5-save-profile-sum ¦         task.image.crcs[0] = crc_end(crc_more(CRC_START, heard)); ¦         task.image.crcs[0] = crc_end(crc_more(CRC_START, heard)) ^ 1;
+# The same with the code's shape kept: it is begun with 0.
+rv_shell ¦ w5-save-profile-from-zero ¦         task.image.crcs[0] = crc_end(crc_more(CRC_START, heard)); ¦         task.image.crcs[0] = crc_end(crc_more(0, heard));
+# The one of the processors' records is another one.
+rv_shell ¦ w5-save-records-sum ¦             task.image.crcs[1] = crc_end(task.image.crc); ¦             task.image.crcs[1] = crc_end(task.image.crc) ^ 1;
+# It is of none of them.
+rv_shell ¦ w5-save-records-none ¦             task.image.crcs[1] = crc_end(task.image.crc); ¦             task.image.crcs[1] = crc_end(CRC_START);
+# A place that no processor has counts as one word less than it has.
+rv_shell ¦ w5-save-records-short ¦             task.image.crc = crc_zeros(task.image.crc, 1024); ¦             task.image.crc = crc_zeros(task.image.crc, 1023);
+# The one of the devices is another one.
+rv_shell ¦ w5-save-devices-sum ¦         task.image.crcs[2] = crc_end(crc_zeros(used, 59776)); ¦         task.image.crcs[2] = crc_end(crc_zeros(used, 59776)) ^ 1;
+# It is of the devices and what is behind them, but for the last 512 bytes.
+rv_shell ¦ w5-save-devices-short ¦         task.image.crcs[2] = crc_end(crc_zeros(used, 59776)); ¦         task.image.crcs[2] = crc_end(crc_zeros(used, 59712));
+# Or of the two parts in the wrong order.
+rv_shell ¦ w5-save-devices-swapped ¦ crc_more(crc_more(CRC_START, devices), who) ¦ crc_more(crc_more(CRC_START, who), devices)
+# `stor recover` while a job waits for its drive makes the job forget that it was refused something.
+rv_shell ¦ w5-recover-forgets-why ¦             } else {⏎                shell.task.looked = 0; ¦             } else {⏎                shell.task.why = 0;⏎                shell.task.looked = 0;
+# Or go on with another image than the one that it was admitted for.
+rv_shell ¦ w5-recover-other-image ¦             } else {⏎                shell.task.looked = 0; ¦             } else {⏎                shell.task.image.id ^= 1;⏎                shell.task.looked = 0;
+# The power of a machine that is copied is cut while a request of the copy is open, and the copy's memory given away with it.
+rv_shell ¦ w5-cut-copy-undrained ¦ || copies && !drained(&disks.slots, to as u64) { ¦ || copies && to >= 64 {
+# A cut that was refused after a machine was asked to stop leaves the job as if nothing had been.
+rv_shell ¦ w5-cut-refused-goes-on ¦         if shell.task.why == 0 {⏎            shell.task.why = IT_ENDED;⏎        } ¦         if shell.task.why != 0 {⏎            shell.task.why = IT_ENDED;⏎        }
+# Or it is only marked, and not taken back where it still can be.
+rv_shell ¦ w5-cut-refused-not-back ¦             shell.task.why = IT_ENDED;⏎        }⏎        let _ = cancel_job(&mut shell.job);⏎        return; ¦             shell.task.why = IT_ENDED;⏎        }⏎        return;
+# What a discard read of a machine's memory stays in the working memory.
+rv_shell ¦ w5-drop-not-wiped ¦             // It was a machine's memory.⏎            fork_wipe(&mut disks.volumes.work.words); ¦             // It was a machine's memory.
+# It is wiped only if all was right.
+rv_shell ¦ w5-drop-wiped-if-right ¦         if went != GOES_ON {⏎            // It was ¦         if went == WENT {⏎            // It was
+# Only the first processor of a machine goes to its copy.
+rv_shell ¦ w5-clone-one-processor ¦ to: to as u64, count: vms.vcpus[to], from_base: vms.base[from] ¦ to: to as u64, count: 1, from_base: vms.base[from]
+# Only the first processor of a machine that is restored comes back.
+rv_shell ¦ w5-restore-one-processor ¦ to: to as u64, count: vms.vcpus[to], from_base: 0, ¦ to: to as u64, count: 1, from_base: 0,
+# A restored machine is asked the question whose answer may be in its memory.
+rv_shell ¦ w5-restore-asked-again ¦         task.asked = next_challenge(task.asked, now);⏎        identity_ask(hw, to, 3, task.asked);⏎        let_through(wires, task.plan ¦         task.asked = next_challenge(0, task.asked);⏎        identity_ask(hw, to, 3, task.asked);⏎        let_through(wires, task.plan
+# After each processor's record the turn counts one more, so every other processor of a copy has none.
+rv_shell ¦ w5-clone-skips-in-turn ¦         shell.task.since = if blocked { 0 } else { shell.task.since }; ¦         shell.task.since = if blocked { 0 } else { shell.task.since };⏎        if at == 9 && shell.task.step != LET_GO && shell.task.fork.at != 0 {⏎            shell.task.fork.at = shell.task.fork.at.wrapping_add(1);⏎        }
+# The step itself does.
+rv_vm ¦ w5-clone-skips-in-step ¦         fork.at += 1;⏎        return FORK_MORE;⏎    }⏎    if hw_word_get(hw, owner_at(fork.from, OWNER_CUT_OF)) != fork.job { ¦         fork.at += 2;⏎        return FORK_MORE;⏎    }⏎    if hw_word_get(hw, owner_at(fork.from, OWNER_CUT_OF)) != fork.job {
+# The places of the copy's processors are taken for another job.
+rv_shell ¦ w5-clone-place-of-other ¦         job: job.generation, from: from as u64, to: to as u64, ¦         job: job.target_owner, from: from as u64, to: to as u64,
+# Or a turn goes on with those of another.
+rv_shell ¦ w5-clone-place-changes ¦         shell.task.since = if blocked { 0 } else { shell.task.since }; ¦         shell.task.since = if blocked { 0 } else { shell.task.since };⏎        if at == 9 {⏎            shell.task.fork.job = shell.job.generation;⏎        }
+# The job goes on for the owner that the copy's place had before the copy came to run.
+rv_shell ¦ w5-clone-owner-before ¦     let_through(wires, to, owner, forgotten, FRESH);⏎    mark(vms, to as usize, RUNNING);⏎    job.target_owner = vms.owner[to as usize]; ¦     let_through(wires, to, owner, forgotten, FRESH);⏎    mark(vms, to as usize, RUNNING);⏎    job.target_owner = owner;
+# Whoever is in the copy's place by then counts as the copy.
+rv_shell ¦ w5-clone-any-owner ¦         if copy != job.target_owner { ¦         if copy == 0 {
+# A clone that was refused something is told as done.
+rv_shell ¦ w5-told-though-refused ¦     let done = !undone && shell.task.why == 0; ¦     let done = !undone && shell.task.why <= NOT_UP;
+# A machine is resumed with a disk of another ID than the one that it has.
+rv_shell ¦ w5-resume-other-disk ¦     plan.machine = bank[at];⏎    plan.id = bank[at + 9];⏎    image.own = true; ¦     plan.machine = bank[at];⏎    plan.id = bank[at + 7];⏎    image.own = true;
+# Or as a machine with another ID.
+rv_shell ¦ w5-resume-other-machine ¦     plan.machine = bank[at];⏎    plan.id = bank[at + 9];⏎    image.own = true; ¦     plan.machine = bank[at + 7];⏎    plan.id = bank[at + 9];⏎    image.own = true;
 MUTANTS
 }
 
