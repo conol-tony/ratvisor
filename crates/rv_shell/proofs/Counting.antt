@@ -62,13 +62,14 @@ save_counted s dv old new t now what bytes r one had size same owned where_ miss
     let blank_ : Blank s now.fork.count → Blank s t.fork.count = λ blank. subst (λ f. Blank s f.count) fork blank in
     let to : (d a : ℕ) → SumsTo s t.image d t.fork.size a → SumsTo s now.image d now.fork.size a =
         λ d a sums. subst (λ (x : Task). SumsTo s x.image d x.fork.size a) (sym same) sums in
-    let all_ : SumsAll s t.image.crcs t.fork.size → SumsAll s now.image.crcs now.fork.size = λ sums. subst (λ (x : Task). SumsAll s x.image.crcs x.fork.size) (sym same) sums in
+    let all_ : (d e : ℕ) → e ≡ d → SumsAll s t.image.crcs t.fork.size × (d ≡ t.fork.size) → SumsAll s now.image.crcs now.fork.size × (e ≡ now.fork.size) =
+        λ d e is sums. (subst (λ (x : Task). SumsAll s x.image.crcs x.fork.size) (sym same) sums.0, is ∙ subst (λ (x : Task). d ≡ x.fork.size) (sym same) sums.1) in
     let at0 : t.image.at ≡ 0 → now.image.at ≡ 0 = λ is. ap (λ (i : JobImage). i.at) image ∙ is in
     elim (both r) [
     | inr left_ ↦
         let still = missed left_ in
         subst (λ (j : Job). (1 ≤ at_phase j → at_phase j < 5 → (now.image.at ≡ 0) × (j.done ≡ 0))
-            × (Blank s now.fork.count → (j.phase ≡ 5 → SumsTo s now.image j.done now.fork.size j.all) × (6 ≤ at_phase j → at_phase j ≤ 10 → SumsAll s now.image.crcs now.fork.size))) (sym still)
+            × (Blank s now.fork.count → (j.phase ≡ 5 → SumsTo s now.image j.done now.fork.size j.all) × (6 ≤ at_phase j → at_phase j ≤ 10 → SumsAll s now.image.crcs now.fork.size × (j.done ≡ now.fork.size)))) (sym still)
           ( (λ some low. let its = was.0 some low in (at0 its.0, its.1)),
             (λ blank.
               let sums = was.2 (blank_ blank) in
@@ -84,7 +85,7 @@ save_counted s dv old new t now what bytes r one had size same owned where_ miss
                     | inr (inl o) ↦ (its.1 o).0
                     | inr (inr (inl w)) ↦ absurd (not_yes ((taken five (owned five)).1 w))
                     | inr (inr (inr n)) ↦ its.2 n.0 n.1 n.2 ])),
-                (λ high top. all_ (sums.1 high top)) )) )
+                (λ high top. all_ old.done old.done refl (sums.1 high top)) )) )
     | inl sure ↦
         let from_ = begun sure in
         let gone : new.kind ≡ 0 → ⊥ = λ none. absurd (omega (none, kind)) in
@@ -121,10 +122,10 @@ save_counted s dv old new t now what bytes r one had size same owned where_ miss
                         (λ high _.
                           let sums = was.2 (blank_ blank) in
                           let which : (old.phase ≡ 5) ⊎ (6 ≤ old.phase) = omega (at, high) in
-                          all_ (elim which [
+                          all_ old.done new.done done (elim which [
                             | inl five ↦
                                 let its = (sums.0 five).1 o in
-                                its.2 (omega (its.1, done_ (omega (phase, five)) (omega (five)) (omega (five))))
+                                (its.2 (omega (its.1, done_ (omega (phase, five)) (omega (five)) (omega (five)))), its.1)
                             | inr far ↦ sums.1 (omega (here, far)) (omega (here, low)) ])) )) ) ]
             | inr (inr w) ↦
                 let is = waits sure (omega (low)) w in
@@ -132,7 +133,7 @@ save_counted s dv old new t now what bytes r one had size same owned where_ miss
                 let stuck : new.stuck ≡ old.phase = ap (λ (j : Job). j.stuck) is in
                 let at : at_phase new ≡ at_phase old = grind only (phase, stuck, here) in
                 ( (λ some under. let its = was.0 (omega (at, some)) (omega (at, under)) in (at0 its.0, ap (λ (j : Job). j.done) is ∙ its.1)),
-                  (λ blank. ( (λ five. absurd (omega (five, phase))), (λ high most. all_ ((was.2 (blank_ blank)).1 (omega (at, high)) (omega (at, most)))) )) ) ]
+                  (λ blank. ( (λ five. absurd (omega (five, phase))), (λ high most. all_ old.done new.done (ap (λ (j : Job). j.done) is) ((was.2 (blank_ blank)).1 (omega (at, high)) (omega (at, most)))) )) ) ]
         | inr (inl p) ↦
             let c : (what ≡ 2) ⊎ (what ≢ 2) = omega in
             elim c [
@@ -154,7 +155,7 @@ save_counted s dv old new t now what bytes r one had size same owned where_ miss
             | inr none ↦ ( (λ some _. absurd (omega (some, none))), (λ blank. ( (λ five. absurd (not_five (sym phase ∙ five))), (λ high _. absurd (omega (none, high))) )) )
             | inl at_ ↦
                 ( (λ some under. let its = was.0 (omega (at_, some)) (omega (at_, under)) in (at0 its.0, ap (λ (j : Job). j.done) up.1 ∙ its.1)),
-                  (λ blank. ( (λ five. absurd (not_five (sym phase ∙ five))), (λ high most. all_ ((was.2 (blank_ blank)).1 (omega (at_, high)) (omega (at_, most)))) )) ) ] ] ]
+                  (λ blank. ( (λ five. absurd (not_five (sym phase ∙ five))), (λ high most. all_ old.done new.done (ap (λ (j : Job). j.done) up.1) ((was.2 (blank_ blank)).1 (omega (at_, high)) (omega (at_, most)))) )) ) ] ] ]
 
 -- No turn of a save does what the ninth phase does unless the job was past the seventh.
 not_nine : (p q : ℕ) → (q ≡ p) ⊎ (1 ≤ p) × (p < 11) × (q ≡ next_phase 1 p) → p < 8 → q ≢ 9
