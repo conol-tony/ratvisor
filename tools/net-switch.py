@@ -2936,6 +2936,12 @@ def left(res, tmp):
         for line in ("vm create web 512 1 0", "vm create app 512 1 0", "net switch edge", "net plug web edge 10", "net plug app edge 10", "net uplink edge trunk 10"):
             ask(line, timeout=60)
         res.ok("the way outside is open", soon(lambda: re.search(r"uplink: .*: open", ask("net status"))))
+        # Without its cable it waits, which is no fault of the card; and with it, it opens by itself.
+        sh.qmp("set_link", name="uplink", up=False)
+        got = soon(lambda: next((now for now in [ask("net status")] if "waits for a link" in now), None))
+        res.ok("without its cable it waits for a link, and nothing is said to be wrong", got and "unavailable" not in got and "in doubt" not in got, got or ask("net status"))
+        sh.qmp("set_link", name="uplink", up=True)
+        res.ok("and it opens again with it", soon(lambda: re.search(r"uplink: .*: open", ask("net status"))))
         g = UPLINK.Guests(sh, ["web", "app"], sh.note)
         for name in ("web", "app"):
             ask(f"vm start {name}", timeout=60)
