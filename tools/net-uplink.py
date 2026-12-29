@@ -2,7 +2,7 @@
 """The direct network card (crates/rv_nic) against an Ethernet peer that is a program of its own: one datagram of a socket is a
 frame. No interface, bridge or network of this computer is used, and no root is needed.
 
-usage: net-uplink.py OUT (--direct | --firmware) [--part driver|broken|live|bridge|saved|cut|doubt|script ...] [--driver FILE] [--tree DIR]
+usage: net-uplink.py OUT (--direct | --firmware) [--part driver|broken|live|bridge|saved|cut|doubt|script|late ...] [--driver FILE] [--tree DIR]
 
 --direct, with QEMU's 82576 (igb):
   driver   ratvisor's own compiled driver runs in this process, on the registers of QEMU's card (over qtest) and on memory that
@@ -19,9 +19,14 @@ usage: net-uplink.py OUT (--direct | --firmware) [--part driver|broken|live|brid
            then or not. Nothing goes through in either direction until the drive was read again, whatever the job waits for; and then what is
            new does, and nothing that was sent meanwhile.
   script   tools/shell.sh with PEER.
---firmware, with a card that only the firmware drives:
+--firmware, with a card that only the firmware drives (parts driver, live and late):
   driver   the driver has no card: it gives no role, and touches no register.
   live     NAT as before, up to 1514 bytes.
+  late     the same, and ratvisor's first processor stands still for a second while the second machine asks for its router at its start: it has its
+           router, and is on the wire, all the same (ratvisor#16). With a guest/clone-id from before 7e7ac60 (--tree) it fails.
+
+`live` and `late` also say, as [seen], what decides nothing: what each `send` in a machine gave, its address, routes and neighbours, and how many of
+its frames were in its card's ring, were taken by ratvisor, and are on the wire. PART-rings.txt has each frame of both rings with its time.
 
 OUT gets PCAPs of both ends, every register access, what the consoles said and result.json. What needs a part of ratvisor that is
 not in this build is BLOCKED, and never passes. --driver compiles FILE for crates/rv_nic/src/lib.rt in `driver` and `broken`, to see
@@ -45,7 +50,7 @@ R = random.Random(82576)
 
 class Results:
     def __init__(self, out):
-        self.out, self.rows, self.blocked = out, [], []
+        self.out, self.rows, self.blocked, self.seen = out, [], [], []
 
     def ok(self, name, good, note=""):
         self.rows.append((name, bool(good), str(note)))
@@ -60,7 +65,7 @@ class Results:
         wrong = [r[0] for r in self.rows if not r[1]]
         status = 1 if wrong or not self.rows else 3 if self.blocked else 0
         with open(os.path.join(self.out, "result.json"), "w") as f:
-            json.dump({"status": status, "wrong": wrong, "blocked": self.blocked, "checks": self.rows}, f, indent=1)
+            json.dump({"status": status, "wrong": wrong, "blocked": self.blocked, "checks": self.rows, "seen": self.seen}, f, indent=1)
         print(f"{len(self.rows) - len(wrong)} ok, {len(wrong)} wrong, {len(self.blocked)} blocked: exit {status}")
         return status
 
@@ -770,11 +775,250 @@ def demo():
     return module
 
 
-# In a machine: sends 1452 bytes of its own to the program outside, and shows what comes back; then waits for some from there.
+# In a machine: sends 1452 bytes of its own to the program outside, and shows what comes back; then waits for some from there. What each `send`
+# gave is in SENT: the number of bytes, or the error's number with a minus (-101: the machine knows no way there).
 ASK = ("perl -MSocket -e 'socket(S,2,2,0);bind(S,sockaddr_in({port},INADDR_ANY));$d=\"{mark}\"x{times};$t=sockaddr_in(7,inet_aton(\"192.0.2.1\"));"
-       "for(1..5){{send(S,$d,0,$t);$r=\"\";vec($r,fileno(S),1)=1;if(select($r,undef,undef,2)){{recv(S,$b,2000,0);last}}}}"
-       "print \"BACK\",$b eq reverse($d)?\"-whole-\":\"-wrong-\",length($b),\"-\\n\";"
+       "for(1..5){{$n=send(S,$d,0,$t);push @s,defined $n?$n:-$!;$r=\"\";vec($r,fileno(S),1)=1;if(select($r,undef,undef,2)){{recv(S,$b,2000,0);last}}}}"
+       "print \"SENT \",join(\",\",@s),\"\\n\";print \"BACK\",$b eq reverse($d)?\"-whole-\":\"-wrong-\",length($b),\"-\\n\";"
        "recv(S,$b,2000,0);print \"IN-\",length($b),\"-\",unpack(\"%32C*\",$b),\"-\\n\"'")
+
+# In a machine, with what Ubuntu Base has: its time since the start, routes, neighbours, addresses, what its card counted, and what the program
+# that gives it its address said.
+NETWORK = ("for f in uptime net/route net/arp net/fib_trie net/dev; do echo \"== $f\"; cat /proc/$f; done; echo == helper; cat /run/ratvisor-clone-id.log; echo NETWORK''-END")
+
+
+def network(text):
+    """What `NETWORK` gave, in one line."""
+    part = {p.split("\n", 1)[0]: p.split("\n", 1)[1] for p in re.split(r"^== ", text.replace("\r", ""), flags=re.M)[1:]}
+    dotted = lambda word: ".".join(str(b) for b in bytes.fromhex(word)[::-1])
+    routes = [r.split() for r in part["net/route"].splitlines()[1:] if r.strip()]
+    first = [dotted(r[2]) for r in routes if r[1] == "00000000" and r[2] != "00000000"]
+    near = [f"{n[0]} is at {n[3]} ({n[2]})" for n in (r.split() for r in part["net/arp"].splitlines()[1:]) if len(n) > 3]
+    own = sorted(set(re.findall(r"\|-- (\S+)\n\s+/32 host LOCAL", part["net/fib_trie"])) - {"127.0.0.1"})
+    card = next(([int(x) for x in l.split(":")[1].split()] for l in part["net/dev"].splitlines() if re.match(r"\s*e\w+:", l)), None)
+    helper = part["helper"].split("NETWORK-END")[0].strip().replace("\n", " | ")
+    return (f"{part['uptime'].split()[0]} s after its start: address {', '.join(own) or 'none'}; default route {', '.join(first) or 'NONE'}; neighbours {', '.join(near) or 'none'}; "
+            + (f"its card sent {card[9]} and got {card[1]}, dropped {card[11]} and {card[3]}" if card else "no card") + f"; its helper: {helper or 'nothing'}")
+
+
+class Inside:
+    """What the machines' cards have in their rings, seen from outside while all runs: QEMU's memory is read, and nothing is written there and nobody
+    stopped, so ratvisor and its machines are what they are without this. A machine's driver puts a frame in the ring, ratvisor takes it and says so
+    there: how many of each is exact. What a frame was is read within some ms, and could in theory be another by then."""
+    WORDS, LONG = 24576, 64                                                     # VM_WORDS in rv_vm, and how many a machine has
+    FROM, TO = 25, 20                                                           # its rings, as rv_vm calls them (SENT, NET), and where their pages are
+    RINGS, STATUS = 32, 41
+
+    def __init__(self, qemu, mem, elf):
+        """`qemu` is the process that `launch_shell` started, or one above it; `mem` is in MiB."""
+        self.pid = self.below(qemu)
+        size, self.low = mem << 20, 0x80000000 if mem << 20 >= 0xB0000000 else mem << 20     # q35 has the rest from 4 GiB on
+        there = [int(l.split("-")[0], 16) for l in open(f"/proc/{self.pid}/maps") if (lambda a, b: int(b, 16) - int(a, 16))(*l.split()[0].split("-")) == size]
+        if len(there) != 1:
+            raise RuntimeError(f"QEMU has {len(there)} parts of {size:#x} bytes")
+        self.ram, self.mem = there[0], os.open(f"/proc/{self.pid}/mem", os.O_RDONLY)
+        names = {l.split()[2]: int(l.split()[0], 16) for l in subprocess.run(["nm", elf], capture_output=True, text=True, check=True).stdout.splitlines() if l[0] != " " and len(l.split()) == 3}
+        self.words, self.ranges = names["shared_words"], names["vm_ranges"]
+        self.over, self.log, self.seen, self.marks, self.failed, self.lock = threading.Event(), [], {}, [], None, threading.Lock()
+        self.thread = threading.Thread(target=self.watch, daemon=True)
+        self.thread.start()
+
+    @staticmethod
+    def below(pid):
+        """The QEMU among a process and those that it started."""
+        todo = [pid]
+        while todo:
+            pid = todo.pop()
+            if open(f"/proc/{pid}/comm").read().startswith("qemu-system"):
+                return pid
+            todo += map(int, open(f"/proc/{pid}/task/{pid}/children").read().split())
+        raise RuntimeError("no QEMU")
+
+    def at(self, where, n):
+        return os.pread(self.mem, n, self.ram + (where if where < self.low else where - (1 << 32) + self.low))
+
+    def u64(self, where):
+        return struct.unpack("<Q", self.at(where, 8))[0]
+
+    def ring(self, vm, which):
+        """Where a machine's ring is, or nothing while its driver has none."""
+        base, size = struct.unpack("<QQ", self.at(self.ranges + 16 * vm, 16))
+        word = lambda n: self.u64(self.words + 8 * (self.WORDS + vm * self.LONG + n))
+        rings = word(which + self.RINGS) % (1 << 32) * 4096
+        return (base, base + rings) if size and word(self.STATUS) >> 2 & 1 and 0 < rings <= size - 8192 else None
+
+    def frame(self, base, rings, head, most=64):
+        """The first bytes of a frame, after the driver's ten."""
+        got, n = b"", head % 128
+        for _ in range(18):
+            at, long, flags, after = struct.unpack("<QIHH", self.at(rings + 16 * n, 16))
+            got += self.at(base + at, min(long, most + 10 - len(got)))
+            if len(got) >= most + 10 or not flags & 1:
+                break
+            n = after % 128
+        return got[10:]
+
+    def look(self):
+        now = time.time()
+        for vm in range(2):
+            for which in (self.FROM, self.TO):
+                there = self.ring(vm, which)
+                if there is None:
+                    continue
+                base, rings = there
+                put, used = struct.unpack("<H", self.at(rings + 2050, 2))[0], struct.unpack("<H", self.at(rings + 4098, 2))[0]
+                was = self.seen.get((vm, which))
+                if was is None or was[0] != rings or (put - was[1]) % 65536 > 128 or (used - was[2]) % 65536 > 128:         # it is new, or began anew
+                    was = (rings, 0, 0) if put <= 128 and used <= 128 else (rings, put, used)
+                    with self.lock:
+                        self.log = [e for e in self.log if (e["vm"], e["which"]) != (vm, which)]
+                a, b = was[1], was[2]
+                if which == self.FROM:
+                    while a != put:
+                        f = self.frame(base, rings, struct.unpack("<H", self.at(rings + 2052 + a % 128 * 2, 2))[0])
+                        with self.lock:
+                            self.log.append(dict(vm=vm, which=which, n=a, put=now, taken=None, frame=f))
+                        a = (a + 1) % 65536
+                    while b != used:
+                        with self.lock:
+                            for e in self.log:
+                                if e["taken"] is None and (e["vm"], e["which"], e["n"]) == (vm, which, b):
+                                    e["taken"] = now
+                        b = (b + 1) % 65536
+                else:
+                    a = put
+                    while b != used:
+                        f = self.frame(base, rings, struct.unpack("<I", self.at(rings + 4100 + b % 128 * 8, 4))[0])
+                        with self.lock:
+                            self.log.append(dict(vm=vm, which=which, n=b, put=now, taken=now, frame=f))
+                        b = (b + 1) % 65536
+                self.seen[vm, which] = (rings, a, b)
+
+    def watch(self):
+        try:
+            while not self.over.is_set():
+                self.look()
+                time.sleep(0.001)
+        except Exception as e:                                                  # QEMU ended, or it is not as this knows it: that is said, and decides nothing
+            if not self.over.is_set():
+                self.failed = repr(e)
+
+    def sent(self, vm, what=lambda f: True):
+        """The frames that the machine's driver put in its ring."""
+        with self.lock:
+            return [dict(e) for e in self.log if e["vm"] == vm and e["which"] == self.FROM and what(e["frame"])]
+
+    def given(self, vm, what=lambda f: True):
+        """Those that ratvisor put in."""
+        with self.lock:
+            return [dict(e) for e in self.log if e["vm"] == vm and e["which"] == self.TO and what(e["frame"])]
+
+    def waits(self, vm):
+        """How long the router's answer took, for each time that the machine asked who has its address; None if ratvisor has not taken it."""
+        router = bytes((10, 213, vm, 1))
+        return [None if e["taken"] is None else e["taken"] - e["put"] for e in self.sent(vm, lambda f: asks_for(f, router))]
+
+    def write(self, path, start):
+        with open(path, "w") as f:
+            for e in sorted(self.sent(0) + self.sent(1) + self.given(0) + self.given(1) + self.marks, key=lambda e: e["put"]):
+                if "mark" in e:
+                    f.write(f"{e['put'] - start:9.3f} -- {e['mark']}\n")
+                    continue
+                f.write(f"{e['put'] - start:9.3f} vm {e['vm']} " + (f"sent {'and it was never taken' if e['taken'] is None else 'taken after %.1f ms' % ((e['taken'] - e['put']) * 1000)}" if e["which"] == self.FROM else "got")
+                        + f" #{e['n']}: {spoken(e['frame'])}\n")
+
+    def close(self):
+        self.over.set()
+        self.thread.join()
+        os.close(self.mem)
+
+
+class Late(threading.Thread):
+    """Makes ratvisor's router answer the second machine late, as a processor that is busy for a second does: QEMU's thread of the first processor,
+    which has ratvisor's shell and its network, stands still, and all others go on. It begins once the machine's helper (guest/clone-id) has asked
+    three times whether its address is free, and ends when it has asked for its router three times in 0.75 s and given up."""
+    SEIZE, INTERRUPT, DETACH, ALL_THREADS = 0x4206, 0x4207, 17, 0x40000000
+
+    def __init__(self, inside, thread, vm=1):
+        super().__init__(daemon=True)
+        self.inside, self.id, self.vm, self.stood, self.failed = inside, thread, vm, 0, None
+        self.own, self.router = bytes((10, 213, vm, 2)), bytes((10, 213, vm, 1))
+
+    def trace(self, what):
+        LIBC.ptrace.argtypes = [ctypes.c_long, ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p]
+        LIBC.ptrace.restype = ctypes.c_long
+        if LIBC.ptrace(what, self.id, None, None) < 0:
+            raise OSError(ctypes.get_errno(), "ptrace: " + os.strerror(ctypes.get_errno()))
+
+    def count(self, ip):
+        return self.inside.sent(self.vm, lambda f: asks_for(f, ip))
+
+    def until(self, what, seconds):
+        end = time.monotonic() + seconds
+        while not (got := what()) and time.monotonic() < end and not self.inside.over.is_set():
+            time.sleep(0.002)
+        return got
+
+    def run(self):
+        try:
+            if not self.until(lambda: len(self.count(self.own)) >= 3, 120):
+                raise RuntimeError("the machine never asked whether its address is free")
+            time.sleep(0.1)
+            self.trace(self.SEIZE)                                              # the thread that began it ends it: that is this one
+            try:
+                self.trace(self.INTERRUPT)
+                os.waitpid(self.id, self.ALL_THREADS)
+                began = time.monotonic()
+                asked = self.until(lambda: len(self.count(self.router)) >= 3, 5)
+                time.sleep(0.4)
+                self.stood = time.monotonic() - began
+            finally:
+                self.trace(self.DETACH)
+            if not asked:
+                raise RuntimeError("the machine did not ask three times for its router")
+        except (OSError, RuntimeError) as e:
+            self.failed = repr(e)
+
+
+class Named:
+    """`Results`, with a word before each name."""
+    def __init__(self, res, word):
+        self.res, self.word, self.out, self.seen = res, word, res.out, res.seen
+
+    def ok(self, name, *more):
+        return self.res.ok(f"{self.word}: {name}", *more)
+
+    def block(self, name, why):
+        self.res.block(f"{self.word}: {name}", why)
+
+
+def asks_for(f, ip):
+    return f[12:14] == b"\x08\x06" and f[20:22] == b"\0\1" and f[38:42] == ip
+
+
+def spoken(f):
+    ip = lambda at: socket.inet_ntoa(f[at:at + 4])
+    if f[12:14] == b"\x08\x06" and len(f) >= 42:
+        return f"ARP {'who has' if f[21] == 1 else 'answer to'} {ip(38)}, from {ip(28)} at {f[22:28].hex(':')}"
+    if f[12:14] == b"\x08\x00" and len(f) >= 38:
+        ports = " ports %d to %d" % struct.unpack(">HH", f[34:38]) if f[23] in (6, 17) else ""
+        return f"IPv4 {ip(26)} to {ip(30)}, protocol {f[23]}{ports}, {struct.unpack('>H', f[16:18])[0]} bytes"
+    return f"type {f[12:14].hex()} from {f[6:12].hex(':')} to {f[:6].hex(':')}"
+
+
+def whereabouts(inside, vm, port, sent, wire):
+    """Where a machine's packets to the program outside are: what `send` gave, how many the ring had, how many ratvisor took, and how many are on the wire."""
+    said = [int(n) for n in sent.split(",") if n] if sent is not None else None
+    gave = "nobody knows" if said is None else sum(n == 1452 for n in said)
+    why = "" if not said else "".join(f", {said.count(n)} refused with {os.strerror(-n)!r}" for n in sorted({n for n in said if n < 0}))
+    if inside is None:
+        return f"send took {gave}{why}; {wire} on the wire; the ring was not seen"
+    mine = inside.sent(vm, lambda f: f[12:14] == b"\x08\x00" and f[23] == 17 and f[30:38] == Outside.IP + struct.pack(">HH", port, 7))
+    took = sum(e["taken"] is not None for e in mine)
+    lost = ("" if wire else "; LOST in the machine: nothing was sent" if not mine else "; LOST in the ring: ratvisor took none" if not took else "; LOST by ratvisor, or between it and the card")
+    every = inside.sent(vm)
+    return (f"send took {gave}{why}; {len(mine)} in the ring, {took} taken by ratvisor, {took - wire} of these dropped, {wire} on the wire{lost}. "
+            f"Of all its {len(every)} frames ratvisor took {sum(e['taken'] is not None for e in every)}, and it gave the machine {len(inside.given(vm))}" + (f"; the look inside ended: {inside.failed}" if inside.failed else ""))
 
 
 def typed(ask):
@@ -1430,19 +1674,39 @@ def cut(res, tmp):
     res.ok("and at least three in the middle of the writes", sum(0 < n < max(written) for n in written) >= 3, written)
 
 
-def live(res, tmp, model):
-    """NAT with two machines, seen from both ends."""
+def live(res, tmp, model, part="live"):
+    """NAT with two machines, seen from both ends. As the part `late`, the second one's router answers late when it starts (`Late`)."""
     print(f"== ratvisor in QEMU, with a card that {'it' if model == 'igb' else 'the firmware'} drives ==")
     sd, out = demo(), res.out
-    d = tempfile.mkdtemp(prefix="live-", dir=tmp)
-    peer = Peer(d, f"{out}/live-peer.pcap")
+    d = tempfile.mkdtemp(prefix=f"{part}-", dir=tmp)
+    peer = Peer(d, f"{out}/{part}-peer.pcap")
     outside = Outside(peer)
-    args = [*peer.args(model), "-object", f"filter-dump,id=f,netdev=uplink,file={out}/live-qemu.pcap", "-qmp", f"unix:{d}/qmp,server=on,wait=off"]
+    args = [*peer.args(model), "-object", f"filter-dump,id=f,netdev=uplink,file={out}/{part}-qemu.pcap", "-qmp", f"unix:{d}/qmp,server=on,wait=off"]
     outside.start()
-    said = open(f"{out}/live-console.txt", "w")
+    said = open(f"{out}/{part}-console.txt", "w")
     direct = model == "igb"
+    said_last = {}
+    inside, start, late = None, time.time(), None
+
+    def note(text):
+        """What was seen, for whoever looks for the cause of a failure. It decides nothing."""
+        print(f"  [seen]    {text}")
+        said.write(f"seen: {text}\n")
+        said.flush()
+        res.seen.append(text)
+
+    def mark(what):
+        if inside is not None:
+            inside.marks.append(dict(put=time.time(), mark=what))
+
+    def state(sh, name, when):
+        sh.io.sendall(NETWORK.encode() + b"\r")
+        got = "".join(sh.until_raw(r"NETWORK-END", 15))
+        said.write(sd.clean_output(got) + "\n")
+        said_last[name] = network(got)
+        note(f"{name}, {when}: {said_last[name]}")
     try:
-        with sd.launch_shell(f"{out}/live", disk_mib=0 if direct else 128, nic=False, smp=4, mem=6144, extra_qemu_args=args, qemu_timeout=280) as (sh, greeting):
+        with sd.launch_shell(f"{out}/{part}", disk_mib=0 if direct else 128, nic=False, smp=4, mem=6144, extra_qemu_args=args, qemu_timeout=280) as (sh, greeting):
             def ask(line, **more):
                 got = sh.ask(line, **more)[0]
                 said.write(f"ratvisor> {line}\n{got}\n")
@@ -1450,6 +1714,16 @@ def live(res, tmp, model):
                 return got
             qmp = Qmp(f"{d}/qmp")
             count = lambda: int(re.search(r"frames that came: (\d+)", ask("net status"))[1])
+            try:
+                inside = Inside(sh.proc.pid, 6144, f"{ROOT}/build/hv.elf")
+            except (OSError, RuntimeError, KeyError) as e:
+                note(f"the machines' rings cannot be seen: {e!r}")
+            if part == "late":
+                if inside is None:
+                    res.block("the router answers late", "QEMU's memory cannot be read here, so nobody knows when the machine asks")
+                    return
+                late = Late(inside, next(c["thread-id"] for c in qmp("query-cpus-fast") if c["cpu-index"] == 0))
+                late.start()
             status = ask("net status")
             res.ok("net status says who drives the card", ("ratvisor drives the network card" if direct else "the firmware drives the network card") in status)
             res.ok("the router's lease comes", outside.wait(lambda: "192.0.2.15" in ask("net list")))
@@ -1465,28 +1739,48 @@ def live(res, tmp, model):
                 ask(f"vm create {name} 512 1 0")
                 ask(f"net forward {2200 + slot} {name} {5000 + slot}")
                 ask(f"vm start {name}")
-            for slot, (name, mark) in enumerate((("web", "w"), ("app", "a"))):
+                mark(f"{name} is started")
+            for slot, (name, letter) in enumerate((("web", "w"), ("app", "a"))):
+                mark(f"vm console {name} is typed")
                 sh.console_attach(name)
+                mark(f"the console of {name} is there")
                 sh.until(rf"vm{slot} login: ", 90)
+                mark(f"{name} asks who logs in")
                 sh.io.sendall(b"ubuntu\r")
                 sh.until("assword: ", 30)
                 sh.io.sendall(b"ubuntu\r")
                 sh.until_raw(r"\$ ", 30)
                 sh.io.sendall(b"stty -echo; PS1=; bind 'set enable-bracketed-paste off'; echo READ''Y\r")
                 sh.until_raw(r"READY\s", 15)
-                sh.io.sendall(ASK.format(port=5000 + slot, mark=mark, times=1452).encode() + b"\r")
+                state(sh, name, "before it sends")
+                sh.io.sendall(ASK.format(port=5000 + slot, mark=letter, times=1452).encode() + b"\r")
                 got = "".join(sh.until_raw(r"BACK-\w+-\d*-", 20))
                 said.write(sd.clean_output(got) + "\n")
-                sent = [u for u in outside.udp if u[3] == mark.encode() * 1452]
+                sent = [u for u in outside.udp if u[3] == letter.encode() * 1452]
                 res.ok(f"out: 1452 bytes of {name} are on the wire, from the station's address, 1494 in all", sent and all(u[0][:12] == FAR + MAC and len(u[0]) == 1494 for u in sent), len(sent))
                 res.ok(f"in: {name} has the answer, whole", "BACK-whole-1452-" in got)
+                each = re.search(r"SENT ([-\d,]*)", got)
+                note(f"{name}: " + whereabouts(inside, slot, 5000 + slot, each and each[1], len(sent)))
                 into = R.randbytes(1452)
                 # With another tag of this program the frame would be 1498 long: NAT has no use for a tag.
                 peer.send(outside.packet(9999, outside.LEASE, 2200 + slot, into))
                 got = "".join(sh.until_raw(r"IN-\d+-\d+-", 15))
                 said.write(sd.clean_output(got) + "\n")
                 res.ok(f"in: {name} has what came to its port, whole", f"IN-1452-{sum(into)}-" in got)
+                state(sh, name, "after that")
+                if inside is not None:
+                    note(f"{name}: the router's answers took " + (", ".join("for ever" if w is None else f"{w * 1000:.0f} ms" for w in inside.waits(slot)) or "nothing: it was never asked for"))
                 sh.console_detach()
+                mark("the shell is there again")
+            if late is not None:
+                late.join(10)
+                asked = late.count(late.router)
+                held = [w for w in inside.waits(1)[:3] if w is not None]
+                res.ok("the first processor stood still while app asked for its router, and no answer came in time", late.failed is None and len(held) == 3 and asked[2]["put"] + 0.25 < asked[0]["taken"],
+                       late.failed or f"{late.stood:.2f} s; the answers took {', '.join(f'{w * 1000:.0f}' for w in held)} ms")
+                got = said_last["app"]
+                res.ok("app's helper saw it", "10.213.1.1 does not answer" in got, got.split("its helper: ")[1])
+                res.ok("app has its router all the same", "default route 10.213.1.1;" in got, got.split(";")[1].strip())
             if direct:
                 qmp("set_link", name="uplink", up=False)
                 down = outside.wait(lambda: not int(re.search(r"its state now ([0-9a-f]+)", ask("net status"))[1], 16) >> 1 & 1, 10)
@@ -1513,11 +1807,14 @@ def live(res, tmp, model):
             res.ok("every frame from this side had the station's address", sent == {MAC}, sorted(x.hex(":") for x in sent))
             res.ok("none was longer than 1514 bytes", max(map(len, outside.frames)) <= 1514)
     finally:
+        if inside is not None:
+            inside.write(f"{out}/{part}-rings.txt", start)
+            inside.close()
         outside.over.set()
         outside.join()
         peer.close()
         said.close()
-    a, b = pcap(f"{out}/live-peer.pcap"), pcap(f"{out}/live-qemu.pcap")
+    a, b = pcap(f"{out}/{part}-peer.pcap"), pcap(f"{out}/{part}-qemu.pcap")
     res.ok("each frame that the peer has from the card is in QEMU's own PCAP", {f for f in a if f[6:12] == MAC} <= set(b), f"{len(a)} at the peer, {len(b)} in QEMU")
 
 
@@ -1579,14 +1876,14 @@ def main():
     which = a.add_mutually_exclusive_group(required=True)
     which.add_argument("--direct", action="store_true")
     which.add_argument("--firmware", action="store_true")
-    a.add_argument("--part", action="append", choices=("driver", "broken", "live", "bridge", "saved", "cut", "doubt", "script"))
+    a.add_argument("--part", action="append", choices=("driver", "broken", "live", "bridge", "saved", "cut", "doubt", "script", "late"))
     a.add_argument("--driver")
     a.add_argument("--tree")
     a = a.parse_args()
     if a.tree:
         global ROOT
         ROOT = os.path.realpath(a.tree)
-    parts = a.part or (["driver", "broken", "live", "bridge", "saved", "cut", "doubt", "script"] if a.direct else ["driver", "live"])
+    parts = a.part or (["driver", "broken", "live", "bridge", "saved", "cut", "doubt", "script"] if a.direct else ["driver", "live", "late"])
     out = os.path.abspath(a.out)
     os.makedirs(out, exist_ok=True)
     res = Results(out)
@@ -1614,6 +1911,9 @@ def main():
                 res.ok("and there is nothing to stop", d.stop() == 1)
         if "live" in parts:
             live(res, tmp, "igb" if a.direct else "virtio-net-pci")
+        if "late" in parts and not a.direct:
+            print("== The same, and the second machine's router answers late when it starts ==")
+            live(Named(res, "late"), tmp, "virtio-net-pci", "late")
         if "bridge" in parts and a.direct:
             bridge(res, tmp)
         if "saved" in parts and a.direct:
