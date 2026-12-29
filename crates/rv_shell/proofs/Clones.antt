@@ -9,10 +9,10 @@ from Rattle.rv_area.specs use Medium, Token
 from Rattle.rv_area.types use Volumes
 from Rattle.rv_hw.specs use Machine
 from Rattle.rv_shell.crate.proofs.Turns use Between, between_at
-from Rattle.rv_shell.specs use AllGiven, CloneTurn, CopyOf, CopyTurn, GoesFrom, Heard, OverBy, at_phase, next_phase, owner_of
+from Rattle.rv_shell.specs use AllGiven, Cancelled, CloneTurn, CopyKeeps, CopyOf, CopyTurn, GoesFrom, Heard, JobMoves, OverBy, Reserves, at_phase, next_phase, owner_of
 from Rattle.rv_shell.types use Job, Shell, Task, Vms
 from Rattle.rv_vm.specs use SendsItsOwn, turn_of
-from Rattle.rv_vm.types use Turns
+from Rattle.rv_vm.types use Fork, Turns
 from native.List use get_or
 from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
@@ -21,41 +21,80 @@ from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 abbrev pub SameRing : Turns → Turns → ℕ → Type 0
 SameRing old new slot = (get_or new.drop (turn_of slot 25) 0 ≡ get_or old.drop (turn_of slot 25) 0) × (get_or new.seen (turn_of slot 25) 0 ≡ get_or old.seen (turn_of slot 25) 0)
 
--- In an earlier turn `k` the copy got its devices, and it was found out from its own memory where in its ring begins what it sends of its own. That is still so.
-abbrev pub RingLeft : (ℕ → Turns) → ℕ → Turns → ℕ → Type 0
-RingLeft after n now slot = (k : ℕ) × (k < n) × (was mid : Machine) × SendsItsOwn was mid (after k) (was.share.at slot) (turn_of slot 25) × SameRing (after k) now slot
+-- In an earlier turn `k` the copy got its devices, and it was found out from its own memory, as the processor had it in that turn, where in its ring begins what it sends of its
+-- own. That is still so.
+abbrev pub RingLeft : (ℕ → Machine) → (ℕ → Turns) → ℕ → Turns → ℕ → Type 0
+RingLeft was after n now slot = (k : ℕ) × (k < n) × (mid : Machine) × JobMoves (was k) mid × SendsItsOwn (was k) mid (after k) ((was k).share.at slot) (turn_of slot 25)
+  × SameRing (after k) now slot
 
--- In an earlier turn `k` the copy came to run: with a record for each of its processors, as what the drive had, with its ring as it was left, and with a new question.
-abbrev pub LetGo : (ℕ → Shell) → (ℕ → Shell) → (ℕ → Volumes Token Medium) → (ℕ → Turns) → (ℕ → Turns) → ℕ → Task → Type 0
-LetGo start end drive before after n task = let slot = task.plan.slot % 64 in (k : ℕ) × (k < n) × AllGiven (start k).task.fork
-  × (get_or (drive k).work.old.graph (64 + slot * 64) 0 ≡ task.plan.machine) × RingLeft after k (before k) slot
-  × (task.asked ≡ (end k).task.asked) × ((end k).task.asked ≢ (start k).task.asked)
+-- **Every step of the import was made, one after the other**: for each `p` below what `fork` counts, an earlier turn of the import that began with `p` steps made and ended
+-- with one more, for the same places. The first gives the copy its devices, and the one after `p` its processor `p - 1`.
+abbrev pub Given : (ℕ → Shell) → (ℕ → Shell) → ℕ → Fork → Type 0
+Given start end n fork = (p : ℕ) → p < fork.at → (j : ℕ) × (j < n) × (at_phase (start j).job ≡ 9) × ((start j).task.step ≢ 1)
+  × ((start j).task.fork ≡ record fork { at = p }) × ((end j).task.fork ≡ record fork { at = p + 1 })
+
+-- In an earlier turn `j` the places of its processors were taken for this very job, from the machine that is copied to the place of the copy, as many as that one has; and they
+-- are the ones that it goes on with.
+abbrev pub Booked : (ℕ → Shell) → (ℕ → Shell) → ℕ → Job → Task → Type 0
+Booked start end n job task = (j : ℕ) × (j < n) × ((end j).job.generation ≡ job.generation) × ((end j).task.source ≡ task.source) × ((end j).task.plan.slot ≡ task.plan.slot)
+  × Reserves (start j).vms (end j).job (end j).task × (task.fork ≡ record (end j).task.fork { at = task.fork.at })
+
+-- In an earlier turn `k` the copy came to run: with every step of its import made, a record for each of its processors; as what the drive had; with its ring as it was left, which
+-- that turn did not touch either; with a new question; and as the machine of the owner `owner`, for which the job goes on.
+abbrev pub LetGo : (ℕ → Shell) → (ℕ → Shell) → (ℕ → Volumes Token Medium) → (ℕ → Machine) → (ℕ → Turns) → (ℕ → Turns) → ℕ → ℕ → Job → Task → Type 0
+LetGo start end drive was before after n owner job task = let slot = task.plan.slot % 64 in (k : ℕ) × (k < n) × AllGiven (start k).task.fork
+  × Given start end k (start k).task.fork × Booked start end k job (record task { fork = (start k).task.fork })
+  × (get_or (drive k).work.old.graph (64 + slot * 64) 0 ≡ task.plan.machine) × RingLeft was after k (before k) slot × (after k ≡ before k)
+  × (task.asked ≡ (end k).task.asked) × ((end k).task.asked ≢ (start k).task.asked) × (owner ≡ get_or (end k).vms.owner slot 0)
 
 -- In an earlier turn `k` the drive took it as a copy of the other one, on the same port as that and with nothing that leads to it.
 abbrev pub TakenAs : (ℕ → Volumes Token Medium) → ℕ → Task → Type 0
 TakenAs drive n task = (k : ℕ) × (k < n) × CopyOf (drive k).work.old.graph (task.plan.slot % 64) (task.source % 64) task.plan.machine
 
+-- Whose copy it is, from the first turn on, and that its places are the ones that were taken for it.
+abbrev pub Kept : (ℕ → Shell) → (ℕ → Shell) → ℕ → Shell → Type 0
+Kept start end n a = (a.job.target ≡ (start 0).job.target) × (a.task.plan.slot ≡ (start 0).task.plan.slot) × (a.task.source ≡ (start 0).task.source)
+  × (1 ≤ at_phase a.job → at_phase a.job ≤ 10 → a.task.why ≡ 0 →
+      (a.job.generation ≡ (start 0).job.generation) × ((2 ≤ at_phase a.job) ⊎ (a.task.step ≢ 0) → Booked start end n a.job a.task))
+
 -- What holds before each turn, as long as nothing was refused.
-abbrev Copied : (ℕ → Shell) → (ℕ → Shell) → (ℕ → Volumes Token Medium) → (ℕ → Volumes Token Medium) → (ℕ → Turns) → (ℕ → Turns) → ℕ → Shell → Turns → Type 0
-Copied start end drive drive_ before after n a now = (at_phase a.job ≢ 7) × (at_phase a.job ≢ 8) × (a.task.why ≡ 0 →
+abbrev Copied : (ℕ → Shell) → (ℕ → Shell) → (ℕ → Volumes Token Medium) → (ℕ → Volumes Token Medium) → (ℕ → Machine) → (ℕ → Turns) → (ℕ → Turns) → ℕ → Shell → Turns → Type 0
+Copied start end drive drive_ was before after n a now = (at_phase a.job ≢ 7) × (at_phase a.job ≢ 8) × (a.task.why ≡ 0 →
   (at_phase a.job ≡ 6 → (a.task.fork.at ≡ 0) × (a.task.step ≡ 0))
-  × (at_phase a.job ≡ 9 → a.task.step ≢ 1 → (a.task.fork.at ≡ 0) ⊎ RingLeft after n now (a.task.plan.slot % 64))
-  × ((at_phase a.job ≡ 9) × (a.task.step ≡ 1) ⊎ (at_phase a.job ≡ 10) → LetGo start end drive before after n a.task)
+  × (at_phase a.job ≡ 9 → a.task.step ≢ 1 → ((a.task.fork.at ≡ 0) ⊎ RingLeft was after n now (a.task.plan.slot % 64)) × Given start end n a.task.fork)
+  × ((at_phase a.job ≡ 9) × (a.task.step ≡ 1) ⊎ (at_phase a.job ≡ 10) → LetGo start end drive was before after n a.job.target_owner a.job a.task)
   × ((at_phase a.job ≡ 9) ⊎ (at_phase a.job ≡ 10) → TakenAs drive_ n a.task))
 
 -- The phase that comes after one of a clone.
 nexts : (p : ℕ) → (next_phase 4 p ≡ 6 → p ≡ 5) × (next_phase 4 p ≡ 9 → p ≡ 6) × (next_phase 4 p ≡ 10 → p ≡ 9) × (next_phase 4 p ≢ 7) × (next_phase 4 p ≡ 8 → p ≡ 7)
 nexts p = grind
 
-ring_on : (after : ℕ → Turns) (n : ℕ) (now next : Turns) (slot : ℕ) → SameRing now next slot → RingLeft after n now slot → RingLeft after (suc n) next slot
-ring_on after n now next slot same is = (is.0, omega (is.1), is.2, is.3, is.4, (same.0 ∙ is.5.0, same.1 ∙ is.5.1))
+ring_on : (was : ℕ → Machine) (after : ℕ → Turns) (n : ℕ) (now next : Turns) (slot : ℕ) → SameRing now next slot → RingLeft was after n now slot → RingLeft was after (suc n) next slot
+ring_on was after n now next slot same is = (is.0, omega (is.1), is.2, is.3, is.4, (same.0 ∙ is.5.0, same.1 ∙ is.5.1))
 
-let_on : (start end : ℕ → Shell) (drive : ℕ → Volumes Token Medium) (before after : ℕ → Turns) (n : ℕ) (old new : Task) → new.plan ≡ old.plan → new.asked ≡ old.asked
-    → LetGo start end drive before after n old → LetGo start end drive before after (suc n) new
-let_on start end drive before after n old new plan asked is =
+let_on : (start end : ℕ → Shell) (drive : ℕ → Volumes Token Medium) (was : ℕ → Machine) (before after : ℕ → Turns) (n : ℕ) (o p : ℕ) (job j_ : Job) (old new : Task)
+    → new.plan ≡ old.plan → new.source ≡ old.source → new.asked ≡ old.asked → j_.generation ≡ job.generation → p ≡ o
+    → LetGo start end drive was before after n o job old → LetGo start end drive was before after (suc n) p j_ new
+let_on start end drive was before after n o p job j_ old new plan source asked gen own is =
     let slot : new.plan.slot % 64 ≡ old.plan.slot % 64 = ap (λ (p : _). p.slot % 64) plan in
-    ( is.0, omega (is.1), is.2, subst (λ (s : ℕ). get_or (drive is.0).work.old.graph (64 + s * 64) 0 ≡ new.plan.machine) (sym slot) (is.3 ∙ sym (ap (λ (p : _). p.machine) plan)),
-      subst (λ (s : ℕ). RingLeft after is.0 (before is.0) s) (sym slot) is.4, asked ∙ is.5, is.6 )
+    let b = is.4 in
+    ( is.0, omega (is.1), is.2, is.3, (b.0, b.1, b.2 ∙ sym gen, b.3 ∙ sym source, b.4 ∙ sym (ap (λ (p : _). p.slot) plan), b.5, b.6),
+      subst (λ (s : ℕ). get_or (drive is.0).work.old.graph (64 + s * 64) 0 ≡ new.plan.machine) (sym slot) (is.5 ∙ sym (ap (λ (p : _). p.machine) plan)),
+      subst (λ (s : ℕ). RingLeft was after is.0 (before is.0) s) (sym slot) is.6, is.7, asked ∙ is.8, is.9,
+      own ∙ subst (λ (s : ℕ). o ≡ get_or (end is.0).vms.owner s 0) (sym slot) is.10 )
+
+-- One step more was made, or none.
+given_on : (start end : ℕ → Shell) (n : ℕ) (old new : Fork) → at_phase (start n).job ≡ 9 → (start n).task.step ≢ 1 → (start n).task.fork ≡ old → (end n).task.fork ≡ new
+    → (new ≡ old) ⊎ (new ≡ record old { at = old.at + 1 }) → Given start end n old → Given start end (suc n) new
+given_on start end n old new nine ne first last how is = λ p low. elim how [
+    | inl same ↦ let g = is p (omega (low, ap (λ (f : Fork). f.at) same)) in
+        (g.0, omega (g.1), g.2, g.3, g.4 ∙ ap (λ (f : Fork). record f { at = p }) (sym same), g.5 ∙ ap (λ (f : Fork). record f { at = p + 1 }) (sym same))
+    | inr more ↦
+        let half : (p < old.at) ⊎ (p ≡ old.at) = omega (low, ap (λ (f : Fork). f.at) more) in
+        elim half [
+        | inl low_ ↦ let g = is p low_ in
+            (g.0, omega (g.1), g.2, g.3, g.4 ∙ ap (λ (f : Fork). record f { at = p }) (sym more), g.5 ∙ ap (λ (f : Fork). record f { at = p + 1 }) (sym more))
+        | inr at_ ↦ (n, omega, nine, ne, grind only (first, more, at_), grind only (last, more, at_)) ] ]
 
 taken_on : (drive : ℕ → Volumes Token Medium) (n : ℕ) (old new : Task) → new.plan ≡ old.plan → new.source ≡ old.source → TakenAs drive n old → TakenAs drive (suc n) new
 taken_on drive n old new plan source is =
@@ -67,9 +106,9 @@ taken_on drive n old new plan source is =
 one_more : (start end : ℕ → Shell) (drive drive_ : ℕ → Volumes Token Medium) (was : ℕ → Machine) (before after : ℕ → Turns) (n : ℕ) → (start n).job.kind ≡ 4 → (start (suc n)).job.kind ≡ 4
     → CloneTurn (start n) (drive n) (end n) (drive_ n) (was n) (before n) (after n) → Between (end n) (start (suc n))
     → ((end n).task.step ≢ 1 → SameRing (after n) (before (suc n)) ((end n).task.plan.slot % 64))
-    → Copied start end drive drive_ before after n (start n) (before n) → Copied start end drive drive_ before after (suc n) (start (suc n)) (before (suc n))
-unfolding CloneTurn CopyTurn
-one_more start end drive drive_ was before after n kind kind_ turn between ring is =
+    → Kept start end n (start n) → Copied start end drive drive_ was before after n (start n) (before n) → Copied start end drive drive_ was before after (suc n) (start (suc n)) (before (suc n))
+unfolding CloneTurn CopyTurn CopyKeeps
+one_more start end drive drive_ was before after n kind kind_ turn between ring kept is =
     let a = start n in
     let b = end n in
     let c = start (suc n) in
@@ -98,11 +137,19 @@ one_more start end drive drive_ was before after n kind kind_ turn between ring 
         let none_a : a.task.why ≡ 0 = from_.1 none_b in
         let had = is.2 none_a in
         let mid = turn.1.0 in
-        let t = turn.1.1 none_a none_b in
+        let t = turn.1.2 none_a none_b in
         let keeps : (at_phase a.job ≡ 9) ⊎ (at_phase a.job ≡ 10) → (c.task.plan ≡ a.task.plan) × (c.task.source ≡ a.task.source) = λ l. let k = t.5 l in (plan ∙ k.0, source ∙ k.1) in
         let moved : (p q : ℕ) → at_phase a.job ≡ p → at_phase c.job ≡ q → p ≢ q → 1 ≤ q → q ≤ 10 → at_phase b.job ≡ at_phase c.job → OverBy a.job b.job = λ p q ap_ cq ne lo hi same.
             inr ((λ e. ne (sym ap_ ∙ sym e ∙ same ∙ cq)), omega (same, cq, lo), omega (same, cq, hi)) in
-        let let_go : at_phase c.job ≡ 9 → c.task.step ≡ 1 → LetGo start end drive before after (suc n) c.task = λ nine one.
+        let stays : 1 ≤ at_phase c.job → at_phase c.job ≤ 10 → (at_phase b.job ≡ at_phase c.job) → (b.job.kind ≢ 0) = λ low high at_c none.
+            (let zero_ : c.job.kind ≡ 0 = ap (λ (j : Job). j.kind) (between_at b c between high) ∙ none in absurd (omega (zero_, kind_))) in
+        let held : (low : 1 ≤ at_phase c.job) → (high : at_phase c.job ≤ 10) → (at_c : at_phase b.job ≡ at_phase c.job) → _ = λ low high at_c.
+            (turn.4 (stays low high at_c)).3 (omega (low, at_c)) (omega (high, at_c)) none_a none_b in
+        let owned : 1 ≤ at_phase c.job → at_phase c.job ≤ 10 → at_phase b.job ≡ at_phase c.job → (at_phase a.job ≡ 10) ⊎ (at_phase a.job ≡ 9) × (a.task.step ≡ 1)
+              → (c.job.generation ≡ a.job.generation) × (c.job.target_owner ≡ a.job.target_owner) = λ low high at_c l.
+            let h = held low high at_c in let whole = between_at b c between high in
+            (ap (λ (j : Job). j.generation) whole ∙ h.0, ap (λ (j : Job). j.target_owner) whole ∙ h.4 l) in
+        let let_go : at_phase c.job ≡ 9 → c.task.step ≡ 1 → LetGo start end drive was before after (suc n) c.job.target_owner c.job c.task = λ nine one.
             let s = step (omega (nine)) (omega (nine)) in
             elim s.2 [
             | inl same ↦
@@ -110,7 +157,8 @@ one_more start end drive drive_ was before after n kind kind_ turn between ring 
                 let k = keeps (inl at9) in
                 let which : (a.task.step ≡ 1) ⊎ (a.task.step ≢ 1) = omega in
                 elim which [
-                | inl was_ ↦ let u = t.3 at9 was_ in let_on start end drive before after n a.task c.task k.0 (asked ∙ u.1) (had.2 (inl (at9, was_)))
+                | inl was_ ↦ let u = t.3 at9 was_ in let w = owned (omega (nine)) (omega (nine)) s.0 (inr (at9, was_)) in
+                    let_on start end drive was before after n a.job.target_owner c.job.target_owner a.job c.job a.task c.task k.0 k.1 (asked ∙ u.1) w.0 w.1 (had.2 (inl (at9, was_)))
                 | inr ne ↦
                     let u = t.2 at9 ne in
                     let half : (a.task.fork.at ≡ 0) ⊎ (a.task.fork.at ≢ 0) = omega in
@@ -123,8 +171,13 @@ one_more start end drive drive_ was before after n kind kind_ turn between ring 
                         | inl y ↦ absurd (bad y.0)
                         | inr e ↦
                             let slot : c.task.plan.slot % 64 ≡ a.task.plan.slot % 64 = ap (λ (p : _). p.slot % 64) k.0 in
-                            ( n, omega, e.1, subst (λ (s : ℕ). get_or (drive n).work.old.graph (64 + s * 64) 0 ≡ c.task.plan.machine) (sym slot) (e.3 ∙ sym (ap (λ (p : _). p.machine) k.0)),
-                              subst (λ (s : ℕ). RingLeft after n (before n) s) (sym slot) (elim (had.1 at9 ne) [ | inl z ↦ absurd (later z) | inr r ↦ r ]), asked, e.4 ) ] ] ]
+                            let h = held (omega (nine)) (omega (nine)) s.0 in
+                            let bk = (kept.3 (omega (at9)) (omega (at9)) none_a).1 (inl (omega (at9))) in
+                            let gen : c.job.generation ≡ a.job.generation = ap (λ (j : Job). j.generation) s.1 ∙ h.0 in
+                            let owner : c.job.target_owner ≡ get_or b.vms.owner (c.task.plan.slot % 64) 0 =
+                                ap (λ (j : Job). j.target_owner) s.1 ∙ h.5 at9 ne (sym step_ ∙ one) ∙ ap (λ (s : ℕ). get_or b.vms.owner s 0) (sym slot) in
+                            ( n, omega, e.1, (had.1 at9 ne).1, (bk.0, bk.1, bk.2 ∙ sym gen, bk.3 ∙ sym k.1, bk.4 ∙ sym (ap (λ (p : _). p.slot) k.0), bk.5, bk.6), subst (λ (s : ℕ). get_or (drive n).work.old.graph (64 + s * 64) 0 ≡ c.task.plan.machine) (sym slot) (e.3 ∙ sym (ap (λ (p : _). p.machine) k.0)),
+                              subst (λ (s : ℕ). RingLeft was after n (before n) s) (sym slot) (elim (had.1 at9 ne).0 [ | inl z ↦ absurd (later z) | inr r ↦ r ]), v.0, asked, e.4, owner ) ] ] ]
             | inr up ↦
                 let six : at_phase a.job ≡ 6 = up.0 ∙ next.1 (sym up.1 ∙ nine) in
                 absurd (omega (one, step_, (t.1 six).1, (had.0 six).1)) ] in
@@ -143,23 +196,32 @@ one_more start end drive drive_ was before after n kind kind_ turn between ring 
                 let which : (a.task.step ≡ 1) ⊎ (a.task.step ≢ 1) = omega in
                 let ne_b : b.task.step ≢ 1 = λ e. ne (step_ ∙ e) in
                 let rings : SameRing (after n) (before (suc n)) (a.task.plan.slot % 64) = subst (λ (s : ℕ). SameRing (after n) (before (suc n)) s) (sym slot_ ∙ slot) (ring ne_b) in
+                let fork_ : b.task.fork ≡ c.task.fork = sym (ap (λ (t : Task). t.fork) task) in
                 elim which [
                 | inl was_ ↦ absurd (ne_b (t.3 at9 was_).0)
                 | inr na ↦
                     let u = t.2 at9 na in
+                    let more : (c.task.fork ≡ a.task.fork) ⊎ (c.task.fork ≡ record a.task.fork { at = a.task.fork.at + 1 }) → Given start end (suc n) c.task.fork = λ how.
+                        given_on start end n a.task.fork c.task.fork at9 na refl fork_ how (had.1 at9 na).1 in
                     let half : (a.task.fork.at ≡ 0) ⊎ (a.task.fork.at ≢ 0) = omega in
                     elim half [
                     | inl first ↦ elim (u.1 first) [
-                      | inl y ↦ inl (at_ ∙ ap (λ (f : _). f.at) y.0 ∙ first)
-                      | inr y ↦ inr (subst (λ (s : ℕ). RingLeft after (suc n) (before (suc n)) s) (sym slot) (n, omega, was n, mid, y.2, rings)) ]
+                      | inl y ↦ (inl (at_ ∙ ap (λ (f : _). f.at) y.0 ∙ first), more (inl (sym fork_ ∙ y.0)))
+                      | inr y ↦
+                          ( inr (subst (λ (s : ℕ). RingLeft was after (suc n) (before (suc n)) s) (sym slot) (n, omega, mid, turn.1.1, y.2, rings)),
+                            more (inr (sym fork_ ∙ y.0 ∙ ap (λ (m : ℕ). record a.task.fork { at = m + 1 }) (sym first))) ) ]
                     | inr later ↦
                         let v = u.2 later in
-                        let r : RingLeft after n (before n) (a.task.plan.slot % 64) = elim (had.1 at9 na) [ | inl z ↦ absurd (later z) | inr r ↦ r ] in
-                        inr (subst (λ (s : ℕ). RingLeft after (suc n) (before (suc n)) s) (sym slot)
-                          (ring_on after n (before n) (before (suc n)) (a.task.plan.slot % 64) (subst (λ (t : Turns). SameRing t (before (suc n)) (a.task.plan.slot % 64)) v.0 rings) r)) ] ]
+                        let r : RingLeft was after n (before n) (a.task.plan.slot % 64) = elim (had.1 at9 na).0 [ | inl z ↦ absurd (later z) | inr r ↦ r ] in
+                        ( inr (subst (λ (s : ℕ). RingLeft was after (suc n) (before (suc n)) s) (sym slot)
+                            (ring_on was after n (before n) (before (suc n)) (a.task.plan.slot % 64) (subst (λ (t : Turns). SameRing t (before (suc n)) (a.task.plan.slot % 64)) v.0 rings) r)),
+                          elim v.1 [
+                          | inl y ↦ more (elim y.1 [ | inl f ↦ inl (sym fork_ ∙ f) | inr f ↦ inr (sym fork_ ∙ f) ])
+                          | inr e ↦ absurd (ne_b e.0) ] ) ] ]
             | inr up ↦
                 let six : at_phase a.job ≡ 6 = up.0 ∙ next.1 (sym up.1 ∙ nine) in
-                inl (at_ ∙ ap (λ (f : _). f.at) (t.1 six).0 ∙ (had.0 six).0) ]),
+                let none_ : c.task.fork.at ≡ 0 = at_ ∙ ap (λ (f : _). f.at) (t.1 six).0 ∙ (had.0 six).0 in
+                (inl none_, (λ p low. absurd (omega (low, none_)))) ]),
           (λ where_. elim where_ [
             | inl nine ↦ let_go nine.0 nine.1
             | inr ten ↦
@@ -167,12 +229,15 @@ one_more start end drive drive_ was before after n kind kind_ turn between ring 
                 elim s.2 [
                 | inl same ↦
                     let at10 : at_phase a.job ≡ 10 = sym same ∙ ten in
-                    let_on start end drive before after n a.task c.task (keeps (inr at10)).0 (asked ∙ (t.4 at10).0) (had.2 (inr at10))
+                    let w = owned (omega (ten)) (omega (ten)) s.0 (inl at10) in let k = keeps (inr at10) in
+                    let_on start end drive was before after n a.job.target_owner c.job.target_owner a.job c.job a.task c.task k.0 k.1 (asked ∙ (t.4 at10).0) w.0 w.1 (had.2 (inr at10))
                 | inr up ↦
                     let at9 : at_phase a.job ≡ 9 = up.0 ∙ next.2 (sym up.1 ∙ ten) in
                     let which : (a.task.step ≡ 1) ⊎ (a.task.step ≢ 1) = omega in
                     elim which [
-                    | inl one ↦ let_on start end drive before after n a.task c.task (keeps (inl at9)).0 (asked ∙ (t.3 at9 one).1) (had.2 (inl (at9, one)))
+                    | inl one ↦
+                        let w = owned (omega (ten)) (omega (ten)) s.0 (inr (at9, one)) in let k = keeps (inl at9) in
+                        let_on start end drive was before after n a.job.target_owner c.job.target_owner a.job c.job a.task c.task k.0 k.1 (asked ∙ (t.3 at9 one).1) w.0 w.1 (had.2 (inl (at9, one)))
                     | inr ne ↦ absurd ((t.2 at9 ne).0 (moved 9 10 at9 ten omega omega omega s.0)) ] ] ]),
           (λ where_.
             let low : (at_phase c.job ≤ 10) × (1 ≤ at_phase c.job) = elim where_ [ | inl w ↦ (omega (w), omega (w)) | inr w ↦ (omega (w), omega (w)) ] in
@@ -191,35 +256,108 @@ one_more start end drive drive_ was before after n kind kind_ turn between ring 
                   let at9 : at_phase a.job ≡ 9 = up.0 ∙ next.2 (sym up.1 ∙ ten) in
                   taken_on drive_ n a.task c.task (keeps (inl at9)).0 (keeps (inl at9)).1 (had.3 (inl at9)) ] ]) )) )
 
+-- **One more turn of what it keeps.**
+kept_on : (start end : ℕ → Shell) (drive drive_ : ℕ → Volumes Token Medium) (was : ℕ → Machine) (before after : ℕ → Turns) (n : ℕ) → (start n).job.kind ≡ 4 → (start (suc n)).job.kind ≡ 4
+    → CloneTurn (start n) (drive n) (end n) (drive_ n) (was n) (before n) (after n) → Between (end n) (start (suc n)) → Kept start end n (start n) → Kept start end (suc n) (start (suc n))
+unfolding CloneTurn CopyKeeps
+kept_on start end drive drive_ was before after n kind kind_ turn between is =
+    let a = start n in
+    let b = end n in
+    let c = start (suc n) in
+    let there : b.job.kind ≢ 0 = λ none. elim between.0 [
+        | inl same ↦ (let e = ap (λ (j : Job). j.kind) same in omega (e, none, kind_)) | inr back ↦ (let e = back.2 in omega (e, none, kind_)) ] in
+    let k = turn.4 there in
+    let target : c.job.target ≡ b.job.target = elim between.0 [ | inl same ↦ ap (λ (j : Job). j.target) same | inr back ↦ back.5 ] in
+    let slot : c.task.plan.slot ≡ b.task.plan.slot = ap (λ (t : Task). t.plan.slot) between.1 in
+    let source : c.task.source ≡ b.task.source = ap (λ (t : Task). t.source) between.1 in
+    let step_ : c.task.step ≡ b.task.step = ap (λ (t : Task). t.step) between.1 in
+    let fork_ : c.task.fork ≡ b.task.fork = ap (λ (t : Task). t.fork) between.1 in
+    ( target ∙ k.2 ∙ is.0, slot ∙ k.0 ∙ is.1, source ∙ k.1 ∙ is.2,
+      (λ low high none.
+        let none_b : b.task.why ≡ 0 = between.3 none in
+        let none_a : a.task.why ≡ 0 = turn.0.1 none_b in
+        let whole : c.job ≡ b.job = between_at b c between high in
+        let at_c : at_phase c.job ≡ at_phase b.job = ap at_phase whole in
+        let how = turn.0.2 (omega (low, at_c)) (omega (high, at_c)) in
+        let range_ : (1 ≤ at_phase a.job) × (at_phase a.job ≤ 10) = elim how [
+            | inl same ↦ (omega (same, at_c, low), omega (same, at_c, high))
+            | inr up ↦ (let e : at_phase a.job ≡ a.job.phase = grind (up.1) in (omega (e, up.0), omega (e, up.1))) ] in
+        let had = is.3 range_.0 range_.1 none_a in
+        let h = k.3 (omega (low, at_c)) (omega (high, at_c)) none_a none_b in
+        let gen : c.job.generation ≡ a.job.generation = ap (λ (j : Job). j.generation) whole ∙ h.0 in
+        let on : Booked start end n a.job a.task → c.task.fork ≡ record a.task.fork { at = c.task.fork.at } → Booked start end (suc n) c.job c.task = λ bk fork.
+            ( bk.0, omega (bk.1), bk.2 ∙ sym gen, bk.3 ∙ sym (source ∙ k.1), bk.4 ∙ sym (slot ∙ k.0), bk.5, fork ∙ ap (λ (f : Fork). record f { at = c.task.fork.at }) bk.6 ) in
+        ( gen ∙ had.0,
+          (λ which.
+            let one : (at_phase a.job ≡ 1) ⊎ (2 ≤ at_phase a.job) = omega (range_.0) in
+            elim one [
+            | inr more ↦ on (had.1 (inl more)) (grind only (fork_, h.3 more range_.1))
+            | inl first ↦
+                let stepped : (a.task.step ≡ 0) ⊎ (a.task.step ≢ 0) = omega in
+                elim stepped [
+                | inr some ↦ on (had.1 (inr some)) (grind only (fork_, h.2 first some))
+                | inl zero_ ↦
+                    let new = h.1 first zero_ in
+                    let not_yet : (at_phase c.job ≢ at_phase a.job) → ⊥ = λ ne. new.0 (inr ((λ e. ne (at_c ∙ e)), omega (low, at_c), omega (high, at_c))) in
+                    elim new.1 [
+                    | inl none_ ↦ absurd (elim which [ | inl two ↦ not_yet (λ e. omega (e, two, first)) | inr some ↦ some (step_ ∙ none_) ])
+                    | inr res ↦ (n, omega, sym (ap (λ (j : Job). j.generation) whole), sym source, sym slot, res, grind only (fork_)) ] ] ]) )) )
+
+kept_all : (start end : ℕ → Shell) (drive drive_ : ℕ → Volumes Token Medium) (was : ℕ → Machine) (before after : ℕ → Turns) (n : ℕ)
+    → at_phase (start 0).job ≡ 1 → (start 0).task.step ≡ 0 → ((i : ℕ) → i ≤ n → (start i).job.kind ≡ 4)
+    → ((i : ℕ) → i < n → CloneTurn (start i) (drive i) (end i) (drive_ i) (was i) (before i) (after i)) → ((i : ℕ) → i < n → Between (end i) (start (suc i))) → Kept start end n (start n)
+kept_all start end drive drive_ was before after zero first none kinds turns between =
+    (refl, refl, refl, (λ _ _ _. (refl, (λ which. absurd (elim which [ | inl two ↦ omega (two, first) | inr some ↦ some none ])))))
+kept_all start end drive drive_ was before after (suc n) first none kinds turns between =
+    kept_on start end drive drive_ was before after n (kinds n omega) (kinds (suc n) omega) (turns n omega) (between n omega)
+      (kept_all start end drive drive_ was before after n first none (λ i low. kinds i (omega (low))) (λ i low. turns i (omega (low))) (λ i low. between i (omega (low))))
+
 all_turns : (start end : ℕ → Shell) (drive drive_ : ℕ → Volumes Token Medium) (was : ℕ → Machine) (before after : ℕ → Turns) (n : ℕ)
-    → at_phase (start 0).job ≡ 1 → ((i : ℕ) → i ≤ n → (start i).job.kind ≡ 4)
+    → at_phase (start 0).job ≡ 1 → (start 0).task.step ≡ 0 → ((i : ℕ) → i ≤ n → (start i).job.kind ≡ 4)
     → ((i : ℕ) → i < n → CloneTurn (start i) (drive i) (end i) (drive_ i) (was i) (before i) (after i)) → ((i : ℕ) → i < n → Between (end i) (start (suc i)))
     → ((i : ℕ) → i < n → (end i).task.step ≢ 1 → SameRing (after i) (before (suc i)) ((end i).task.plan.slot % 64))
-    → Copied start end drive drive_ before after n (start n) (before n)
-all_turns start end drive drive_ was before after zero first kinds turns between rings =
+    → Copied start end drive drive_ was before after n (start n) (before n)
+all_turns start end drive drive_ was before after zero first none kinds turns between rings =
     ( omega (first), omega (first),
       (λ _. ((λ is. absurd (omega (is, first))), (λ is. absurd (omega (is, first))),
         (λ is. absurd (elim is [ | inl x ↦ omega (x.0, first) | inr x ↦ omega (x, first) ])), (λ is. absurd (elim is [ | inl x ↦ omega (x, first) | inr x ↦ omega (x, first) ])))) )
-all_turns start end drive drive_ was before after (suc n) first kinds turns between rings =
+all_turns start end drive drive_ was before after (suc n) first none kinds turns between rings =
+    let less : (i : ℕ) → i < n → CloneTurn (start i) (drive i) (end i) (drive_ i) (was i) (before i) (after i) = λ i low. turns i (omega (low)) in
     one_more start end drive drive_ was before after n (kinds n omega) (kinds (suc n) omega) (turns n omega) (between n omega) (rings n omega)
-      (all_turns start end drive drive_ was before after n first (λ i low. kinds i (omega (low))) (λ i low. turns i (omega (low))) (λ i low. between i (omega (low))) (λ i low. rings i (omega (low))))
+      (kept_all start end drive drive_ was before after n first none (λ i low. kinds i (omega (low))) less (λ i low. between i (omega (low))))
+      (all_turns start end drive drive_ was before after n first none (λ i low. kinds i (omega (low))) less (λ i low. between i (omega (low))) (λ i low. rings i (omega (low))))
 
--- **A clone is over with nothing refused only if its own guest answered the question that was asked when it came to run (and not one of before), while the machine in its
--- place was the one that the job was admitted for; if it came to run with a record for each of its processors, and with its ring at the place where, as its own memory said,
--- begins what it sends of its own; and if the drive had taken it as a copy with the port of the other one.**
+-- **A clone is told as done only if it was refused nothing; if its own guest answered the question that was asked when it came to run (and not one of before), while the machine
+-- in its place was of the very owner that it came to run with (`LetGo`); if it came to run with every step of its import made, from the first to the last processor that the other
+-- one has, in the places that were taken for this very job; with its ring at the place where, as its own memory said when the processor of that turn read it, begins what it sends
+-- of its own; and if the drive had taken it as a copy with the port of the other one.**
 pub copied_whole : (start end : ℕ → Shell) (drive drive_ : ℕ → Volumes Token Medium) (was : ℕ → Machine) (before after : ℕ → Turns) (n : ℕ)
-    → at_phase (start 0).job ≡ 1 → ((i : ℕ) → i ≤ n → (start i).job.kind ≡ 4)
+    → at_phase (start 0).job ≡ 1 → (start 0).task.step ≡ 0 → (start 0).job.target ≡ (start 0).task.plan.slot % 64 + 1 → ((i : ℕ) → i ≤ n → (start i).job.kind ≡ 4)
     → ((i : ℕ) → i ≤ n → CloneTurn (start i) (drive i) (end i) (drive_ i) (was i) (before i) (after i)) → ((i : ℕ) → i < n → Between (end i) (start (suc i)))
     → ((i : ℕ) → i < n → (end i).task.step ≢ 1 → SameRing (after i) (before (suc i)) ((end i).task.plan.slot % 64))
-    → (start n).job.phase ≡ 10 → (end n).job.kind ≡ 0 → (end n).task.why ≡ 0
-    → Heard (end n).task ((start n).task.plan.slot % 64) 2 × ((end n).task.asked ≡ (start n).task.asked) × (owner_of (start n).vms (start n).job.target ≡ (start n).job.target_owner)
-      × LetGo start end drive before after n (start n).task × TakenAs drive_ n (start n).task
+    → (end n).job.kind ≡ 0 → (end n).task.kind ≡ 4 → (end n).told ≡ 0
+    → let slot = (start 0).task.plan.slot % 64 in
+      ((end n).task.why ≡ 0) × Heard (end n).task slot 2 × ((end n).task.asked ≡ (start n).task.asked)
+      × ((start n).task.source ≡ (start 0).task.source) × ((start n).task.plan.slot ≡ (start 0).task.plan.slot) × ((start n).job.generation ≡ (start 0).job.generation)
+      × LetGo start end drive was before after n (get_or (start n).vms.owner slot 0) (start n).job (start n).task × TakenAs drive_ n (start n).task
 unfolding CloneTurn CopyTurn
-copied_whole start end drive drive_ was before after n first kinds turns between rings ten over none =
-    let had = all_turns start end drive drive_ was before after n first kinds (λ i low. turns i (omega (low))) between rings in
+copied_whole start end drive drive_ was before after n first zero_ target kinds turns between rings over its told =
+    let less : (i : ℕ) → i < n → CloneTurn (start i) (drive i) (end i) (drive_ i) (was i) (before i) (after i) = λ i low. turns i (omega (low)) in
+    let had = all_turns start end drive drive_ was before after n first zero_ kinds less between rings in
+    let kept = kept_all start end drive drive_ was before after n first zero_ kinds less between in
     let turn = turns n omega in
+    let kind : (start n).job.kind ≡ 4 = kinds n omega in
+    let done_ = turn.5 (λ none. omega (none, kind)) over (λ none. omega (none, its)) (λ eight. omega (eight, its)) told in
+    let none = done_.0 in
+    let last : next_phase 4 (start n).job.phase ≡ 0 = ap (λ (k : ℕ). next_phase k (start n).job.phase) (sym kind) ∙ done_.3 in
+    let at_ : at_phase (start n).job ≡ (start n).job.phase = grind (done_.2) in
+    let ten : (start n).job.phase ≡ 10 = grind only (last, done_.1, done_.2, at_, had.0, had.1) in
+    let at10 : at_phase (start n).job ≡ 10 = at_ ∙ ten in
     let none_a = turn.0.1 none in
-    let at10 : at_phase (start n).job ≡ 10 = grind (ten) in
-    let t = (turn.1.1 none_a none).4 at10 in
+    let t = (turn.1.2 none_a none).4 at10 in
     let k = had.2 none_a in
-    (t.1 (inl (over, omega (ten), omega (at10))), t.0, turn.3 (omega (ten)) (omega (ten)) none, k.2 (inr at10), k.3 (inr at10))
+    let slot : (start n).task.plan.slot % 64 ≡ (start 0).task.plan.slot % 64 = ap (λ (s : ℕ). s % 64) kept.1 in
+    let whose : (start n).job.target_owner ≡ get_or (start n).vms.owner ((start 0).task.plan.slot % 64) 0 =
+        sym (turn.3 (omega (ten)) (omega (ten)) none) ∙ ap (owner_of (start n).vms) (kept.0 ∙ target) ∙ grind in
+    ( none, subst (λ (s : ℕ). Heard (end n).task s 2) slot (t.1 (inl (over, omega (ten), omega (at10)))), t.0, kept.2, kept.1, (kept.3 (omega (at10)) (omega (at10)) none_a).0,
+      subst (λ (o : ℕ). LetGo start end drive was before after n o (start n).job (start n).task) whose (k.2 (inr at10)), k.3 (inr at10) )
