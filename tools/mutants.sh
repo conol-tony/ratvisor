@@ -5298,6 +5298,63 @@ rv_shell ¦ w5-uplink-with-job ¦ (stage == WAY_WAITS || stage == WAY_OPEN) || s
 rv_shell ¦ w5-resume-other-disk ¦     plan.machine = bank[at];⏎    plan.id = bank[at + 9];⏎    image.own = true; ¦     plan.machine = bank[at];⏎    plan.id = bank[at + 7];⏎    image.own = true;
 # Or as a machine with another ID.
 rv_shell ¦ w5-resume-other-machine ¦     plan.machine = bank[at];⏎    plan.id = bank[at + 9];⏎    image.own = true; ¦     plan.machine = bank[at + 7];⏎    plan.id = bank[at + 9];⏎    image.own = true;
+# ---- What a published header says of its machine, and which processors of a copy count (4th review of W3) ----
+# The header says one processor, whatever the machine has: the loader refuses the image of any larger one, whose machine is suspended by it.
+rv_shell ¦ w6-head-one-cpu ¦     h[HEAD_CPUS] = row[3]; ¦     h[HEAD_CPUS] = 1;
+# The same after the checksums, just before it is sealed.
+rv_shell ¦ w6-head-one-cpu-late ¦     head_seal(h);⏎    // One that ¦     h[HEAD_CPUS] = 1;⏎    head_seal(h);⏎    // One that
+# Only a machine with more than 32 of them is said to have 32.
+rv_shell ¦ w6-head-cpus-capped ¦     h[HEAD_CPUS] = row[3]; ¦     h[HEAD_CPUS] = if row[3] > 32 { 32 } else { row[3] };
+# The size is another one than the machine's.
+rv_shell ¦ w6-head-size ¦     h[HEAD_MIB] = row[2]; ¦     h[HEAD_MIB] = 2048;
+# The root is left out, so that a machine with a disk would come back without one.
+rv_shell ¦ w6-head-no-root ¦     h[HEAD_ROOT] = root;⏎ ¦     h[HEAD_ROOT] = NO_ROOT;⏎
+# The state is said to be in the root.
+rv_shell ¦ w6-head-state-in-root ¦     h[HEAD_STATE] = state; ¦     h[HEAD_STATE] = root % 128;
+# How large the disk is, is left out.
+rv_shell ¦ w6-head-no-disk-size ¦     h[HEAD_SECTORS] = if with { row[10] } else { 0 }; ¦     h[HEAD_SECTORS] = 0;
+# A machine without a disk is said to have a small one.
+rv_shell ¦ w6-head-disk-for-none ¦     h[HEAD_SECTORS] = if with { row[10] } else { 0 }; ¦     h[HEAD_SECTORS] = if with { row[10] } else { 1 };
+# The copy's source is another machine.
+rv_shell ¦ w6-head-source ¦     h[HEAD_SOURCE] = row[4]; ¦     h[HEAD_SOURCE] = row[0];
+# The two halves of the name are the same.
+rv_shell ¦ w6-head-name ¦     h[HEAD_NAME + 1] = task.image.hi; ¦     h[HEAD_NAME + 1] = task.image.lo;
+# The place is the first one, whichever the machine is in.
+rv_shell ¦ w6-head-place ¦     h[HEAD_SLOT] = vm; ¦     h[HEAD_SLOT] = 0;
+# The image's ID is the machine's.
+rv_shell ¦ w6-head-id ¦     h[HEAD_IMAGE] = task.image.id; ¦     h[HEAD_IMAGE] = row[0];
+# The header is that of the machine in the next place.
+rv_shell ¦ w6-head-next-machine ¦     let row = row_at(bank, (64 + vm * 64) as usize); ¦     let row = row_at(bank, (64 + (vm + 1) % 64 * 64) as usize);
+# The inventory has the image by another name than the header.
+rv_shell ¦ w6-head-other-name ¦     match end_saving(disks, hw, task.image.lo, task.image.hi) { ¦     match end_saving(disks, hw, task.image.hi, task.image.lo) {
+# A machine that is suspended by any image counts as suspended by this one, whose header nobody wrote.
+rv_shell ¦ w6-suspended-by-any ¦     id != 0 && bank[at + 6] == 1 && bank[at + 7] == id ¦     id != 0 && bank[at + 6] == 1
+# The loader goes on with an image of another number of processors than the inventory has.
+rv_shell ¦ w6-load-any-cpus ¦  && h[HEAD_CPUS] == row[13]⏎ ¦ ⏎
+# Of another place.
+rv_shell ¦ w6-load-any-place ¦  && h[HEAD_SLOT] == row[6] ¦
+# With another root.
+rv_shell ¦ w6-load-any-root ¦  && h[HEAD_ROOT] == row[8] ¦
+# With a disk of another size.
+rv_shell ¦ w6-load-any-disk ¦ ⏎        && h[HEAD_SECTORS] == sectors ¦
+# The image's row says one processor, though the header is right.
+rv_volumes ¦ w6-row-one-cpu ¦     row[12] = its[2];⏎    row[13] = its[3];⏎    row[14] = 1; ¦     row[12] = its[2];⏎    row[13] = 1;⏎    row[14] = 1;
+# Or no disk size.
+rv_volumes ¦ w6-row-no-disk-size ¦     row[11] = if with { its[10] } else { 0 };⏎    row[12] = its[2];⏎    row[13] = its[3]; ¦     row[11] = 0;⏎    row[12] = its[2];⏎    row[13] = its[3];
+# The draft that is published has the image by another name.
+rv_area ¦ w6-saved-other-name ¦ end_save(&mut disks.volumes.work.draft, lo, hi, sum) ¦ end_save(&mut disks.volumes.work.draft, hi, lo, sum)
+# A copy's last processor counts though it was not handed over.
+rv_vm ¦ w6-hand-last-lost ¦         if !hand_over(hw, fork, fork.at - 1, heard, record) { ¦         if !hand_over(hw, fork, fork.at - 1, heard, record) && fork.at != fork.count {
+# Or the ones before the last.
+rv_vm ¦ w6-hand-first-lost ¦         if !hand_over(hw, fork, fork.at - 1, heard, record) { ¦         if !hand_over(hw, fork, fork.at - 1, heard, record) && fork.at == fork.count {
+# Only the last is handed over at all.
+rv_vm ¦ w6-hand-only-last ¦         if !hand_over(hw, fork, fork.at - 1, heard, record) { ¦         if fork.at >= fork.count && !hand_over(hw, fork, fork.at - 1, heard, record) {
+# The one after it is handed over in its place.
+rv_vm ¦ w6-hand-other ¦         if !hand_over(hw, fork, fork.at - 1, heard, record) { ¦         if !hand_over(hw, fork, fork.at % 64, heard, record) {
+# The record of a processor that did not give it is taken as it is.
+rv_vm ¦ w6-hand-unasked ¦ export(hw, p, fork.from, k, fork.job, r) && set_aside(hw, fork.from, k, fork.job) ¦ (export(hw, p, fork.from, k, fork.job, r) || k > 0) && set_aside(hw, fork.from, k, fork.job)
+# Outside the proofs: that the copy's processor took its record is what its shared word says, of which nothing is assumed. The compiled test of a copy's processors catches this.
+~rv_vm ¦ w6-hand-refused ¦ && import(hw, p, fork.to, k, fork.job, r) ¦ && (import(hw, p, fork.to, k, fork.job, r) || true)
 MUTANTS
 }
 

@@ -365,9 +365,23 @@ Copied graph mid = (i : ℕ) → i ≢ 3 → get_or mid i 0 ≡ get_or graph i 0
 
 -- **The save is over**: the new generation has the image and the suspended machine, the CRC in its row is that of the header, and that very header is at the start of
 -- the state, whose volume the pending BUILD had made.
-unfoldable pub SaveOver : Volumes Token Medium → Volumes Token Medium → ℕ → Type 0
-SaveOver old new sum = (mid : List ℕ) × Copied old.work.old.graph mid × Saved mid new.work.old.graph sum
+unfoldable pub SaveOver : Volumes Token Medium → Volumes Token Medium → ℕ → ℕ → ℕ → Type 0
+SaveOver old new lo hi sum = (mid : List ℕ) × Copied old.work.old.graph mid × Saved mid new.work.old.graph lo hi sum
   × ((v : ℕ) × (v < 128) × (refers old.work.old.graph 384 ≡ v + 1) × ((i : ℕ) → i < 512 → content (disk_of new).now v i ≡ get_or old.work.old.words i 0))
+
+-- The first 704 sectors but the volumes' records, 64 to 191, have what they had: the header, the selector and both banks.
+abbrev pub Front : Image → Image → Type 0
+Front m s = (w : ℕ) → w < 45056 → (w < 4096) ⊎ (12288 ≤ w) → s w ≡ m w
+
+-- **A drive that was lost with what was asked of it may come back with this inventory**: something that a crash can leave has a generation of it selected.
+abbrev pub Finds : Volumes Token Medium → List ℕ → Type 0
+Finds v graph = (s : Image) × Left (disk_of v).since s × (area gen total : ℕ) × (1 ≤ gen) × (length graph ≡ 16384) × Shown s area gen total graph
+
+-- **Whatever came of the end of a save, there are but two inventories that the drive may have**: the one from before, or the one that says that the save is over (`Saved`), with that
+-- name and that CRC of the header, as a whole.
+unfoldable pub FoundBy : Volumes Token Medium → Volumes Token Medium → ℕ → ℕ → ℕ → Type 0
+FoundBy old new lo hi sum = (graph : List ℕ) → Finds new graph
+  → (graph ≡ old.work.old.graph) ⊎ ((mid : List ℕ) × Copied old.work.old.graph mid × Saved mid graph lo hi sum)
 
 -- The row of an image with that ID, which is not 0, begins there: at one of the 128 places for images, and not between two.
 abbrev pub ImageAt : List ℕ → ℕ → ℕ → Type 0

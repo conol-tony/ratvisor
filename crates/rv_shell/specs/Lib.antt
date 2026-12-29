@@ -13,7 +13,7 @@ from Rattle.rv_switch.specs use port, switch_at, gateway, uplink, switch_from, g
 from Rattle.rv_switch.specs use turned as card_turned
 from Rattle.rv_switch.types use Graph
 pub from Rattle.rv_serial.specs use WholeLine
-pub from Rattle.rv_area.specs use BuiltFrom, ImageAt, ImageRow, InSight, SaveOver, at_word, StateRead, Stated, tied, Drafted, Lent, bit_of, bound, Holds, Orderly, Others, Same, UnchangedOrFailed, Untouched, Unwritten, content, counts, disk_of, free_below, size_of, there
+pub from Rattle.rv_area.specs use BuiltFrom, Finds, ImageAt, ImageRow, InSight, SaveOver, at_word, StateRead, Stated, tied, Drafted, Lent, bit_of, bound, Holds, Orderly, Others, Same, UnchangedOrFailed, Untouched, Unwritten, content, counts, disk_of, free_below, size_of, there
 from Rattle.rv_area.specs use Medium, Token, refers
 from Rattle.rv_area.types use Disks, Volumes
 from Rattle.rv_volumes.types use Change
@@ -2060,11 +2060,42 @@ abbrev pub ToldDone : Shell → Shell → Type 0
 ToldDone a b = a.job.kind ≢ 0 → b.job.kind ≡ 0 → b.task.kind ≢ 0 → b.task.kind ≢ 8 → b.told ≡ 0
   → (b.task.why ≡ 0) × (6 ≤ a.job.phase) × (a.job.phase ≤ 10) × (next_phase a.job.kind a.job.phase ≡ 0)
 
--- The new generation has the image and its suspended machine (`SaveOver`), and the header that the state begins with is one that `head_check` lets through,
--- with the checksums `crcs` of what was written.
-unfoldable pub ImageReady : Volumes Token Medium → Volumes Token Medium → List ℕ → Type 0
-ImageReady old new crcs = (mid : Volumes Token Medium) × (disk_of mid ≡ disk_of old) × (mid.work.old.graph ≡ old.work.old.graph)
-  × ((i : ℕ) → i < 4 → get_or mid.work.old.words (23 + i) 0 ≡ get_or crcs i 0) × HeadFits (take 512 mid.work.old.words) × SaveOver mid new (crc_of (word_of (take 512 mid.work.old.words)) 512)
+-- **The header `h` says of the image what the inventory says of it in the row at `a`**: its ID, its volumes, its name, whose copy it is, its size, its processors, and how large its
+-- disk is, if it has one. With its place, and the area that it is in, that is all that a resume compares (`head_is`); an image of which it is not so could never be loaded.
+unfoldable pub HeadOfRow : List ℕ → List ℕ → ℕ → Type 0
+HeadOfRow h bank a = (at_word h 4 ≡ at_word bank a) × (at_word h 5 ≡ at_word bank (a + 7)) × (at_word h 6 ≡ at_word bank (a + 8))
+  × (at_word h 7 ≡ at_word bank (a + 1)) × (at_word h 8 ≡ at_word bank (a + 2)) × (at_word h 9 ≡ at_word bank (a + 4)) × (at_word h 10 ≡ at_word bank (a + 5))
+  × (at_word h 12 ≡ at_word bank (a + 12)) × (at_word h 13 ≡ at_word bank (a + 13))
+  × (at_word bank (a + 8) < 128 → at_word h 14 ≡ at_word bank (a + 11)) × (128 ≤ at_word bank (a + 8) → at_word h 14 ≡ 0)
+
+-- A header that a resume or a restore goes by, of the image with that ID.
+unfoldable pub HeadLoaded : List ℕ → Volumes Token Medium → ℕ → Type 0
+HeadLoaded h v id = (a : ℕ) × ImageAt v.work.old.graph id a × HeadOfRow h v.work.old.graph a × (at_word h 11 ≡ at_word v.work.old.graph (a + 6)) × (at_word h 3 ≡ v.seal.area)
+
+-- **And of the machine in place `slot` it says what that one is**: its place, its size, its processors, whose copy it is, and how large its disk is; it has a root just if that has a disk.
+unfoldable pub HeadOfMachine : List ℕ → List ℕ → ℕ → Type 0
+HeadOfMachine h bank slot = let m = 64 + slot * 64 in (at_word h 11 ≡ slot) × (at_word h 12 ≡ at_word bank (m + 2)) × (at_word h 13 ≡ at_word bank (m + 3))
+  × (at_word h 9 ≡ at_word bank (m + 4)) × (at_word h 10 ≡ at_word bank (m + 5))
+  × (at_word bank (m + 8) ≡ 2 → (at_word h 6 < 128) × (at_word h 14 ≡ at_word bank (m + 10))) × (at_word bank (m + 8) ≢ 2 → (at_word h 6 ≡ 128) × (at_word h 14 ≡ 0))
+
+-- **The header is right**: `head_check` lets it through; it has the checksums of what the job wrote, and the area; it says what the machine was in the inventory from before, and
+-- what the image's row in the one after it says; and that row has its CRC. The place in the row is the one that the machine's row had.
+unfoldable pub HeadRight : List ℕ → Volumes Token Medium → List ℕ → Task → Type 0
+HeadRight h old bank task = let slot = task.plan.slot % 64 in HeadFits h × ((i : ℕ) → i < 4 → get_or h (23 + i) 0 ≡ get_or task.image.crcs i 0) × (at_word h 3 ≡ old.seal.area)
+  × HeadOfMachine h old.work.old.graph slot × ((a : ℕ) × ImageAt bank task.image.id a × HeadOfRow h bank a
+      × (at_word bank (a + 6) ≡ at_word old.work.old.graph (64 + slot * 64 + 1)) × (at_word bank (a + 15) ≡ crc_of (word_of h) 512))
+
+-- The new generation has the image and its suspended machine (`SaveOver`), and the header that the state begins with is right (`HeadRight`).
+unfoldable pub ImageReady : Volumes Token Medium → Volumes Token Medium → Task → Type 0
+ImageReady old new task = (mid : Volumes Token Medium) × (disk_of mid ≡ disk_of old) × (mid.work.old.graph ≡ old.work.old.graph)
+  × HeadRight (take 512 mid.work.old.words) old new.work.old.graph task
+  × SaveOver mid new task.image.lo task.image.hi (crc_of (word_of (take 512 mid.work.old.words)) 512)
+
+-- **And so it is whatever became of the publication**: if the drive had not this machine as suspended by the image before, then an inventory that it comes back with, and that has it so,
+-- is one whose image has a header that is right.
+unfoldable pub ImageAsked : Volumes Token Medium → Volumes Token Medium → Task → Type 0
+ImageAsked old new task = old.mounted ≡ true → (SuspendedBy old.work.old.graph (task.plan.slot % 64) task.image.id → ⊥)
+  → (bank : List ℕ) → Finds new bank → SuspendedBy bank (task.plan.slot % 64) task.image.id → (h : List ℕ) × HeadRight h old bank task
 
 -- A change of the draft was made.
 abbrev pub Taken : Change → Type 0
@@ -2148,17 +2179,16 @@ abbrev pub CutSaved : Machine → Job → Task → Task → Volumes Token Medium
 CutSaved was job old new d e = (now : Machine) × JobMoves was now × Quiet now.share old.fork.from
   × WindowSaved now old.fork d e job.done old.image.crc new.image.crc
 
--- The drive has the machine as suspended by this image, from before or from this very generation; and that has the image, with a header that `head_check` lets through and
--- that has these four checksums.
-abbrev pub SaveTaken : Volumes Token Medium → Volumes Token Medium → Task → Type 0
-SaveTaken d e task = ((get_or d.work.old.graph (64 + task.plan.slot % 64 * 64 + 6) 0 ≡ 1) × (get_or d.work.old.graph (64 + task.plan.slot % 64 * 64 + 7) 0 ≡ task.image.id))
-  ⊎ ImageReady d e task.image.crcs
+-- The drive has the machine as suspended by this image, from before, and then it is as it was, or from this very generation; and that has the image, with a header that is right.
+unfoldable pub SaveTaken : Volumes Token Medium → Volumes Token Medium → Task → Type 0
+SaveTaken d e task = ((get_or d.work.old.graph (64 + task.plan.slot % 64 * 64 + 6) 0 ≡ 1) × (get_or d.work.old.graph (64 + task.plan.slot % 64 * 64 + 7) 0 ≡ task.image.id) × (e.work.old.graph ≡ d.work.old.graph))
+  ⊎ ImageReady d e task
 
 -- One step of a save, from the task `old` to `new`, that ends with that result.
 unfoldable pub SaveDid : ℕ → ℕ → Job → Task → Task → Volumes Token Medium → Volumes Token Medium → Machine → Type 0
 SaveDid phase result job old new d e was = SameSave phase old new × (1 ≤ phase → phase ≢ 5 → (new.image ≡ record old.image { id = new.image.id }) × (result ≢ 12))
   × (old.why ≡ 0 → new.why ≡ 0) × (phase ≢ 6 → new.why ≡ old.why) × (phase ≡ 5 → result ≡ 12 → CutSaved was job old new d e)
-  × (phase ≡ 6 → result ≡ 0 → SuspendedBy e.work.old.graph (old.plan.slot % 64) old.image.id × SaveTaken d e old)
+  × (phase ≡ 6 → result ≡ 0 → SuspendedBy e.work.old.graph (old.plan.slot % 64) old.image.id × SaveTaken d e old) × (phase ≡ 6 → ImageAsked d e old)
 
 -- And of its job, before what came of it is counted.
 unfoldable pub SaveWork : ℕ → Job → Task → Job → Task → Volumes Token Medium → Volumes Token Medium → Machine → Type 0
@@ -2166,7 +2196,7 @@ SaveWork what old was new now d e m = SameSave (at_phase old) was now
   × (1 ≤ at_phase new → at_phase new ≤ 10 → (new.cancel ≡ old.cancel) × (new.generation ≡ old.generation) × (at_phase new ≡ at_phase old) × (new.phase < 11 → new.phase ≡ old.phase)
       × (new.done ≡ old.done) × (new.all ≡ old.all))
   × (what ≡ 0 → (new.phase ≡ 5) ⊎ (new.phase ≡ 11) ⊎ (new.phase ≡ 12) ⊎ (new.phase ≡ 0)) × (what ≡ 0 → new.phase ≡ 5 → (old.phase ≡ 5) × CutSaved m old was now d e)
-  × (old.phase ≡ 6 → what ≡ 1 → now.why ≡ 0 → SuspendedBy e.work.old.graph (was.plan.slot % 64) was.image.id × SaveTaken d e was)
+  × (old.phase ≡ 6 → what ≡ 1 → now.why ≡ 0 → SuspendedBy e.work.old.graph (was.plan.slot % 64) was.image.id × SaveTaken d e was) × (old.phase ≡ 6 → (e ≡ d) ⊎ ImageAsked d e was)
 
 -- **What the job of a resume or a restore knows of its state `s` between two of its steps**, as long as nothing was refused and it is not taken back. One that was blocked
 -- before its publication is taken back.
@@ -2240,6 +2270,7 @@ SaveTurn a d b e was = ((s : ℕ → ℕ) → a.job.cancel ≡ 0 → a.job.gener
   × (1 ≤ at_phase b.job → at_phase b.job ≤ 6 → (b.job.done ≡ a.job.done)
       ⊎ (a.job.phase ≡ 5) × (b.job.done ≡ a.job.done + 131072) × CutSaved was a.job a.task b.task d e)
   × (a.job.phase ≡ 6 → b.job.phase ≡ 7 → b.task.why ≡ 0 → SuspendedBy e.work.old.graph (a.task.plan.slot % 64) a.task.image.id × SaveTaken d e a.task)
+  × (a.job.phase ≡ 6 → b.job.kind ≡ 1 → ImageAsked d e a.task)
 
 abbrev pub Admitted : Job → Job → Vms → ℕ → ℕ → ℕ → ℕ → Type 0
 Admitted old new v kind source target all =

@@ -2726,6 +2726,7 @@ fn sync_next(disks: &mut Disks, hw: &Hw) -> Outcome
     ensures same { result ≡ Done → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
     ensures words { disks.new.volumes.work.old.words ≡ disks.old.volumes.work.old.words }
     ensures spent { specs.Spent disks.old.volumes → specs.Spent disks.new.volumes }
+    ensures crash { specs.Covers (specs.Kept (specs.disk_of disks.old.volumes)) (specs.disk_of disks.old.volumes) (specs.disk_of disks.new.volumes) }
     ensures same_inventory {
         (disks.new.volumes.seal ≡ disks.old.volumes.seal)
           × (disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph) × (result ≡ Done → disks.new.volumes.mounted ≡ true)
@@ -3095,6 +3096,10 @@ fn end_state(disks: &mut Disks, hw: &Hw, sum: &mut u64) -> bool
           × (sum.new ≡ specs.crc_of (specs.word_of (specs.take 512 disks.old.volumes.work.old.words)) 512)
     }
     ensures kept { result ≡ true → (specs.disk_of disks.new.volumes).since ≡ (specs.disk_of disks.new.volumes).now ∷ [] }
+    // The inventory is none of what is written here, whatever a crash leaves of it.
+    ensures front {
+        disks.old.volumes.mounted ≡ true → (s : specs.Image) → specs.Left (specs.disk_of disks.new.volumes).since s → specs.Front (specs.disk_of disks.old.volumes).now s
+    }
     ensures graph { (disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph) × (disks.new.volumes.seal ≡ disks.old.volumes.seal) }
 {
     let vol = state_target(&disks.volumes);
@@ -3134,7 +3139,12 @@ pub fn end_saving(disks: &mut Disks, hw: &Hw, lo: u64, hi: u64) -> Change
     ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
     ensures made {
         result ≡ Made → (disks.new.volumes.mounted ≡ true)
-          × specs.SaveOver disks.old.volumes disks.new.volumes (specs.crc_of (specs.word_of (specs.take 512 disks.old.volumes.work.old.words)) 512)
+          × specs.SaveOver disks.old.volumes disks.new.volumes lo hi (specs.crc_of (specs.word_of (specs.take 512 disks.old.volumes.work.old.words)) 512)
+    }
+    // **And if the drive was lost meanwhile, it comes back with the inventory from before or with just this one** (`FoundBy`).
+    ensures found {
+        disks.old.volumes.mounted ≡ true
+          → specs.FoundBy disks.old.volumes disks.new.volumes lo hi (specs.crc_of (specs.word_of (specs.take 512 disks.old.volumes.work.old.words)) 512)
     }
 {
     let mut sum: u64 = 0;

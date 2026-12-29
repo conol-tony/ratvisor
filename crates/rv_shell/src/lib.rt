@@ -6279,6 +6279,7 @@ fn save_part(hw: &mut Hw, config: &Config, layout: &Layout, graph: &Graph, task:
 /// Whether the inventory has the machine in place `slot` as suspended by the image with that ID.
 fn is_suspended(bank: &Bank, slot: u64, id: u64) -> bool
     ensures { result ≡ true → specs.SuspendedBy bank.now (slot % 64) id }
+    ensures no { result ≡ false → specs.SuspendedBy bank.now (slot % 64) id → ⊥ }
 {
     let at = (64 + slot % 64 * 64) as usize;
     id != 0 && bank[at + 6] == 1 && bank[at + 7] == id
@@ -6289,11 +6290,11 @@ fn save_end(hw: &Hw, vms: &Vms, task: &mut Task, disks: &mut Disks) -> u64
     requires { specs.Good vms.now × specs.Orderly disks.old }
     ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
     ensures job { task.new ≡ record task.old { why = task.new.why } }
-    // The drive has the machine as suspended by this image, from before or from this very generation; and that has the image with a header that is right.
+    // The drive has the machine as suspended by this image, from before or from this very generation; and that has the image with a header that is right: it says of the
+    // image what the inventory says, and what the machine was, to its processors (`HeadRight`).
+    // **And if nobody knows whether the drive took it, then what it has when it comes back has such a header too, or not the image** (`ImageAsked`).
     ensures ready {
-        result ≡ 0 → ((get_or disks.old.volumes.work.old.graph (64 + task.old.plan.slot % 64 * 64 + 6) 0 ≡ 1)
-            × (get_or disks.old.volumes.work.old.graph (64 + task.old.plan.slot % 64 * 64 + 7) 0 ≡ task.old.image.id))
-          ⊎ specs.ImageReady disks.old.volumes disks.new.volumes task.old.image.crcs
+        (result ≡ 0 → specs.SaveTaken disks.old.volumes disks.new.volumes task.old) × specs.ImageAsked disks.old.volumes disks.new.volumes task.old
     }
     ensures has { result ≡ 0 → specs.SuspendedBy disks.new.volumes.work.old.graph (task.old.plan.slot % 64) task.old.image.id }
     ensures why { (task.new.why ≡ task.old.why) ⊎ (task.new.why ≡ 0) }
@@ -6494,9 +6495,7 @@ fn save_step(hw: &mut Hw, config: &Config, layout: &Layout, trial: &mut Graph, v
     ensures summed { phase ≡ 5 → result ≡ 0 → get_or task.new.image.crcs 3 0 ≡ specs.crc_end task.old.image.crc }
     // and the machine is suspended only by a generation that has the image with this header, and with these checksums.
     ensures ready {
-        phase ≡ 6 → result ≡ 0 → (task.new.image ≡ task.old.image) × (((get_or disks.old.volumes.work.old.graph (64 + task.old.plan.slot % 64 * 64 + 6) 0 ≡ 1)
-            × (get_or disks.old.volumes.work.old.graph (64 + task.old.plan.slot % 64 * 64 + 7) 0 ≡ task.old.image.id))
-          ⊎ specs.ImageReady disks.old.volumes disks.new.volumes task.old.image.crcs)
+        phase ≡ 6 → result ≡ 0 → (task.new.image ≡ task.old.image) × specs.SaveTaken disks.old.volumes disks.new.volumes task.old
     }
     // **All four checksums are those of what the drive was given** (`SumsAll`), from one step to the next; and nothing else of the job changes what they are of.
     ensures sums {
@@ -6551,6 +6550,8 @@ fn save_step(hw: &mut Hw, config: &Config, layout: &Layout, trial: &mut Graph, v
 /// Whether the header is the one of the image that the inventory has in this row, in the area with this ID.
 fn head_is(h: &[u64; 512], row: &[u64; 64], area: u64) -> bool
     ensures { result ≡ true → (get_or h.now 3 0 ≡ area) × (get_or h.now 4 0 ≡ get_or row.now 0 0) × (get_or h.now 12 0 ≡ get_or row.now 12 0) }
+    // In every word that `HeadRight` promises of a header that is written, and in the image's place.
+    ensures all { result ≡ true → specs.HeadOfRow h.now row.now 0 × (get_or h.now 11 0 ≡ get_or row.now 6 0) }
 {
     let sectors = if row[8] < VOLUMES { row[11] } else { 0 };
     h[HEAD_AREA] == area && h[HEAD_IMAGE] == row[0] && h[HEAD_STATE] == row[7] && h[HEAD_ROOT] == row[8] && h[HEAD_NAME] == row[1] && h[HEAD_NAME + 1] == row[2]
@@ -6567,6 +6568,8 @@ fn read_header(hw: &Hw, task: &mut Task, disks: &mut Disks) -> u64
     ensures same { task.new.image ≡ record task.old.image { mib = task.new.image.mib; crcs = task.new.image.crcs; at = task.new.image.at; crc = task.new.image.crc } }
     ensures begins { result ≡ 0 → (task.new.image.at ≡ 8) × (task.new.image.crc ≡ 4294967295) }
     ensures fits { result ≡ 0 → specs.HeadFits (take 512 disks.new.volumes.work.old.words) }
+    // **No image is gone on from whose header says anything else of it than the inventory does**, such as another number of processors.
+    ensures agrees { result ≡ 0 → specs.HeadLoaded (take 512 disks.new.volumes.work.old.words) disks.old.volumes task.old.image.id }
     ensures words {
         result ≡ 0 → (s : ℕ → ℕ) → specs.HasState disks.old.volumes task.old.image.id s → (i : ℕ) → i < 512 → get_or disks.new.volumes.work.old.words i 0 ≡ s i
     }
