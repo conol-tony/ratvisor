@@ -13,6 +13,7 @@ frames on the wire. Needs tools/build.sh and tools/fetch-guest.sh there, and no 
   bridge    the same with that VLAN on the wire: what is seen there of each
   cold      machines that are stopped, have no disk, or are cloned `cold`, as before
   fail      no helper, one that never ends, an address that is taken, and a cancel at many moments
+  taken     --rounds clones, one after the other, while another machine has the address that each is to have: none may run, and one does as soon as that is free
   phases    a cancel in each phase that a clone has: before the publication it is taken back, and after it that is too late
   flood     a machine that sends all the time, with frames in its ring that nobody has taken yet: the clone sends none of them, and its own all the same
   numbers   the last machine number is taken: a clone without a disk is refused before the machine stands still
@@ -513,6 +514,31 @@ def fail(b):
 BEFORE, AFTER = (1, 2, 3, 4, 5), (6, 9, 10)
 
 
+LEAVES = TAKES.replace('inet_aton("ADDR")', 'inet_aton("0.0.0.0")').replace("has it", "left it")
+
+
+def taken(b):
+    """ratvisor gives a place's address whoever has it, so the copy is offered the same one again after each time that it declines it. The other machine may answer late or not at all
+    on a busy host: once is enough to find it out, and what was found out has to stay so."""
+    with b.runs("taken", seconds=1800) as run:
+        for line in ("stor format", "net switch lab", *GATES): run.ask(line)
+        run.makes("web", net=("net plug web lab 10",)); run.makes("third", mib=256, vcpus=1, disk=0, net=("net plug third lab 10",)); run.works("web")
+        said = run.g.at("third", TAKES.replace("ADDR", "10.40.10.4")); b.ok("the third machine takes the address that each clone is to have", "has it" in said, said)
+        for n in range(1, b.a.rounds + 1):
+            said, took = run.ends("vm clone web web2"); listed = run.ask("vm list"); ran = "it runs" in said or re.search(r"web2: running", listed) is not None
+            b.ok(f"clone {n} is stopped, and that is said", not ran and "clone network activation failed, child stopped" in said and re.search(r"web2\b.*stopped", listed) is not None, f"{took:.1f} s, load {os.getloadavg()[0]:.0f}: {said}")
+            if ran:
+                run.g.names.append("web2") if "web2" not in run.g.names else None
+                b.say("  what its helper did: " + run.g.at("web2", "tail -n 40 /run/ratvisor-clone-id.log"))
+            away(run)
+        a = run.counts("web"); time.sleep(0.5); c = run.counts("web"); b.ok("web goes on after all that, and lost nothing", a[1] == c[1] == 0 and c[0] > a[0], (a, c))
+        said = run.g.at("third", LEAVES); b.ok("the third machine gives it up", "left it" in said, said)
+        said, took = run.ends("vm clone web web2"); b.ok("then a clone runs", "it runs" in said, f"{took:.1f} s: {said}")
+        if "it runs" in said:
+            run.g.names.append("web2") if "web2" not in run.g.names else None
+            b.ok("with that address", run.g.where("web2")[0].startswith("10.40.10.4"), run.g.where("web2"))
+
+
 def phases(b):
     """A cancel in each phase, each tried for until it was hit. On a busy host the copy's guest may hear nothing from its router in the 0.75 s that its helper waits: then the
     copy is there, stopped, as the shell says, and that phase is tried again."""
@@ -853,7 +879,7 @@ def old(b):
         b.demo.REPO = was
 
 
-PARTS = {"private": private, "access": access, "trunk": trunk, "bridge": bridge, "cold": cold, "fail": fail, "phases": phases, "flood": flood, "numbers": numbers, "odd": odd, "unplugged": unplugged, "drive": drive, "killed": killed, "old": old}
+PARTS = {"private": private, "access": access, "trunk": trunk, "bridge": bridge, "cold": cold, "fail": fail, "taken": taken, "phases": phases, "flood": flood, "numbers": numbers, "odd": odd, "unplugged": unplugged, "drive": drive, "killed": killed, "old": old}
 
 
 def main():

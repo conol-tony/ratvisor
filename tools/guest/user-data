@@ -53,6 +53,8 @@ write_files:
       my ($PRIVATE, $UNPLUGGED, $ACCESS, $TRUNK) = (0, 1, 2, 3);
       my ($NOTHING, $GIVEN, $DHCP) = (0, 1, 2);                # how a VLAN gets its address
       my $LIMIT = 40;                                          # seconds for all of a new identity
+      my $LATE = 7;                                            # seconds that an answer for an address may take: 4.2 were seen, on a busy host
+      my $QUIET = 60;                                          # seconds without one, until an address that was another's may be ours
       my $STATE = "/run/ratvisor-clone-id.state";              # what is in force, if this program is started again
       my $RECORD = "/var/lib/ratvisor/machine";                # the stable ID that this disk was last used with
       $SIG{PIPE} = "IGNORE";
@@ -64,6 +66,8 @@ write_files:
       my %mine;                # link => { ip, bits, router, dns, server, renew, until }: the addresses that this program set
       my $applied = "";        # the identity in force, as `self` has it
       my $generation = "";
+      my %theirs;              # "identity link ip" => [whose card, when it was last heard]: addresses that this machine found out to be another's
+      my @open;                # [link, ip, our card, socket, when we asked first]: those that nobody answered for yet; an answer may still come
 
       sub note { print STDERR "ratvisor-clone-id: ", @_, "\n" }
       sub slurp { open(my $f, "<", $_[0]) or return ""; local $/; my $t = <$f>; defined $t ? $t : "" }
@@ -319,7 +323,7 @@ write_files:
       # Asks three times who has an address. $self is ours, or 0 as long as we only want to know whether it is free.
       sub who_has {
           my ($link, $self, $ip) = @_;
-          my ($r, $mac) = (raw($link, 0x806), hardware($link) =~ tr/://dr);
+          my ($r, $mac, $asked) = (raw($link, 0x806), hardware($link) =~ tr/://dr, clock());
           for (1 .. 3) {
               go_on();
               arp($r, $mac, $self, $ip);
@@ -331,7 +335,41 @@ write_files:
                   return $hw if $from == $ip || !$self && !$from && $to == $ip;      # it has it, or wants it as we do
               }
           }
+          push @open, [$link, $ip, $mac, $r, $asked] if !$self;
           return;
+      }
+
+      # Whose an address is that we want, or nothing if it seems to be free. Its owner may be slow, or an answer lost: so one time in which nobody answers does not
+      # make it free again once it was found to be another's. It is when nobody answered for it for $QUIET seconds, however often it was asked for.
+      sub another_has {
+          my ($link, $ip) = @_;
+          my $which = "$now->{self} $link $ip";
+          if (my $by = who_has($link, 0, $ip)) { $theirs{$which} = [$by, clock()]; return $by }
+          my $was = $theirs{$which} or return;
+          if (clock() < $was->[1] + $QUIET) { pop @open; return $was->[0] }
+          delete $theirs{$which};
+          return;
+      }
+
+      # Before anything is said to be done: hears whether an owner answers late for an address that seemed to be free, until $LATE seconds after it was first asked for.
+      # It is asked again each second, as an answer may be lost too. Nothing was told of the address by then, and it is on no link, but where systemd-networkd put it there.
+      sub late_answers {
+          for (splice @open) {
+              my ($link, $ip, $mac, $r, $asked) = @$_;
+              my $next = 0;
+              do {
+                  go_on();
+                  if (clock() >= $next) { arp($r, $mac, 0, $ip); $next = clock() + 1 }
+                  my $until = clock() + 0.05;
+                  while (defined(my $f = hear($r, $until))) {
+                      next if length $f < 42;
+                      my ($hw, $from) = unpack "x22 H12 N", $f;
+                      next if $hw eq $mac || $from != $ip;
+                      $theirs{"$now->{self} $link $ip"} = [$hw, clock()];
+                      fail($TAKEN, "$link: " . dotted($ip) . " is $hw\'s, which answered late");
+                  }
+              } while clock() < $asked + $LATE;
+          }
       }
       sub way_out {            # the router that everything else goes by, or 0
           for (split /\n/, slurp("/proc/net/route")) { my @f = split; return unpack "N", pack "V", hex $f[2] if $f[1] eq "00000000" && $f[2] =~ /[1-9A-F]/ }
@@ -389,26 +427,27 @@ write_files:
 
       sub lease {              # an address that nobody else has; a server that gives one that is taken is told, and asked again
           my ($link, $vid) = @_;
-          my ($r, $mac, $taken) = (raw($link, 0x800), hardware($link) =~ tr/://dr, 0);
+          my ($r, $mac, %declined) = (raw($link, 0x800), hardware($link) =~ tr/://dr);
           for (1 .. 8) {
               my $xid = number();
               dhcp_say($r, $mac, $xid, $vid, 1, 0);
               my $offer = dhcp_hear($r, $mac, $xid);
               next unless $offer && $offer->{type} == 2 && $offer->{ip};
+              next if $declined{ $offer->{ip} };                                # it is offered again: ratvisor's server has no other
               my @want = (50 => pack("N", $offer->{ip}), 54 => pack("N", $offer->{server}));
               dhcp_say($r, $mac, $xid, $vid, 3, 0, @want);
               my $got = dhcp_hear($r, $mac, $xid);
               next unless $got && $got->{type} == 5 && $got->{ip};
-              if (my $by = who_has($link, 0, $got->{ip})) {
+              if (my $by = $declined{ $got->{ip} } || another_has($link, $got->{ip})) {
                   note("$link: ", dotted($got->{ip}), " is $by\'s, so it was declined");
                   dhcp_say($r, $mac, $xid, $vid, 4, 0, @want);
-                  $taken = 1;
+                  $declined{ $got->{ip} } = $by;
                   next;
               }
               my $bits = $got->{mask} ? unpack "%32b*", pack "N", $got->{mask} : 24;
               return { %$got, bits => $bits, got => clock() };
           }
-          fail($taken ? $TAKEN : $FAILED, "$link: " . ($taken ? "every address that it got is taken" : "no DHCP server gave it an address"));
+          fail(%declined ? $TAKEN : $FAILED, "$link: " . (%declined ? "every address that it got is taken" : "no DHCP server gave it an address"));
       }
 
       sub renew {              # asks for the same address again, half-way or when this machine slept; without it, gets another
@@ -425,18 +464,24 @@ write_files:
               call(0x8916, $link, inet(0));
               @$m{qw(ip got time)} = (0, 0, 1);                                 # none, and due: if there is no other now, again later
           }
-          set_address($link, { vid => $m->{vid}, how => $DHCP }, $m->{first});
+          my $v = { vid => $m->{vid}, how => $DHCP };
+          @open = ();
+          my $new = find_address($link, $v);
+          late_answers();
+          set_address($link, $v, $m->{first}, $new);
       }
 
-      sub set_address {        # what $v says, on a link that is up; the first link's router is the way out
-          my ($link, $v, $first) = @_;
+      sub find_address {       # what $v says, for a link that is up: an address that nobody answered for yet
+          my ($link, $v) = @_;
           return if $v->{how} == $NOTHING;
-          my $m;
-          if ($v->{how} == $DHCP) { $m = lease($link, $v->{vid}) }
-          else {
-              if (my $by = who_has($link, 0, $v->{ip})) { fail($TAKEN, "$link: " . dotted($v->{ip}) . " is $by\'s") }
-              $m = { ip => $v->{ip}, bits => $v->{bits}, router => $v->{router}, dns => $now->{dns} };
-          }
+          return lease($link, $v->{vid}) if $v->{how} == $DHCP;
+          if (my $by = another_has($link, $v->{ip})) { fail($TAKEN, "$link: " . dotted($v->{ip}) . " is $by\'s") }
+          { ip => $v->{ip}, bits => $v->{bits}, router => $v->{router}, dns => $now->{dns} };
+      }
+
+      sub set_address {        # puts what was found on the link; the first link's router is the way out
+          my ($link, $v, $first, $m) = @_;
+          return if !$m;
           @$m{qw(vid first)} = ($v->{vid}, $first);
           fail(0, "this is another machine again") if moved();
           call(0x8916, $link, inet($m->{ip})) && call(0x891c, $link, inet(mask($m->{bits}))) or fail($FAILED, "$link: address: $!");
@@ -522,6 +567,7 @@ write_files:
 
       sub network {            # the addresses of $w, on links that have none
           my ($w, $card) = @_;
+          @open = ();
           if ($w->{mode} == $TRUNK) { can_vlan() or fail($FAILED, "this kernel has no 802.1Q") }
           if ($systemd) { networkd_files($w, $card); networkd(1) }
           up($card, 1) // fail($FAILED, "$card does not come up: $!");
@@ -539,21 +585,24 @@ write_files:
                   up($link, 1) // fail($FAILED, "$link does not come up: $!");
               }
           }
-          my $first = 1;
-          for (links($w, $card)) {
+          my ($first, @links) = (1, links($w, $card));
+          # All are looked for first, and wait for late answers together.
+          my %found = $systemd ? () : map { $_->[0] => scalar find_address(@$_) } @links;
+          late_answers();
+          for (@links) {
               my ($link, $v) = @$_;
               if ($systemd) {
                   my @got;
                   until (-e "/sys/class/net/$link" && ($v->{how} == $NOTHING || (@got = addresses($link)))) { go_on(0.05) }
                   for my $a (@got) {
-                      if (my $by = who_has($link, 0, $a->[1])) { fail($TAKEN, "$link: " . dotted($a->[1]) . " is $by\'s") }
+                      if (my $by = another_has($link, $a->[1])) { fail($TAKEN, "$link: " . dotted($a->[1]) . " is $by\'s") }
                   }
                   # Where ratvisor gives the address, its DHCP server gives the same.
                   fail($FAILED, "$link has " . dotted($got[0][1]) . ", not " . dotted($v->{ip})) if $v->{how} == $GIVEN && !grep { $_->[1] == $v->{ip} } @got;
                   call(0x8922, $link, pack "i", $w->{mtu}) if $w->{mtu} && @got;
                   fail($FAILED, "$link: " . dotted($v->{router}) . " does not answer") if $v->{how} == $GIVEN && $v->{router} && !who_has($link, $v->{ip}, $v->{router});
               } else {
-                  set_address($link, $v, $first);
+                  set_address($link, $v, $first, $found{$link});
               }
               $first = 0 if $v->{how} != $NOTHING;
               note("$link: VLAN $v->{vid}, ", $v->{how} == $NOTHING ? "no address" : join " ", map { dotted($_->[1]) } addresses($link));
@@ -569,6 +618,7 @@ write_files:
                   go_on(0.05);
               }
           }
+          late_answers();                                                       # for the addresses that systemd-networkd got
       }
 
       # Every address of the card's links: what a copy must not have in common with the first machine.
