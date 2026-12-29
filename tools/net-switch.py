@@ -2652,26 +2652,26 @@ def kept(res, tmp, nic):
 # flood, a change that the drive does not take, and the way out of ratvisor while it bridges.
 # ---------------------------------------------------------------------------------------------------------------------------
 
-# In a machine: `flood SOURCE SECONDS` sends frames of 1400 bytes to all as fast as it can, and says how many went.
+# In a machine: `flood SOURCE SECONDS PAUSE` sends frames of 1400 bytes to all, as fast as it can or with that pause after each, and says how many went.
 FLOOD = r"""use strict; use warnings; my ($card) = grep { $_ ne "lo" } map { s{.*/}{}r } glob "/sys/class/net/e*";
 open(my $i, "<", "/sys/class/net/$card/ifindex"); my $index = <$i> + 0; socket(my $s, 17, 3, 0) or die "socket: $!";
 my $to = pack("S n i x12", 17, 0x88b6, $index); my $frame = ("\xff" x 6) . pack("H12 n", $ARGV[0], 0x88b6) . ("x" x 1386);
-my $end = time + $ARGV[1]; my $n = 0; while (time < $end) { for (1 .. 64) { $n++ if defined send($s, $frame, 0, $to) } } print "$n\n";
+my $end = time + $ARGV[1]; my $n = 0; while (time < $end) { for (1 .. $ARGV[2] ? 1 : 64) { $n++ if defined send($s, $frame, 0, $to) } select(undef, undef, undef, $ARGV[2]) if $ARGV[2] } print "$n\n";
 """
 KEYS = "thequickbrownfoxjumpsoverlazydogs"
 
 
 @contextlib.contextmanager
-def running(res, tmp, name, disk, usb=False, nic=True, mem=4096, served=None, reboot=True):
+def running(res, tmp, name, disk, usb=False, mem=4096, served=None, efi=None):
     """ratvisor with that drive, which outlasts it: an NVMe drive, or with `usb` a stick beside a keyboard on a controller that ratvisor drives. At the end QEMU is killed."""
     d = Path(tempfile.mkdtemp(prefix="o-", dir=tmp))
-    peer = UPLINK.Peer(d, f"{res.out}/{name}-peer.pcap") if nic else None
+    peer = UPLINK.Peer(d, f"{res.out}/{name}-peer.pcap")
     args = ["-qmp", f"unix:{d}/qmp,server=on,wait=off"] + (["-blockdev", f"driver=nbd,server.type=unix,server.path={served},node-name=vms"] if served else ["-drive", f"if=none,id=vms,file={disk},format=raw"])
     args += ["-device", "qemu-xhci,id=usb", "-device", "usb-storage,bus=usb.0,drive=vms", "-device", "usb-kbd,bus=usb.0"] if usb else ["-device", "nvme,drive=vms,serial=scratch"]
-    args += peer.args() if nic else []
+    args += peer.args()
     try:
         with open(f"{res.out}/{name}-console.txt", "w") as said, UPLINK.demo().launch_shell(
-                f"{res.out}/{name}", disk_mib=0, nic=False, smp=6, mem=mem, extra_qemu_args=args, qemu_timeout=600, env_overrides={"REBOOT": "1"} if reboot else None) as (sh, _):
+                f"{res.out}/{name}", disk_mib=0, nic=False, smp=6, mem=mem, extra_qemu_args=args, qemu_timeout=600, env_overrides={"REBOOT": "1", **({"EFI": efi} if efi else {})}) as (sh, _):
             def note(text):
                 said.write(text)
                 said.flush()
@@ -2689,8 +2689,7 @@ def running(res, tmp, name, disk, usb=False, nic=True, mem=4096, served=None, re
                 with contextlib.suppress(ProcessLookupError):
                     os.kill(pid, signal.SIGKILL)
     finally:
-        if peer:
-            peer.close()
+        peer.close()
 
 
 def area(tmp, name, level=2):
@@ -2717,6 +2716,11 @@ def reaches(g, a, own, may, res, what):
 def serves(g, name):
     g.at(name, "(perl /tmp/stream serve 7000 > /tmp/served 2>&1 &)")
     time.sleep(1)
+
+
+def floods(g, name, seconds, pause=0):
+    packed = base64.b64encode(gzip.compress(FLOOD.encode(), 9)).decode()
+    g.at(name, f"echo {packed} | base64 -d | gunzip > /tmp/flood; (perl /tmp/flood {g.mac[name].hex()} {seconds} {pause} > /tmp/flooded 2>&1 &)")
 
 
 def old_area(res, tmp):
@@ -2787,7 +2791,7 @@ def again(res, tmp):
         ask("net switch old")
         second = ids()
         res.ok("on the drive it is another switch each time", first["old"] != second["old"] and first["lab"] == second["lab"], (first, second))
-    with running(res, tmp, "again-small", disk, mem=2560) as sh:
+    with running(res, tmp, "again-small", disk) as sh:
         ask, peer = sh.asked, sh.peer
         outside = UPLINK.Outside(peer)
         outside.start()
@@ -2862,10 +2866,8 @@ def flooded(res, tmp):
         g = UPLINK.Guests(sh, names, sh.note)
         for name in names:
             ask(f"vm start {name}", timeout=60)
-        packed = base64.b64encode(gzip.compress(FLOOD.encode(), 9)).decode()
         for name in names:
             g.login(name)
-            g.at(name, f"echo {packed} | base64 -d | gunzip > /tmp/flood")
 
         def got():
             return int(g.at("db", "cat /sys/class/net/e*/statistics/rx_packets").splitlines()[-1])
@@ -2892,7 +2894,7 @@ def flooded(res, tmp):
         shown, took = typed_keys(sh, KEYS)
         res.ok("with no flood: every key is shown, in order", shown == KEYS, f"{shown}, {took[len(took) // 2]:.0f} ms in the middle, {took[-1]:.0f} at worst" if took else shown)
         for name in ("web", "app"):
-            g.at(name, f"(perl /tmp/flood {g.mac[name].hex()} 90 > /tmp/flooded 2>&1 &)")
+            floods(g, name, 90)
         sender = threading.Thread(target=wire, daemon=True)
         sender.start()
         try:
@@ -2915,11 +2917,22 @@ def flooded(res, tmp):
         res.ok("and nobody has more than was sent", soon(lambda: rate() < 20, 20))
 
 
+def build_after(where):
+    """tools/efi/after.c with this build's shell in it, as a file that the ESP can have."""
+    out = f"{where}/after.efi"
+    subprocess.run(["gcc", "-Os", "-Wall", "-Wextra", "-Werror", "-ffreestanding", "-fno-stack-protector", "-fpic", "-mno-red-zone", "-mgeneral-regs-only", "-fno-asynchronous-unwind-tables", "-fcf-protection=none",
+                    "-fno-ident", f'-DSHELL="{UPLINK.ROOT}/build/ratvisor-shell.efi"', "-c", f"{UPLINK.ROOT}/tools/efi/after.c", "-o", out + ".o"], check=True)
+    subprocess.run(["objcopy", "-R", ".note.GNU-stack", "-R", ".note.gnu.property", out + ".o"], check=True)
+    subprocess.run(["ld", "-m", "i386pep", "--subsystem", "10", "-e", "efi_main", "--enable-reloc-section", "-o", out, out + ".o"], check=True)
+    return os.path.relpath(out, f"{UPLINK.ROOT}/build")
+
+
 def left(res, tmp):
-    """`system boot` while a switch has the card: the bridge is over with the last word of the shell, and the firmware can use the card."""
+    """`system boot` while a switch has the card: the bridge is over with the last word of the shell, and the next system finds a card that is stopped, which it can use."""
     print("== system boot with a bridge ==")
-    with running(res, tmp, "left", area(tmp, "left")) as sh:
+    with running(res, tmp, "left", area(tmp, "left"), mem=6144, efi=build_after(tmp)) as sh:
         ask, peer = sh.asked, sh.peer
+        log, = Path(res.out, "left").glob("work-*/serial.log")                  # all of it: `sh` drops what it has answered from
         for line in ("vm create web 512 1 0", "vm create app 512 1 0", "net switch edge", "net plug web edge 10", "net plug app edge 10", "net uplink edge trunk 10"):
             ask(line, timeout=60)
         res.ok("the way outside is open", soon(lambda: re.search(r"uplink: .*: open", ask("net status"))))
@@ -2933,28 +2946,33 @@ def left(res, tmp):
         ours = [f for f in peer.get(1) if f[:6] == UPLINK.FAR]
         res.ok("web is on the wire", ours == [UPLINK.marked(UPLINK.FAR, g.mac["web"], 10, 700, 1)], len(ours))
         # Something of a machine is always under way: a frame to all, every 10 ms.
-        g.at("web", "(perl -MSocket -e 'socket(S,2,2,0);setsockopt(S,1,6,1);while(1){send(S,\"x\"x99,0,sockaddr_in(9,INADDR_BROADCAST));select(undef,undef,undef,0.01)}' > /dev/null 2>&1 &)")
+        floods(g, "web", 300, 0.01)
         before = [f for f in peer.get(1, 50) if f[6:12] == g.mac["web"]]
         res.ok("and goes on sending", len(before) > 10, len(before))
         sh.send_keys("system boot")
         sh.io.sendall(b"\r")
-        frames, end, gone = [], time.monotonic() + 30, None
-        while time.monotonic() < end:
+        # The wire goes on as if nobody had left: a frame for every station, and one for web, a hundred times a second each.
+        frames, end, gone = [], time.monotonic() + 60, None
+        peer.s.settimeout(0.05)
+        while time.monotonic() < end and "sent\r\n" not in sh._raw.partition("leaving the shell")[2]:
             sh.hear(0)
             if gone is None and "leaving the shell" in sh._raw:
                 gone = time.monotonic()
-                peer.get(0.05)                                                  # what was on the wire by then
-                end = gone + 60
-            for f in peer.get(0.1, 1):
-                if gone is not None:
-                    frames.append(f)
-                    peer.send(f[6:12] + UPLINK.FAR + b"\x88\xb5" + b"ping" * 20)
-            if gone is not None and any(f[6:12] == UPLINK.MAC for f in frames) and time.monotonic() > gone + 10:
-                break
-        res.ok("ratvisor leaves the shell", gone is not None, sh._raw[-200:])
+                end = gone + 300                                                # the firmware takes its time, without a bridge too: 2 minutes on a busy host
+                peer.get(0.3, 200)                                              # what was on the wire by then
+            with contextlib.suppress(TimeoutError):                             # QEMU leaves them where they are, once the card takes none
+                peer.send(b"\xff" * 6 + UPLINK.FAR + b"\x88\xb5" + b"ping" * 20, UPLINK.marked(g.mac["web"], UPLINK.FAR, 10, 700, 1))
+            frames += peer.get(0.01, 1) if gone is not None else []
+        frames += peer.get(1)
+        said = sh._raw.partition("leaving the shell")[2]
         sh.note(sh._raw)
+        res.ok("ratvisor leaves the shell", gone is not None, sh._raw[-200:])
+        looks = [[int(n, 16) for n in re.findall(r" ([0-9a-f]{8})\b", line)] for line in re.findall(r"after: receives [^\r\n]*", log.read_text("latin-1"))][:3]     # the firmware may start it once more
+        res.ok("the next system finds a card that neither receives nor sends", len(looks) == 3 and all(look[0] & 2 == look[1] & 2 == 0 for look in looks), looks)
+        res.ok("which is as it was before ratvisor: its rings, their addresses, its interrupts, its driver", len(looks) == 3 and looks[1][:8] == looks[0][:8], looks[:2])
+        res.ok("nor does it take or send a frame in the 3 s after, with the wire full of them", len(looks) == 3 and looks[2][8:] == [0, 0], looks[2:])
         res.ok("no frame of a machine is on the wire after that", gone is not None and not [f for f in frames if f[6:12] in g.mac.values()], len(frames))
-        res.ok("the firmware sends over the card, as itself and without a tag", any(f[6:12] == UPLINK.MAC and f[12:14] != b"\x81\0" for f in frames), sorted({f[6:12].hex(":") + " " + f[12:14].hex() for f in frames}))
+        res.ok("the next system sends with it: that frame, as the card itself and without a tag, and no other", [f[:19] for f in frames] == [b"\2\0\0\0\0\x99" + UPLINK.MAC + b"\x88\xb5after"], [f[:19].hex() for f in frames[:5]])
 
 
 def untaken(res, tmp):
@@ -3025,7 +3043,7 @@ def main():
     if args.shell:
         UPLINK.ROOT = str(args.tree.resolve())
         results = UPLINK.Results(str(out))
-        tmp = tempfile.mkdtemp(prefix="switch-", dir="/tmp")             # sockets have short names
+        tmp = tempfile.mkdtemp(prefix="switch-", dir=os.environ.get("TMPDIR", "/tmp"))             # sockets have short names
         try:
             if args.part in (None, "run"):
                 shell(results, tmp, not args.no_nic)
