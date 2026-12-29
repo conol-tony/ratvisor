@@ -189,6 +189,13 @@ fn park_record(hw: &mut Hw, layout: &Layout, base: u64, k: u64, r: &mut Record, 
     hw_vm_window(hw, layout, 62, base, 0x20_0000, k * 8192, &mut words, 1024, keep);
     if !keep { while i < 1024 { r[i] = words[i]; i += 1; } }
 }
+// `import` reads from a step whose processor it is, which one and for which job, and counts it there just if it said yes.
+fn park_import(hw: &mut Hw, p: &Profile, k: u64, generation: u64, r: &Record) -> bool {
+    let mut step = Fork { job: generation, from: 0, to: 0, count: 0, from_base: 0, to_base: 0, size: 0, at: k + 1 };
+    let took = import(hw, p, &mut step, r);
+    // One that counts wrongly is the wrong answer, whatever it said.
+    if step.at == k + 1 + took as u64 { took } else { !took }
+}
 fn park_round(hw: &mut Hw, config: &Config, layout: &Layout, turns: &mut Turns, generation: u64) -> u64 {
     let base = hw_vm_at(hw, 0);
     let size = hw_vm_long(hw, 0);
@@ -237,24 +244,24 @@ fn park_round(hw: &mut Hw, config: &Config, layout: &Layout, turns: &mut Turns, 
             // What would fault here, or is another processor's, is refused.
             let was = r[576];
             r[576] = was | 0x8000_0000_0000_0000;
-            if import(hw, &p, 0, 0, generation, &r) { return 20; }
+            if park_import(hw, &p, 0, generation, &r) { return 20; }
             r[576] = was;
             let star = r[95];
             r[95] = 0x8000_0000_0000;
-            if import(hw, &p, 0, 0, generation, &r) { return 21; }
+            if park_import(hw, &p, 0, generation, &r) { return 21; }
             r[95] = star;
             r[70] = 0x8000_0020;
-            if import(hw, &p, 0, 0, generation, &r) { return 22; }
+            if park_import(hw, &p, 0, generation, &r) { return 22; }
             r[70] = 0;
-            if count > 1 && import(hw, &p, 0, 1, generation, &r) { return 23; }
+            if count > 1 && park_import(hw, &p, 1, generation, &r) { return 23; }
             // Not another processor's profile either, which only the processor itself can see.
             let secondary = p[6];
             p[6] = secondary ^ 0x1000;
-            if import(hw, &p, 0, 0, generation, &r) { return 24; }
+            if park_import(hw, &p, 0, generation, &r) { return 24; }
             p[6] = secondary;
         }
         if parked(hw, 0, generation) { return 25; }
-        if !import(hw, &p, 0, k, generation, &r) { return 30 + k; }
+        if !park_import(hw, &p, k, generation, &r) { return 30 + k; }
         k += 1;
     }
     wipe(hw, layout, 62);
@@ -265,7 +272,7 @@ fn park_round(hw: &mut Hw, config: &Config, layout: &Layout, turns: &mut Turns, 
 '''
 USES = """use rv_hw::{hw_settle, hw_tsc, hw_tsc_khz, hw_vm_at, hw_vm_long, hw_vm_window, hw_word_get, hw_word_put};
 use rv_state::{CRC_START, Profile, Record, devices_check, profile_check};
-use rv_vm::{adopt, cut, cut_time, device_in, device_out, export, import, owner_at, park, parked, profile, release, reserve, released, set_cut, stop, wipe};
+use rv_vm::{Fork, adopt, cut, cut_time, device_in, device_out, export, import, owner_at, park, parked, profile, release, reserve, released, set_cut, stop, wipe};
 """
 
 # In rv_vm: what each entry of machine 0 has, in words 24 to 47 from WORDS on: the VMCS's offset, the guest's time at the last entry and at the
