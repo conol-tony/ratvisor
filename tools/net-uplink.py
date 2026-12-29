@@ -25,8 +25,9 @@ usage: net-uplink.py OUT (--direct | --firmware) [--part driver|broken|live|brid
   late     the same, and ratvisor's first processor stands still for a second while the second machine asks for its router at its start: it has its
            router, and is on the wire, all the same (ratvisor#16). With a guest/clone-id from before 7e7ac60 (--tree) it fails.
 
-`live` and `late` also say, as [seen], what decides nothing: what each `send` in a machine gave, its address, routes and neighbours, and how many of
+`live` and `late` also have lines with [seen], which are no checks and are not counted: what each `send` in a machine gave, its address, routes and neighbours, and how many of
 its frames were in its card's ring, were taken by ratvisor, and are on the wire. PART-rings.txt has each frame of both rings with its time.
+No check of `live` uses that. Three of `late` do: that the router was late, by the ring, and what the helper said and which router it has, by the machine.
 
 OUT gets PCAPs of both ends, every register access, what the consoles said and result.json. What needs a part of ratvisor that is
 not in this build is BLOCKED, and never passes. --driver compiles FILE for crates/rv_nic/src/lib.rt in `driver` and `broken`, to see
@@ -804,8 +805,10 @@ def network(text):
 class Inside:
     """What the machines' cards have in their rings, seen from outside while all runs: QEMU's memory is read, and nothing is written there and nobody
     stopped, so ratvisor and its machines are what they are without this. A machine's driver puts a frame in the ring, ratvisor takes it and says so
-    there: how many of each is exact. What a frame was is read some ms later. A driver may have used its place or its memory for the next one by then:
-    then it is not known what it was, and that is said, for it would look as if the next had been sent twice."""
+    there: how many of each is exact, but for what `gaps` says. What a frame was is read some ms later. A driver may have used its place or its memory for
+    the next one by then: then it is not known what it was, and that is said, for it would look as if the next had been sent twice. This is seen if the next
+    one is in the ring by the next look; for what ratvisor gave a machine it is not looked for. tools/test-net-uplink.py has a driver and a ratvisor that
+    go on between any two reads."""
     WORDS, LONG = 24576, 64                                                     # VM_WORDS in rv_vm, and how many a machine has
     FROM, TO = 25, 20                                                           # its rings, as rv_vm calls them (SENT, NET), and where their pages are
     RINGS, STATUS = 32, 41
@@ -820,9 +823,13 @@ class Inside:
         self.ram, self.mem = there[0], os.open(f"/proc/{self.pid}/mem", os.O_RDONLY)
         names = {l.split()[2]: int(l.split()[0], 16) for l in subprocess.run(["nm", elf], capture_output=True, text=True, check=True).stdout.splitlines() if l[0] != " " and len(l.split()) == 3}
         self.words, self.ranges = names["shared_words"], names["vm_ranges"]
-        self.over, self.log, self.seen, self.marks, self.failed, self.lock = threading.Event(), [], {}, [], None, threading.Lock()
+        self.begin()
         self.thread = threading.Thread(target=self.watch, daemon=True)
         self.thread.start()
+
+    def begin(self):
+        self.over, self.log, self.seen, self.marks, self.failed, self.lock = threading.Event(), [], {}, [], None, threading.Lock()
+        self.fresh, self.gaps, self.looks = {}, {}, 0                           # what the last look read of each ring; where the counts have a hole; how many looks
 
     @staticmethod
     def below(pid):
@@ -860,9 +867,20 @@ class Inside:
         return got[10:]
 
     def place(self, rings, n):
-        """The descriptor of the machine's frame `n`, and the memory that it says."""
+        """The first descriptor of the machine's frame `n`; and all that it has: its descriptors, and the memory that they say."""
         head = struct.unpack("<H", self.at(rings + 2052 + n % 128 * 2, 2))[0] % 128
-        return head, self.u64(rings + 16 * head)
+        has, d = set(), head
+        for _ in range(18):
+            where, _, flags, after = struct.unpack("<QIHH", self.at(rings + 16 * d, 16))
+            has |= {("descriptor", d), ("memory", where)}
+            if not flags & 1:
+                break
+            d = after % 128
+        return head, has
+
+    def hole(self, vm, why):
+        with self.lock:
+            self.gaps.setdefault(vm, why)
 
     def look(self):
         now = time.time()
@@ -872,35 +890,52 @@ class Inside:
                 if there is None:
                     continue
                 base, rings = there
-                put, used = struct.unpack("<H", self.at(rings + 2050, 2))[0], struct.unpack("<H", self.at(rings + 4098, 2))[0]
+                # First how many were taken, and then how many were put in: so whatever was taken by the first is among the second.
+                used = struct.unpack("<H", self.at(rings + 4098, 2))[0]
+                put = struct.unpack("<H", self.at(rings + 2050, 2))[0]
+                if (put - used) % 65536 > 128:                                  # the driver began the ring anew in between: the next look has both
+                    continue
                 was = self.seen.get((vm, which))
                 if was is None or was[0] != rings or (put - was[1]) % 65536 > 128 or (used - was[2]) % 65536 > 128:         # it is new, or began anew
-                    was = (rings, 0, 0) if put <= 128 and used <= 128 else (rings, put, used)
+                    if was is not None or put > 128:
+                        self.hole(vm, "a ring began anew, or went on too fast")
+                    was = (rings, 0, 0) if put <= 128 else (rings, put, used)
                     with self.lock:
                         self.log = [e for e in self.log if (e["vm"], e["which"]) != (vm, which)]
+                    self.fresh.pop(vm, None)
                 a, b = was[1], was[2]
                 if which == self.FROM:
                     new = []
                     while a != put:
-                        head, where = self.place(rings, a)
-                        new.append((a, head, where, self.frame(base, rings, head)))
+                        head, has = self.place(rings, a)
+                        new.append((dict(vm=vm, which=which, n=a, put=now, taken=None, frame=self.frame(base, rings, head)), has))
                         a = (a + 1) % 65536
-                    # Those that came while these were read count too: any of them may be where an earlier one was.
+                    # What ratvisor has not taken by now was not the driver's to use again while it was read. The others may be: those that came
+                    # meanwhile count too, and any of them may be where an earlier one was.
+                    still = struct.unpack("<H", self.at(rings + 4098, 2))[0] if new else a
+                    maybe = [(e, has) for e, has in new if (e["n"] - still) % 65536 >= 128]
                     after, then = [], struct.unpack("<H", self.at(rings + 2050, 2))[0] if new else a
-                    while a != then:
-                        after.append(self.place(rings, a))
+                    while a != then and len(after) <= 128:
+                        after.append(self.place(rings, a)[1])
                         a = (a + 1) % 65536
                     a = put
-                    for k, (n, head, where, f) in enumerate(new):
-                        if any(head == h or where == w for h, w in [e[1:3] for e in new[k + 1:]] + after):
-                            f = b""
-                        with self.lock:
-                            self.log.append(dict(vm=vm, which=which, n=n, put=now, taken=None, frame=f))
+                    with self.lock:
+                        # And so may those of this look be where one of the last look was, whose reading they had begun to disturb.
+                        for e, has in self.fresh.get(vm, []):
+                            if any(has & h for h in [h for _, h in new] + after):
+                                e["frame"] = b""
+                        for k, (e, has) in enumerate(new):
+                            if (e, has) in maybe and any(has & h for h in [h for _, h in new[k + 1:]] + after):
+                                e["frame"] = b""
+                            self.log.append(e)
+                    self.fresh[vm] = maybe
                     while b != used:
                         with self.lock:
-                            for e in self.log:
-                                if e["taken"] is None and (e["vm"], e["which"], e["n"]) == (vm, which, b):
-                                    e["taken"] = now
+                            mine = [e for e in self.log if (e["vm"], e["which"], e["n"]) == (vm, which, b) and e["taken"] is None]
+                            for e in mine:
+                                e["taken"] = now
+                        if not mine:
+                            self.hole(vm, "ratvisor took a frame that was not seen")
                         b = (b + 1) % 65536
                 else:
                     a = put
@@ -910,13 +945,23 @@ class Inside:
                             self.log.append(dict(vm=vm, which=which, n=b, put=now, taken=now, frame=f))
                         b = (b + 1) % 65536
                 self.seen[vm, which] = (rings, a, b)
+        self.looks += 1
+
+    def unsure(self, vm, wait=2):
+        """Why what is known of the machine's frames may not be all, or nothing if it is. First it has looked at all that is there now."""
+        end, looks = time.monotonic() + wait, self.looks
+        while self.looks < looks + 2 and self.failed is None and time.monotonic() < end:
+            time.sleep(0.002)
+        unknown = len(self.sent(vm, lambda f: not f))
+        return [why for why in (f"the look inside ended: {self.failed}" if self.failed else "" if self.looks >= looks + 2 else "the look inside stands still",
+                                self.gaps.get(vm, ""), f"what {unknown} of them were is not known" if unknown else "") if why]
 
     def watch(self):
         try:
             while not self.over.is_set():
                 self.look()
                 time.sleep(0.002)
-        except Exception as e:                                                  # QEMU ended, or it is not as this knows it: that is said, and decides nothing
+        except Exception as e:                                                  # QEMU ended, or it is not as this knows it: that is said, and `live` goes on
             if not self.over.is_set():
                 self.failed = repr(e)
 
@@ -1025,18 +1070,39 @@ def spoken(f):
 
 
 def whereabouts(inside, vm, port, sent, wire):
-    """Where a machine's packets to the program outside are: what `send` gave, how many the ring had, how many ratvisor took, and how many are on the wire."""
+    """Where a machine's packets to the program outside are: what `send` gave, how many the ring had, how many ratvisor took, and how many are on the wire.
+    If none is there, it says where they were lost as far as that is certain: a `send` that was refused sent nothing, whatever the ring shows; and
+    otherwise the ring says it only if all in it is known. ratvisor does not count what it drops of a private machine: that is a difference, no reading."""
     said = [int(n) for n in sent.split(",") if n] if sent is not None else None
-    gave = "nobody knows" if said is None else sum(n == 1452 for n in said)
-    why = "" if not said else "".join(f", {said.count(n)} refused with {os.strerror(-n)!r}" for n in sorted({n for n in said if n < 0}))
-    if inside is None:
-        return f"send took {gave}{why}; {wire} on the wire; the ring was not seen"
-    mine = inside.sent(vm, lambda f: f[12:14] == b"\x08\x00" and f[23] == 17 and f[30:38] == Outside.IP + struct.pack(">HH", port, 7))
-    took = sum(e["taken"] is not None for e in mine)
-    lost = ("" if wire else "; LOST in the machine: nothing was sent" if not mine else "; LOST in the ring: ratvisor took none" if not took else "; LOST by ratvisor, or between it and the card")
-    every, unknown = inside.sent(vm), len(inside.sent(vm, lambda f: not f))
-    return (f"send took {gave}{why}; {len(mine)} in the ring, {took} taken by ratvisor, {max(0, took - wire)} of these dropped, {wire} on the wire{lost}. "
-            f"Of all its {len(every)} frames ratvisor took {sum(e['taken'] is not None for e in every)}, and it gave the machine {len(inside.given(vm))}" + (f"; what {unknown} of them were is not known" if unknown else "") + (f"; the look inside ended: {inside.failed}" if inside.failed else ""))
+    good = None if said is None else sum(n == 1452 for n in said)
+    none = said is not None and all(n < 0 for n in said)                        # also if it was never called
+    text = f"send took {'nobody knows how many' if good is None else good}" + "".join(f", {said.count(n)} refused with {os.strerror(-n)!r}" for n in sorted({n for n in said or [] if n < 0}))
+    mine, took, unsure = [], 0, ["the ring was not seen"]
+    if inside is not None:
+        unsure = inside.unsure(vm)
+        mine = inside.sent(vm, lambda f: f[12:14] == b"\x08\x00" and f[23] == 17 and f[30:38] == Outside.IP + struct.pack(">HH", port, 7))
+        took = sum(e["taken"] is not None for e in mine)
+        every = inside.sent(vm)
+        text += (f"; {len(mine)}{' or more' if unsure else ''} in the ring, {took}{' or more' if unsure else ''} taken by ratvisor")
+    text += f"; {wire} on the wire"
+    if not wire:
+        if none and not mine:
+            text += "; LOST in the machine: it refused each send" if said else "; LOST in the machine: it never called send"
+        elif none:
+            text += "; WHERE they were lost is not known: send took none, and the ring has some"
+        elif unsure:
+            text += "; WHERE they were lost is not known"
+        elif not mine:
+            text += "; LOST in the machine: send took them, and none came into the ring" if good else "; LOST in the machine: none came into the ring"
+        elif not took:
+            text += "; LOST in the ring: ratvisor has taken none by now"
+        elif took == len(mine):
+            text += "; LOST after ratvisor took them: in it, or between it and the card"
+        else:
+            text += f"; LOST in part in the ring, and {took} after ratvisor took them"
+    if inside is not None:
+        text += f". Of all its {len(every)} frames ratvisor took {sum(e['taken'] is not None for e in every)}, and it gave the machine {len(inside.given(vm))}"
+    return text + "".join(f"; {why}" for why in unsure)
 
 
 def typed(ask):
@@ -1707,7 +1773,7 @@ def live(res, tmp, model, part="live"):
     inside, start, late = None, time.time(), None
 
     def note(text):
-        """What was seen, for whoever looks for the cause of a failure. It decides nothing."""
+        """What was seen, for whoever looks for the cause of a failure. The line itself decides nothing."""
         print(f"  [seen]    {text}")
         said.write(f"seen: {text}\n")
         said.flush()
@@ -1719,10 +1785,12 @@ def live(res, tmp, model, part="live"):
 
     def state(sh, name, when):
         sh.io.sendall(NETWORK.encode() + b"\r")
-        got = "".join(sh.until_raw(r"NETWORK-END", 15))
-        said.write(sd.clean_output(got) + "\n")
         try:
+            got = "".join(sh.until_raw(r"NETWORK-END", 15))
+            said.write(sd.clean_output(got) + "\n")
             said_last[name] = network(got)
+        except sd.ShellTimeout:                                                 # `live` does not need it
+            said_last[name] = "it did not say in 15 s"
         except (LookupError, ValueError) as e:                                  # the kernel may have written in between
             said_last[name] = f"this cannot be read ({e!r}); it is in the console's text"
         note(f"{name}, {when}: {said_last[name]}")

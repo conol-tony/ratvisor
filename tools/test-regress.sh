@@ -75,6 +75,8 @@ one=$(taskset -pc $$ | sed 's/.*: //; s/[-,].*//')
 timeout 60 taskset -c "$one" $out/regress
 rm -rf "$out/net-uplink"
 timeout 60 python3 tools/net-uplink.py "$out/net-uplink" --direct --part broken
+# What net-uplink.py says of a machine's frames, with a driver and a ratvisor that go on while it reads them.
+timeout 300 python3 tools/test-net-uplink.py
 # And the switches, the router, NAT for segments and the uplink, with every frame and who gets it.
 rm -rf "$out/net-switch"
 timeout 120 python3 tools/net-switch.py "$out/net-switch" --local
