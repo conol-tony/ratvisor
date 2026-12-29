@@ -805,11 +805,12 @@ def network(text):
 class Inside:
     """What the machines' cards have in their rings, seen from outside while all runs: QEMU's memory is read, and nothing is written there and nobody
     stopped, so ratvisor and its machines are what they are without this. A machine's driver puts a frame in the ring, ratvisor takes it and says so
-    there: how many of each is exact, but for what `gaps` says. What a frame was is read some ms later. A driver may have used its place or its memory for
-    the next one by then: then it is not known what it was, and that is said, for it would look as if the next had been sent twice. This is seen if the next
-    one is in the ring by the next look; for what ratvisor gave a machine it is not looked for. A ring that is gone at any look leaves a hole. One that began
-    anew between two looks is seen by its place or its counts; if it is where the old one was and its counts could be the old one's, it is not seen.
-    tools/test-net-uplink.py has a driver and a ratvisor that go on between any two reads."""
+    there: how many of each is exact, but for what `gaps` says. What a frame was is certain (`sure`) only if ratvisor had not taken it when it had been
+    read: until then its place and its memory are not the driver's to use again. One that was taken by then may read as the next one, which the driver
+    writes there before it says so, and no later look can tell. If the next one is in the ring by the next look, that is seen and nothing is left of what was
+    read; for what ratvisor gave a machine it is not looked for. A ring that is gone at any look leaves a hole. One that began anew between two looks is
+    seen by its place or its counts; if it is where the old one was and its counts could be the old one's, it is not seen. So that a frame was not seen
+    never proves that there was none. tools/test-net-uplink.py has a driver and a ratvisor that go on between any two reads."""
     WORDS, LONG = 24576, 64                                                     # VM_WORDS in rv_vm, and how many a machine has
     FROM, TO = 25, 20                                                           # its rings, as rv_vm calls them (SENT, NET), and where their pages are
     RINGS, STATUS = 32, 41
@@ -925,6 +926,8 @@ class Inside:
                     # meanwhile count too, and any of them may be where an earlier one was.
                     still = struct.unpack("<H", self.at(rings + 4098, 2))[0] if new else a
                     maybe = [(e, has) for e, has in new if (e["n"] - still) % 65536 >= 128]
+                    for e, _ in new:
+                        e["sure"] = (e["n"] - still) % 65536 < 128
                     after, then = [], struct.unpack("<H", self.at(rings + 2050, 2))[0] if new else a
                     while a != then and len(after) <= 128:
                         after.append(self.place(rings, a)[1])
@@ -960,19 +963,16 @@ class Inside:
                     self.good[vm] = self.good.get(vm, 0) + 1
 
     def known(self, vm, wait=2):
-        """The machine's frames, how many ratvisor gave it, and why that may not be all, or nothing if it is: all of one moment, between two looks. It
-        is all only if this machine's own ring was read twice from now on, and what was new the last time was looked at again."""
+        """The machine's frames, how many ratvisor gave it, and why the looks at its ring may have missed some, or nothing: all of one moment, between
+        two looks, and after two more that read this machine's own ring."""
         end, good = time.monotonic() + wait, self.good.get(vm, 0)
         read = lambda: self.good.get(vm, 0) >= good + 2
-        while not (read() and not self.fresh.get(vm)) and self.failed is None and time.monotonic() < end:
+        while not read() and self.failed is None and time.monotonic() < end:
             time.sleep(0.002)
         with self.whole:
-            frames = self.sent(vm)
-            unknown = sum(not e["frame"] for e in frames)
-            return frames, len(self.given(vm)), [why for why in (
+            return self.sent(vm), len(self.given(vm)), [why for why in (
                 f"the look inside ended: {self.failed or 'in the middle'}" if self.failed or self.half else "" if read() else "its ring could not be read now",
-                "its last frames were not looked at again" if self.fresh.get(vm) else "", self.gaps.get(vm, ""),
-                f"what {unknown} of them were is not known" if unknown else "") if why]
+                self.gaps.get(vm, "")) if why]
 
     def watch(self):
         try:
@@ -1005,7 +1005,7 @@ class Inside:
                     f.write(f"{e['put'] - start:9.3f} -- {e['mark']}\n")
                     continue
                 f.write(f"{e['put'] - start:9.3f} vm {e['vm']} " + (f"sent {'and it was never taken' if e['taken'] is None else 'taken after %.1f ms' % ((e['taken'] - e['put']) * 1000)}" if e["which"] == self.FROM else "got")
-                        + f" #{e['n']}: {spoken(e['frame'])}\n")
+                        + f" #{e['n']}: {spoken(e['frame'])}{'' if e.get('sure', True) or not e['frame'] else ' (or not: it was read after it was taken)'}\n")
 
     def close(self):
         self.over.set()
@@ -1089,37 +1089,42 @@ def spoken(f):
 
 def whereabouts(inside, vm, port, sent, wire):
     """Where a machine's packets to the program outside are: what `send` gave, how many the ring had, how many ratvisor took, and how many are on the wire.
-    If none is there, it says where they were lost as far as that is certain: a `send` that was refused sent nothing, whatever the ring shows; and
-    otherwise the ring says it only if all in it is known. ratvisor does not count what it drops of a private machine: that is a difference, no reading."""
+    If none is there, it says where they were lost only if that is proved: by `send`, which refused each one; or by as many frames in the ring as `send`
+    took, each of which is certain to be one of them (`Inside`). Then what else was there does not matter. Else it is not known, and why is said: that
+    none was seen in the ring proves nothing. ratvisor does not count what it drops of a private machine."""
     said = [int(n) for n in sent.split(",") if n] if sent is not None else None
     good = None if said is None else sum(n == 1452 for n in said)
     none = said is not None and all(n < 0 for n in said)                        # also if it was never called
     text = f"send took {'nobody knows how many' if good is None else good}" + "".join(f", {said.count(n)} refused with {os.strerror(-n)!r}" for n in sorted({n for n in said or [] if n < 0}))
-    mine, took, unsure = [], 0, ["the ring was not seen"]
+    mine, sure, why = [], [], ["the ring was not seen"]
     if inside is not None:
-        every, given, unsure = inside.known(vm)
+        every, given, why = inside.known(vm)
         mine = [e for e in every if (f := e["frame"])[12:14] == b"\x08\x00" and f[23] == 17 and f[30:38] == Outside.IP + struct.pack(">HH", port, 7)]
-        took = sum(e["taken"] is not None for e in mine)
-        text += (f"; {len(mine)}{' or more' if unsure else ''} in the ring, {took}{' or more' if unsure else ''} taken by ratvisor")
+        sure = [e for e in mine if e["sure"]]
+        text += f"; {len(sure)} in the ring for certain, {sum(e['taken'] is not None for e in sure)} of them taken by ratvisor"
+        text += f", and {len(mine) - len(sure)} that may be another" if len(mine) > len(sure) else ""
     text += f"; {wire} on the wire"
+    took = sum(e["taken"] is not None for e in sure)
     if not wire:
         if none and not mine:
             text += "; LOST in the machine: it refused each send" if said else "; LOST in the machine: it never called send"
         elif none:
             text += "; WHERE they were lost is not known: send took none, and the ring has some"
-        elif unsure:
+        elif why:
             text += "; WHERE they were lost is not known"
-        elif not mine:
-            text += "; LOST in the machine: send took them, and none came into the ring" if good else "; LOST in the machine: none came into the ring"
+        elif not good or len(sure) != good:
+            text += "; WHERE they were lost is not known: not as many were seen in the ring for certain as send took"
         elif not took:
             text += "; LOST in the ring: ratvisor has taken none by now"
-        elif took == len(mine):
+        elif took == good:
             text += "; LOST after ratvisor took them: in it, or between it and the card"
         else:
             text += f"; LOST in part in the ring, and {took} after ratvisor took them"
     if inside is not None:
         text += f". Of all its {len(every)} frames ratvisor took {sum(e['taken'] is not None for e in every)}, and it gave the machine {given}"
-    return text + "".join(f"; {why}" for why in unsure)
+        late = sum(not e["sure"] for e in every)
+        why = why + ([f"{late} of them had been taken before they were read, so what they were is not certain"] if late else [])
+    return text + "".join(f"; {w}" for w in why)
 
 
 def typed(ask):

@@ -107,8 +107,14 @@ def looking(u, world, between=lambda: None):
     return Seen()
 
 
-def between_reads(u, pace, seeds):
-    """Any order: what is wrong and how often; in how many worlds a hole was said to be there; and how many of the frames were known."""
+def certain(e):
+    """Whether the tool says that the frame is what it has of it; one from before it said so meant all that it had."""
+    return e.get("sure", bool(e["frame"]))
+
+
+def between_reads(u, pace, seeds, whole=True):
+    """Any order: what is wrong and how often; in how many worlds a hole was said to be there; and how many of the frames were certain. If not `whole`,
+    the driver may also stand in the middle of a frame for any number of looks, with its memory written and nothing said of it."""
     wrong, holes, known, all_ = {}, 0, 0, 0
     for seed in range(seeds):
         r = random.Random(seed)
@@ -116,7 +122,7 @@ def between_reads(u, pace, seeds):
         inside = looking(u, world, world.step)
         for _ in range(4000):
             inside.look()
-            while world.sending is not None:                                    # a driver is some µs at a frame, and the next look comes after some ms
+            while whole and world.sending is not None:                          # a driver is some µs at a frame, and the next look comes after some ms
                 world.drive()
             if r.random() < 0.05:
                 world.stands = not world.stands
@@ -131,9 +137,10 @@ def between_reads(u, pace, seeds):
         got, hole = inside.sent(0), bool(getattr(inside, "gaps", None))
         for name, bad in (("a frame is missing, or there twice, and no hole is said to be there", [e["n"] for e in got] != list(range(len(world.truth))) and not hole),
                           ("a taken frame is said to wait, or one that waits to be taken", any((e["taken"] is not None) != (e["n"] < world.used) for e in got)),
-                          ("a frame is said to be another", any(e["frame"] not in (b"", world.truth[e["n"]][:64]) for e in got if e["n"] < len(world.truth)))):
+                          ("a frame is said to be another for certain", any(certain(e) and e["frame"] != world.truth[e["n"]][:64] for e in got if e["n"] < len(world.truth))),
+                          ("a frame reads as another", whole and any(e["frame"] not in (b"", world.truth[e["n"]][:64]) for e in got if e["n"] < len(world.truth)))):
             wrong[name] = wrong.get(name, 0) + bad
-        holes, known, all_ = holes + hole, known + sum(bool(e["frame"]) for e in got), all_ + len(got)
+        holes, known, all_ = holes + hole, known + sum(certain(e) for e in got), all_ + len(got)
     return {name: n for name, n in wrong.items() if n}, holes, known / max(all_, 1)
 
 
@@ -159,6 +166,39 @@ def between_counts(u):
     for _ in range(4):
         inside.look()
     return [e["taken"] is not None for e in inside.sent(0)]
+
+
+def reused(u):
+    """The third review's cases: ratvisor took the first frame before it was read, and the driver has written the second in its memory by then, but says so
+    only some looks later. Whichever of the two is the packet, the other must not be taken for it, nor it for the other. As `told`."""
+    udp, other, cases = packet(u, 0), b"\x02" * 12 + b"\x86\xdd" + bytes(56), []
+    for name, order, wire, seen in (("the packet, and then another", (udp, other), 0, False), ("another, and then the packet, which is on the wire", (other, udp), 1, False),
+                                    ("the packet, which was read while it waited, and then another", (udp, other), 0, True)):
+        for idle in range(4):
+            world = World(random.Random(1), 2)
+            world.what = lambda n: order[n]
+            inside = looking(u, world)
+            inside.look()
+            while world.put < 1:
+                world.drive()
+            if seen:
+                inside.look()
+            world.take()
+            world.drive()                                                       # the memory is the driver's again
+            world.drive()                                                       # and has the next frame, of which nothing is said yet
+            assert world.put == world.used == 1 == world.back
+            for _ in range(1 + idle):
+                inside.look()
+            while world.put < 2:
+                world.drive()
+            world.take()
+            inside.look()
+            inside.look()
+            said = watched(u, inside, 0, 5000, "1452", wire)
+            true = all(e["frame"] == order[e["n"]][:64] for e in inside.sent(0) if certain(e))
+            want = "" if wire else "LOST after ratvisor took them" if seen else "WHERE they were lost is not known"
+            cases.append((f"{name}, {idle} looks between: nothing false is certain", true and want in said and ("LOST" in said) + ("WHERE" in said) == (want != ""), said))
+    return cases
 
 
 def gone(u, seeds):
@@ -217,7 +257,18 @@ def sight(u):
             inside.look()
         while world.left or world.sending is not None:
             world.drive()
+        if what in ("waits", "misfit, another"):
+            inside.look()
+        if what == "misfit, another":                                           # the packet waited, and then the card was reset: what is taken is another's
+            world.u16(2050, 65535)
+            inside.look()
+            world.anew()
+            world.what, world.left = lambda n: b"\x02" * 12 + b"\x86\xdd" + bytes(56), 1
+            while world.left or world.sending is not None:
+                world.drive()
         world.take()
+        if what == "unseen":                                                    # all between two looks
+            world.anew()
         if what in ("gone", "anew"):
             world.there(False)
         if what == "anew":                                                      # at the next look it is gone, and then it is there with the counts of before
@@ -236,12 +287,15 @@ def sight(u):
         return watched(u, inside, 0, 5000, "1452", 0)
     lost = "WHERE they were lost is not known"
     return [(name, want in said and ("LOST" in said) + ("WHERE" in said) == 1, said) for name, said, want in (
-        ("the ring stays, and ratvisor took it", case("stays"), "LOST after ratvisor took them"),
+        ("the ring stays, and ratvisor took it after it was read", case("waits"), "LOST after ratvisor took them"),
+        ("the ring stays, and ratvisor took it before it was read", case("stays"), lost),
+        ("the card was reset between two looks, and nothing shows it", case("unseen"), lost),
         ("the card was reset before it was seen, and the ring is gone", case("gone"), lost),
         ("the same, and a new ring has the counts that the old one had when it was seen", case("anew"), lost),
         ("the machine's ring was never there when it was looked at", case("never"), lost),
         ("the ring's counts never fit", case("misfit"), lost),
         ("they did not fit once, and then are what they were before", case("misfit once"), lost),
+        ("they did not fit once, while the packet waited, and then another is taken in its place", case("misfit, another"), lost),
         ("it was seen, and then the ring is gone", case("read before"), lost))]
 
 
@@ -255,7 +309,7 @@ def told(u):
             def __init__(self):
                 self.begin() if hasattr(self, "begin") else self.__dict__.update(over=u.threading.Event(), log=[], lock=u.threading.Lock())
                 self.good, self.looks = {}, 0
-                self.log, self.gaps, self.failed = [dict(vm=1, which=self.FROM, n=n, put=1.0, taken=t, frame=f) for n, (f, t) in enumerate(frames)], gaps or {}, failed
+                self.log, self.gaps, self.failed = [dict(vm=1, which=self.FROM, n=n, put=1.0, taken=t, frame=f, sure=bool(f) and not more) for n, (f, t, *more) in enumerate(frames)], gaps or {}, failed
 
             def look(self):
                 if moves and not failed:
@@ -267,6 +321,7 @@ def told(u):
         ("the look inside ended", ask(once, 0, failed="OSError()"), "WHERE they were lost is not known"),
         ("it ended, and the last that it saw was one that waits", ask(once, 0, [(ip, None)], failed="OSError()"), "WHERE they were lost is not known"),
         ("it stands still", ask(once, 0, moves=False), "WHERE they were lost is not known"),
+        ("it stands still, and the last that it saw was one that waits", ask(once, 0, [(ip, None)], moves=False), "WHERE they were lost is not known"),
         ("the ring has a hole", ask(once, 0, [(other, 2.0)], gaps={1: "a hole"}), "WHERE they were lost is not known"),
         ("there is no look inside", u.whereabouts(None, 1, 5001, once, 0), "WHERE they were lost is not known"),
         ("send took none, and the ring has one", ask(refused, 0, [(ip, 2.0)]), "WHERE they were lost is not known"),
@@ -275,7 +330,13 @@ def told(u):
         ("each send was refused, and there is no look inside", u.whereabouts(None, 1, 5001, refused, 0), "LOST in the machine: it refused each send"),
         ("send was never called", ask("", 0, [(other, 2.0)]), "LOST in the machine: it never called send"),
         ("send took a part of one, and what is in the ring is not known", ask("1000", 0, [(b"", 2.0)]), "WHERE they were lost is not known"),
-        ("send took one, and all in the ring is known, and other", ask(once, 0, [(other, 2.0)]), "LOST in the machine: send took them"),
+        ("send took one, and all that was seen in the ring is certain, and other", ask(once, 0, [(other, 2.0)]), "WHERE they were lost is not known"),
+        ("send took one, and one that is not certain reads as it", ask(once, 0, [(ip, 2.0, "not certain")]), "WHERE they were lost is not known"),
+        ("send took two, and one of them is certain", ask("1452,1452", 0, [(ip, 2.0), (ip, 2.0, "not certain")]), "WHERE they were lost is not known"),
+        ("send took one, which is certain, and another is not", ask(once, 0, [(b"", 2.0), (ip, 2.0)]), "LOST after ratvisor took them"),
+        ("the same, and the ring has a hole", ask(once, 0, [(b"", 2.0), (ip, 2.0)], gaps={1: "a hole"}), "WHERE they were lost is not known"),
+        ("send took one, and two are certain", ask(once, 0, [(ip, 2.0), (ip, 2.0)]), "WHERE they were lost is not known"),
+        ("nobody knows what send gave", ask(None, 0, [(ip, 2.0)]), "WHERE they were lost is not known"),
         ("it waits in the ring", ask(once, 0, [(other, 2.0), (ip, None)]), "LOST in the ring: ratvisor has taken none by now"),
         ("ratvisor took it", ask(once, 0, [(ip, 2.0)]), "LOST after ratvisor took them"),
         ("ratvisor took one of two", ask("1452,1452", 0, [(ip, 2.0), (ip, None)]), "LOST in part in the ring, and 1 after"),
@@ -296,12 +357,14 @@ def check(u, say=print, seeds=30):
     row("a frame that is put in and taken between the reads of the two counts is taken, once", got == [True], got)
     for name, pace in (("slow", 0.02), ("fast", 0.2), ("much too fast", 1.0)):
         wrong, holes, known = between_reads(u, pace, seeds)
-        row(f"{seeds} worlds of 203 frames, {name}, in any order: each is there once, taken if it was, and what it was or not known", not wrong, wrong or f"{known:.0%} known, {holes} with a hole")
+        row(f"{seeds} worlds of 203 frames, {name}, in any order: each is there once, taken if it was, and what it was or not known", not wrong, wrong or f"{known:.0%} certain, {holes} with a hole")
         if name == "slow":
-            row("and no hole is said to be there, and most are known", not holes and known > 0.8)
+            row("and no hole is said to be there, and some are certain", not holes and known > 0.2)
+    wrong, holes, known = between_reads(u, 0.02, seeds, False)
+    row(f"{seeds} worlds whose driver also stands in the middle of a frame: what is certain is true", not wrong and not holes and known > 0.2, wrong or f"{known:.0%} certain")
     missed = gone(u, seeds)
     row(f"{seeds} worlds whose ring is gone for one look, from any moment on: a hole is said to be there", not missed, missed or "")
-    for name, good, said in sight(u) + told(u):
+    for name, good, said in reused(u) + sight(u) + told(u):
         row(name, good, "" if good else said)
     return ok
 
@@ -320,7 +383,9 @@ CONTROLS = (
     ("a ring that is gone leaves no hole", "if (vm, which) in self.seen:", "if False:"),
     ("counts that do not fit leave no hole", 'self.hole(vm, "the counts of a ring did not fit")', "pass"),
     ("a look counts for a machine whose ring it did not read", "read = lambda: self.good.get(vm, 0) >= good + 2", "read = lambda: True"),
-    ("what is not known does not count", "        elif unsure:\n", "        elif False:\n"),
+    ("a hole does not count", "        elif why:\n", "        elif False:\n"),
+    ("a frame is certain though it was taken before it was read", 'e["sure"] = (e["n"] - still) % 65536 < 128', 'e["sure"] = True'),
+    ("what was not seen for certain does not count", "        elif not good or len(sure) != good:\n", "        elif not good:\n"),
 )
 
 
