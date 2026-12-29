@@ -5292,6 +5292,8 @@ rv_shell ¦ w5-clone-owner-before ¦     let_through(wires, to, owner, forgotten
 rv_shell ¦ w5-clone-any-owner ¦         if copy != job.target_owner { ¦         if copy == 0 {
 # A clone that was refused something is told as done.
 rv_shell ¦ w5-told-though-refused ¦     let done = !undone && shell.task.why == 0; ¦     let done = !undone && shell.task.why <= NOT_UP;
+# While a job waits for its drive the uplink reads the inventory anew, so the job goes on with another one.
+rv_shell ¦ w5-uplink-with-job ¦ (stage == WAY_WAITS || stage == WAY_OPEN) || shell.job.kind != 0 { ¦ (stage == WAY_WAITS || stage == WAY_OPEN) || shell.job.kind > 8 {
 # A machine is resumed with a disk of another ID than the one that it has.
 rv_shell ¦ w5-resume-other-disk ¦     plan.machine = bank[at];⏎    plan.id = bank[at + 9];⏎    image.own = true; ¦     plan.machine = bank[at];⏎    plan.id = bank[at + 7];⏎    image.own = true;
 # Or as a machine with another ID.
