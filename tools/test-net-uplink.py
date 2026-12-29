@@ -7,7 +7,7 @@ Needs no KVM, no build and no root.
 usage: test-net-uplink.py [--tool FILE]      with FILE only the tests, of that tool
 
 Exit status: 0 if all is as it should be."""
-import argparse, os, random, struct, sys, types
+import argparse, concurrent.futures, os, random, struct, sys, threading, types
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -28,11 +28,24 @@ class World:
         """`pace` is how often something is done between two reads."""
         self.r, self.mem, self.left, self.truth, self.pace = r, bytearray(BASE + SIZE), frames, [], pace
         struct.pack_into("<QQ", self.mem, RANGES, BASE, SIZE)
-        for word, value in ((41, 4), (25 + 32, RINGS >> 12)):                   # the driver is ready; where its ring for sending is
-            struct.pack_into("<Q", self.mem, WORDS + 8 * (24576 + word), value)
         self.free, self.memory, self.out = list(range(127, -1, -1)), [BUFFERS + 256 * i for i in range(64)], []
         self.put = self.used = self.back = 0
         self.sending, self.stands = None, False
+        self.what = lambda n: b"\x02" * 12 + b"\x88\xb5" + struct.pack(">Q", n) * 7
+        self.there(True)
+
+    def there(self, yes):
+        """The driver is ready and says where its ring for sending is; or its card was reset."""
+        for word, value in ((41, 4), (25 + 32, RINGS >> 12)):
+            struct.pack_into("<Q", self.mem, WORDS + 8 * (24576 + word), value if yes else 0)
+
+    def anew(self):
+        """Another driver, with a ring where the last one was. What was in that is not there any more."""
+        self.mem[BASE + RINGS:BASE + RINGS + 8192] = bytes(8192)
+        self.free, self.memory, self.out = list(range(127, -1, -1)), [BUFFERS + 256 * i for i in range(64)], []
+        self.put = self.used = self.back = 0
+        self.sending = None
+        self.there(True)
 
     def u16(self, at, v):
         struct.pack_into("<H", self.mem, BASE + RINGS + at, v % 65536)
@@ -46,7 +59,7 @@ class World:
             self.back += 1
         yield
         n, where = len(self.truth), self.memory.pop()
-        frame = b"\x02" * 12 + b"\x88\xb5" + struct.pack(">Q", n) * 7
+        frame = self.what(n)
         self.mem[BASE + where:BASE + where + 80] = bytes(10) + frame
         yield
         head, second = self.free.pop(), self.free.pop()
@@ -148,19 +161,106 @@ def between_counts(u):
     return [e["taken"] is not None for e in inside.sent(0)]
 
 
+def gone(u, seeds):
+    """In how many worlds no hole was said to be there, though the driver's card was reset at any moment and the ring was gone for one whole look."""
+    missed = 0
+    for seed in range(seeds):
+        r = random.Random(seed)
+        world, when, reads = World(r, 200, 0.2), r.randrange(20, 600), 0
+
+        def between():
+            nonlocal reads
+            reads += 1
+            if reads == when:
+                world.there(False)
+            if reads < when:
+                world.step()
+        inside = looking(u, world, between)
+        inside.look()
+        while reads < when:
+            inside.look()
+        inside.look()
+        world.left = r.choice((0, 1, 3))
+        world.anew()
+        for _ in range(60):
+            world.drive()
+            world.take()
+        inside.look()
+        missed += not getattr(inside, "gaps", None)
+    return missed
+
+
+def packet(u, vm):
+    return b"\x02" * 12 + b"\x08\x00" + bytes(9) + b"\x11" + bytes(6) + u.Outside.IP + struct.pack(">HH", 5000 + vm, 7) + bytes(32)
+
+
+def watched(u, inside, *more):
+    """`whereabouts` while the look goes on in its own thread, as in a run."""
+    t = threading.Thread(target=inside.watch, daemon=True)
+    t.start()
+    try:
+        return u.whereabouts(inside, *more)
+    finally:
+        inside.over.set()
+        t.join()
+
+
+def sight(u):
+    """The second review's cases, and some like them: `send` took one, which ratvisor took too, none is on the wire, and the look goes on. As `told`."""
+    def case(what):
+        world = World(random.Random(1), 1)
+        world.what = lambda n: packet(u, 0)
+        inside = looking(u, world)
+        if what == "never":
+            world.there(False)
+        else:
+            inside.look()
+        while world.left or world.sending is not None:
+            world.drive()
+        world.take()
+        if what in ("gone", "anew"):
+            world.there(False)
+        if what == "anew":                                                      # at the next look it is gone, and then it is there with the counts of before
+            inside.look()
+            world.anew()
+        if what == "misfit":
+            world.u16(2050, 0)
+        if what == "misfit once":
+            world.u16(2050, 0)
+            inside.look()
+            world.anew()
+        if what == "read before":                                               # it is gone, and was read well before that
+            inside.look()
+            inside.look()
+            world.there(False)
+        return watched(u, inside, 0, 5000, "1452", 0)
+    lost = "WHERE they were lost is not known"
+    return [(name, want in said and ("LOST" in said) + ("WHERE" in said) == 1, said) for name, said, want in (
+        ("the ring stays, and ratvisor took it", case("stays"), "LOST after ratvisor took them"),
+        ("the card was reset before it was seen, and the ring is gone", case("gone"), lost),
+        ("the same, and a new ring has the counts that the old one had when it was seen", case("anew"), lost),
+        ("the machine's ring was never there when it was looked at", case("never"), lost),
+        ("the ring's counts never fit", case("misfit"), lost),
+        ("they did not fit once, and then are what they were before", case("misfit once"), lost),
+        ("it was seen, and then the ring is gone", case("read before"), lost))]
+
+
 def told(u):
     """What `whereabouts` says of each case: (the case, whether it is right, what was said)."""
-    ip = b"\x02" * 12 + b"\x08\x00" + bytes(9) + b"\x11" + bytes(6) + u.Outside.IP + struct.pack(">HH", 5001, 7) + bytes(26)
+    ip = packet(u, 1)
     refused, once = "-101,-101,-101,-101,-101", "1452"
 
     def ask(sent, wire, frames=(), gaps=None, failed=None, moves=True):
         class Fixed(u.Inside):
-            looks = property(lambda self: self.__dict__.__setitem__("n", self.__dict__.get("n", 0) + moves) or self.n, lambda self, v: None)
-
             def __init__(self):
-                self.begin() if hasattr(self, "begin") else self.__dict__.update(log=[], lock=u.threading.Lock())
+                self.begin() if hasattr(self, "begin") else self.__dict__.update(over=u.threading.Event(), log=[], lock=u.threading.Lock())
+                self.good, self.looks = {}, 0
                 self.log, self.gaps, self.failed = [dict(vm=1, which=self.FROM, n=n, put=1.0, taken=t, frame=f) for n, (f, t) in enumerate(frames)], gaps or {}, failed
-        return u.whereabouts(Fixed(), 1, 5001, sent, wire)
+
+            def look(self):
+                if moves and not failed:
+                    self.good[1], self.looks = self.good.get(1, 0) + 1, self.looks + 1
+        return watched(u, Fixed(), 1, 5001, sent, wire)
     other = b"\x02" * 12 + b"\x86\xdd" + bytes(50)
     cases = [
         ("one was taken by send and by ratvisor, and what it was is not known", ask(once, 0, [(b"", 2.0)]), "WHERE they were lost is not known"),
@@ -168,11 +268,11 @@ def told(u):
         ("it ended, and the last that it saw was one that waits", ask(once, 0, [(ip, None)], failed="OSError()"), "WHERE they were lost is not known"),
         ("it stands still", ask(once, 0, moves=False), "WHERE they were lost is not known"),
         ("the ring has a hole", ask(once, 0, [(other, 2.0)], gaps={1: "a hole"}), "WHERE they were lost is not known"),
-        ("the ring was never seen", u.whereabouts(None, 1, 5001, once, 0), "WHERE they were lost is not known"),
+        ("there is no look inside", u.whereabouts(None, 1, 5001, once, 0), "WHERE they were lost is not known"),
         ("send took none, and the ring has one", ask(refused, 0, [(ip, 2.0)]), "WHERE they were lost is not known"),
         ("each send was refused", ask(refused, 0, [(other, 2.0)]), "LOST in the machine: it refused each send"),
         ("each send was refused, and one frame is not known", ask(refused, 0, [(b"", 2.0)]), "LOST in the machine: it refused each send"),
-        ("each send was refused, and the ring was never seen", u.whereabouts(None, 1, 5001, refused, 0), "LOST in the machine: it refused each send"),
+        ("each send was refused, and there is no look inside", u.whereabouts(None, 1, 5001, refused, 0), "LOST in the machine: it refused each send"),
         ("send was never called", ask("", 0, [(other, 2.0)]), "LOST in the machine: it never called send"),
         ("send took a part of one, and what is in the ring is not known", ask("1000", 0, [(b"", 2.0)]), "WHERE they were lost is not known"),
         ("send took one, and all in the ring is known, and other", ask(once, 0, [(other, 2.0)]), "LOST in the machine: send took them"),
@@ -199,7 +299,9 @@ def check(u, say=print, seeds=30):
         row(f"{seeds} worlds of 203 frames, {name}, in any order: each is there once, taken if it was, and what it was or not known", not wrong, wrong or f"{known:.0%} known, {holes} with a hole")
         if name == "slow":
             row("and no hole is said to be there, and most are known", not holes and known > 0.8)
-    for name, good, said in told(u):
+    missed = gone(u, seeds)
+    row(f"{seeds} worlds whose ring is gone for one look, from any moment on: a hole is said to be there", not missed, missed or "")
+    for name, good, said in sight(u) + told(u):
         row(name, good, "" if good else said)
     return ok
 
@@ -208,13 +310,16 @@ def check(u, say=print, seeds=30):
 CONTROLS = (
     ("the counts are read the other way round, and whether they fit is not looked at", '''                used = struct.unpack("<H", self.at(rings + 4098, 2))[0]
                 put = struct.unpack("<H", self.at(rings + 2050, 2))[0]
-                if (put - used) % 65536 > 128:                                  # the driver began the ring anew in between: the next look has both
+                if (put - used) % 65536 > 128:                                  # the driver began the ring anew in between, and the next look may not show it
 ''', '''                put = struct.unpack("<H", self.at(rings + 2050, 2))[0]
                 used = struct.unpack("<H", self.at(rings + 4098, 2))[0]
                 if False:
 '''),
     ("the next look does not count", "for e, has in self.fresh.get(vm, []):", "for e, has in []:"),
     ("a frame whose place was used again is what is there then", "if (e, has) in maybe and any(", "if False and any("),
+    ("a ring that is gone leaves no hole", "if (vm, which) in self.seen:", "if False:"),
+    ("counts that do not fit leave no hole", 'self.hole(vm, "the counts of a ring did not fit")', "pass"),
+    ("a look counts for a machine whose ring it did not read", "read = lambda: self.good.get(vm, 0) >= good + 2", "read = lambda: True"),
     ("what is not known does not count", "        elif unsure:\n", "        elif False:\n"),
 )
 
@@ -226,10 +331,15 @@ def main():
     text = open(a.tool or TOOL).read()
     print("== What net-uplink.py says of a machine's frames ==")
     ok = check(tool(text))
-    for name, old, new in () if a.tool else CONTROLS:
+
+    def control(c):
+        name, old, new = c
         assert text.count(old) == 1, name
         said = []
-        seen = not check(tool(text.replace(old, new)), said.append, 8)
+        return name, not check(tool(text.replace(old, new)), said.append, 8), said
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:                      # most of their time they wait for a look that does not come
+        seen_all = list(pool.map(control, () if a.tool else CONTROLS))
+    for name, seen, said in seen_all:
         ok = ok and seen
         print(("  [ok]      " if seen else "  [WRONG]   ") + f"seen, if {name}: {sum('WRONG' in s for s in said)} wrong")
     print("test-net-uplink.py: " + ("all as it should be" if ok else "something is WRONG"))
