@@ -4392,6 +4392,8 @@ rv_net ¦ n2-wire-is-machine-0 ¦     let v = verdict(&wires.graph, UPLINK, &f);
 rv_net ¦ n2-wire-refused-goes-on ¦             wires.wire_refused += 1;⏎        }⏎        return true; ¦             wires.wire_refused += 1;⏎        }
 # Frames go in and out over the uplink while the way is not open yet.
 rv_net ¦ n2-wire-in-while-shut ¦     wires.way.stage == WAY_OPEN && same_port(&wires.way.wanted, &wires.graph.uplink)⏎} ¦     wires.way.stage != WAY_SHUT && same_port(&wires.way.wanted, &wires.graph.uplink)⏎}
+# What comes over the wire is taken in for the graph's uplink whatever stage its way is at, also while it is shut.
+rv_net ¦ w5-wire-opens-itself ¦     if !goes_through(wires) {⏎        return false;⏎    }⏎    let len = nic_take_wide( ¦     let was = wires.way.stage;⏎    wires.way.stage = WAY_OPEN;⏎    if !goes_through(wires) {⏎        wires.way.stage = was;⏎        return false;⏎    }⏎    wires.way.stage = was;⏎    let len = nic_take_wide(
 # The way counts as open for another uplink than the graph's.
 rv_net ¦ n2-through-any-uplink ¦     wires.way.stage == WAY_OPEN && same_port(&wires.way.wanted, &wires.graph.uplink) ¦     wires.way.stage == WAY_OPEN
 # A way in doubt opens as soon as there is a link.
