@@ -93,6 +93,9 @@ class Host:
             if not got: return
             if time.monotonic() - at > 0.2: held = b""         # half a question that a copy did not end
             held, at = held + got, time.monotonic()
+            # A helper has one question open. If more are here, this program was late, and it gave the earlier ones up after 0.5 s:
+            # an answer to those would be taken for the next question's, and each later one too. (CPUID cannot be late like that.)
+            if len(held) >= 16: held = held[(len(held) // 8 - 1) * 8:]
             while len(held) >= 8:
                 (leaf, n), held = struct.unpack("<II", held[:8]), held[8:]
                 if leaf != LEAF: held = b""; break
@@ -487,7 +490,9 @@ def case(out, name, kind, how, change=(), cloud=False, common=None):
         if how == "cold":
             a.do("sync"); time.sleep(0.5); a.end(out); ms.remove(a); lan.ports.clear()
             copy = f"{d}/two.qcow2"; shutil.copy(disk, copy); two = new(1); two.stable = 777; p2 = plug(two, "open", 1)
-            b = Machine(d, "cold", two, f"{d}/p1", initrd, copy, seed, cloud); ms.append(b); b.login(); b.talk(*peers(1)); time.sleep(6); now = keep(b, "after its own start")
+            b = Machine(d, "cold", two, f"{d}/p1", initrd, copy, seed, cloud); ms.append(b); b.login(); b.talk(*peers(1)); t = time.monotonic()
+            while "this is machine" not in log(b) and time.monotonic() - t < 120: time.sleep(0.3)
+            time.sleep(3); now = keep(b, "after its own start")
             ok("the disk's copy is another machine at its first start: card, name, machine ID and address", now["name"] != before["name"] and now["machine"] != before["machine"] and not set(now["four"]) & set(before["four"]) and now["four"], [now["name"], now["four"]])
             ok("only its own card's address came to the wire", set(p2.wire) == {two.mac}, dict(p2.wire)); ok("it talks to the station", lan.of(now["name"][0])); return res, notes
 
@@ -558,8 +563,10 @@ def case(out, name, kind, how, change=(), cloud=False, common=None):
                 ok("the owner was asked, and the server offered the same address again", lan.asked >= 1 and lan.declined >= 1, [lan.asked, lan.declined])
                 if how == "freed": lan.answers = 0; quiet = time.monotonic()
                 p2.state = "handoff"; had = []; since = time.monotonic()
-                while time.monotonic() - since < 25: had += keep(b, "while it tries again")["four"]; time.sleep(1)
-                text = log(b); about.append("the helper's log:\n" + text); ok("nor at any later try", not had and text.count("declined") > 1, [had, text.count("declined")])
+                while time.monotonic() - since < 25 or log(b).count("declined") < 2 and time.monotonic() - since < 90: had += keep(b, "while it tries again")["four"]; time.sleep(1)
+                text = log(b); about.append("the helper's log:\n" + text)
+                if text.count("declined") < 2: about.append("it did not try again:\n" + b.do("for p in $(ls /proc | grep '^[0-9]'); do c=$(tr '\\0' ' ' < /proc/$p/cmdline 2> /dev/null); case $c in *clone-id*|*cpuid*|*stty*) echo $p $c; grep State /proc/$p/status; cat /proc/$p/wchan /proc/$p/syscall; echo; cat /proc/$p/stack;; esac; done") + f"the host: {b.host.now.status} {b.host.now.challenge} turns {b.host.turns}, {len(b.host.said)} said, thread {b.host.t.is_alive()}")
+                ok("nor at any later try", not had and text.count("declined") > 1, [had, text.count("declined")])
                 if how == "freed":
                     # But one that nobody answered for in a minute is.
                     while time.monotonic() - quiet < 100 and not had: had = keep(b, "later")["four"]; time.sleep(1)
