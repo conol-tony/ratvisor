@@ -6,7 +6,7 @@ mod Turns ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
 from Rattle.rv_area.specs use Medium, Token
-from Rattle.rv_shell.specs use Alone, Branched, Cancelled, Entered, Fresh, GoesFrom, GoesOn, HasState, JobKnows, Known, Loads, OfLoad, Ready, SameTask, Turn, Whole, at_phase, next_phase, owner_of
+from Rattle.rv_shell.specs use Alone, Branched, Cancelled, DiskIs, Entered, Fresh, GoesFrom, GoesOn, HasState, JobKnows, Known, Loads, OfLoad, OnBranch, OwnDisk, Ready, SameTask, Turn, Whole, at_phase, next_phase, owner_of
 from Rattle.rv_shell.types use Job, Shell, Task, Vms
 from Rattle.rv_volumes.specs use Unnamed
 from Rattle.rv_area.types use Volumes
@@ -24,17 +24,37 @@ Between b c = ((c.job ≡ b.job) ⊎ Cancelled b.job c.job) × (c.task ≡ recor
   × (owner_of c.vms c.job.target ≡ c.job.target_owner → owner_of b.vms b.job.target ≡ b.job.target_owner)
   × (c.task.why ≡ 0 → b.task.why ≡ 0)
 
--- The volume that a restore's machine gets was made in an earlier turn `k`: nothing referred to it before, and its ID is the one that the task has.
-abbrev pub MadeBy : (ℕ → Volumes Token Medium) → (ℕ → Volumes Token Medium) → ℕ → ℕ → Type 0
-MadeBy before after n id = (k : ℕ) × (k < n) × (vol : ℕ) × Unnamed (before k).work.old.graph vol × (get_or (after k).work.old.graph 12 0 ≡ 1)
-  × (get_or (after k).work.old.graph 24 0 ≡ vol + 1) × (id ≡ get_or (after k).work.old.graph 27 0)
+-- The inventory has it as the volume that is just made.
+abbrev pub Pending : Volumes Token Medium → ℕ → ℕ → Type 0
+Pending v vol id = (get_or v.work.old.graph 12 0 ≡ 1) × (get_or v.work.old.graph 24 0 ≡ vol + 1) × (id ≡ get_or v.work.old.graph 27 0)
+
+-- The job was blocked before turn `j`, or had tried to publish what it is for: then the drive may have it already, and the inventory is what the drive has.
+abbrev pub Again : (ℕ → Shell) → ℕ → Type 0
+Again start j = ((start j).job.phase ≡ 12) ⊎ (at_phase (start j).job ≡ 6)
+
+-- Until it is published: a volume that nothing referred to was made in turn `k`, and the inventory still has it as that, or was read again since.
+abbrev Held : (ℕ → Shell) → (ℕ → Volumes Token Medium) → (ℕ → Volumes Token Medium) → ℕ → Shell → Type 0
+Held start before after n a = (k : ℕ) × (k < n) × (vol : ℕ) × Unnamed (before k).work.old.graph vol × Pending (after k) vol a.task.plan.id
+  × (Pending (before n) vol a.task.plan.id ⊎ (a.job.phase ≡ 12) ⊎ (j : ℕ) × (k < j) × (j < n) × Again start j)
+
+-- **The disk of a restore's machine is the volume that this very job made for it**: in turn `k`, when nothing referred to it, with the ID that the machine's disk has; and the turn
+-- `m` after that, by which the drive had the machine as one that runs, made the volume with that number its disk. If the drive had gone away before, then the inventory
+-- was read again from it, which may have the machine already: there it is the volume that has that ID, and is then the one that was just made.
+abbrev pub Placed : (ℕ → Shell) → (ℕ → Volumes Token Medium) → (ℕ → Volumes Token Medium) → ℕ → Task → Type 0
+Placed start before after n task = (k : ℕ) × (m : ℕ) × (k < m) × (m < n) × (vol : ℕ) × Unnamed (before k).work.old.graph vol × Pending (after k) vol task.plan.id
+  × (DiskIs (after m).work.old.graph (task.plan.slot % 64) vol
+      ⊎ (j : ℕ) × (k < j) × (j ≤ m) × Again start j × OnBranch (before m).work.old.graph (after m).work.old.graph task)
 
 -- What holds before each turn.
-abbrev Before : (ℕ → ℕ) → (ℕ → Volumes Token Medium) → (ℕ → Volumes Token Medium) → Shell → ℕ → Shell → Type 0
-Before s before after first n a = JobKnows s a.vms a.job a.task × (a.job.kind ≡ first.job.kind)
-  × (a.task.image.id ≡ first.task.image.id) × (a.task.plan.slot ≡ first.task.plan.slot) × (a.task.plan.from ≡ first.task.plan.from)
+abbrev Before : (ℕ → ℕ) → (ℕ → Shell) → (ℕ → Volumes Token Medium) → (ℕ → Volumes Token Medium) → ℕ → Shell → Type 0
+Before s start before after n a = JobKnows s a.vms a.job a.task × (a.job.kind ≡ (start 0).job.kind)
+  × (a.task.image.id ≡ (start 0).task.image.id) × (a.task.plan.slot ≡ (start 0).task.plan.slot) × (a.task.plan.from ≡ (start 0).task.plan.from)
   × (at_phase a.job ≢ 2) × (at_phase a.job ≢ 3)
-  × (a.job.kind ≡ 3 → a.task.plan.from < 128 → a.task.why ≡ 0 → 4 ≤ at_phase a.job → at_phase a.job ≤ 10 → MadeBy before after n a.task.plan.id)
+  × (a.job.kind ≡ 3 → a.task.plan.from < 128 → a.task.why ≡ 0 → 4 ≤ at_phase a.job → at_phase a.job ≤ 6 → Held start before after n a)
+  × (a.job.kind ≡ 3 → a.task.plan.from < 128 → a.task.why ≡ 0 → 7 ≤ at_phase a.job → at_phase a.job ≤ 10 → Placed start before after n a.task)
+  × (a.job.kind ≡ 2 → a.task.kind ≡ 2 → a.task.image.own ≡ true → ((i : ℕ) → i < n → get_or (before i).work.old.graph 12 0 ≢ 1)
+      → (a.task.plan.id ≡ (start 0).task.plan.id) × (a.task.plan.machine ≡ (start 0).task.plan.machine))
+  × (a.task.image.own ≡ (start 0).task.image.own) × (a.task.kind ≡ (start 0).task.kind)
 
 fresh_knows : (s : ℕ → ℕ) (v : Vms) (job : Job) (task : Task) → Loading job → Fresh job task → JobKnows s v job task
 unfolding JobKnows Ready Known Loads
@@ -88,11 +108,39 @@ between_at b c is low = elim is.0 [
       let half : (b.job.phase ≡ 12) ⊎ (b.job.phase ≢ 12) = omega in
       elim half [ | inl blocked ↦ absurd (grind (back.3.1 blocked, low)) | inr on ↦ absurd (grind (back.3.0 on, low)) ] ]
 
+blocked_or : (job : Job) → (job.phase ≡ 12) ⊎ (job.phase ≡ at_phase job)
+blocked_or job = grind
+
+early_or : (job : Job) → 4 ≤ at_phase job → at_phase job ≤ 6 → ((job.phase ≡ 4) ⊎ (job.phase ≡ 5)) ⊎ (job.phase ≡ 12) ⊎ (at_phase job ≡ 6)
+early_or job low high = grind
+
+up_to : (kind p : ℕ) → (kind ≡ 2) ⊎ (kind ≡ 3) → 1 ≤ p → 4 ≤ next_phase kind p → next_phase kind p ≤ 6 → p ≤ 6
+up_to kind p is some low high = elim is [
+  | inl k ↦ (let at = ap (λ (n : ℕ). next_phase n p) k in let two : 4 ≤ next_phase 2 p → next_phase 2 p ≤ 6 → p ≤ 6 = grind in two (omega (at, low)) (omega (at, high)))
+  | inr k ↦ (let at = ap (λ (n : ℕ). next_phase n p) k in let three : 4 ≤ next_phase 3 p → next_phase 3 p ≤ 6 → p ≤ 6 = grind in three (omega (at, low)) (omega (at, high))) ]
+
+from_six : (kind p : ℕ) → (kind ≡ 2) ⊎ (kind ≡ 3) → 7 ≤ next_phase kind p → (p ≡ 6) ⊎ (7 ≤ p)
+from_six kind p is low = elim is [
+  | inl k ↦ (let at = ap (λ (n : ℕ). next_phase n p) k in let two : 7 ≤ next_phase 2 p → (p ≡ 6) ⊎ (7 ≤ p) = grind in two (omega (at, low)))
+  | inr k ↦ (let at = ap (λ (n : ℕ). next_phase n p) k in let three : 7 ≤ next_phase 3 p → (p ≡ 6) ⊎ (7 ≤ p) = grind in three (omega (at, low))) ]
+
+placed_like : (start : ℕ → Shell) (before after : ℕ → Volumes Token Medium) (n : ℕ) (old new : Task) → new.plan.id ≡ old.plan.id → new.plan.slot ≡ old.plan.slot → new.plan.from ≡ old.plan.from
+    → Placed start before after n old → Placed start before after n new
+placed_like start before after n old new id slot root was =
+    (was.0, was.1, was.2, was.3, was.4, was.5, (was.6.0, was.6.1, id ∙ was.6.2),
+      elim was.7 [
+      | inl disk ↦ inl (subst (λ (p : ℕ). DiskIs (after was.1).work.old.graph (p % 64) was.4) (sym slot) disk)
+      | inr again ↦ inr (again.0, again.1, again.2, again.3, (λ from_ vol one two three.
+          subst (λ (p : ℕ). DiskIs (after was.1).work.old.graph (p % 64) vol) (sym slot) (again.4 (omega (from_, root)) vol one two (sym id ∙ three)))) ])
+
 -- **One more turn.**
-one_more : (s : ℕ → ℕ) (before after : ℕ → Volumes Token Medium) (first a b c : Shell) (n : ℕ) → Loading a.job → Loading c.job
-    → HasState (before n) a.task.image.id s → Before s before after first n a → Turn a (before n) b (after n) → Between b c → Before s before after first (suc n) c
+one_more : (s : ℕ → ℕ) (start : ℕ → Shell) (before after : ℕ → Volumes Token Medium) (b : Shell) (n : ℕ) → Loading (start n).job → Loading (start (suc n)).job
+    → HasState (before n) (start n).task.image.id s → Before s start before after n (start n) → Turn (start n) (before n) b (after n) → Between b (start (suc n))
+    → (before (suc n)).work.old.graph ≡ (after n).work.old.graph → Before s start before after (suc n) (start (suc n))
 unfolding Turn
-one_more s before after first a b c n kinds goes_ has is turn between =
+one_more s start before after b n kinds goes_ has is turn between stays_ =
+    let a = start n in
+    let c = start (suc n) in
     let task : SameTask (at_phase a.job) a.task c.task = subst (λ (t : Task). SameTask (at_phase a.job) a.task t) (sym between.1) turn.1 in
     let from_ = turn.2 in
     let kind_ : c.job.kind ≡ b.job.kind = elim between.0 [ | inl same ↦ ap (λ (j : Job). j.kind) same | inr back ↦ back.2 ] in
@@ -105,6 +153,8 @@ one_more s before after first a b c n kinds goes_ has is turn between =
         | inr up ↦ inr (up.0, up.1, same ∙ grind (up, low, same, follows a.job.kind a.job.phase kinds), up.2) ] in
     let at_low : a.job.phase < 11 → at_phase a.job ≡ a.job.phase = λ low. grind (low) in
     let next = follows a.job.kind a.job.phase kinds in
+    let id_ : at_phase a.job ≢ 1 → c.task.plan.id ≡ a.task.plan.id = task.4 in
+    let own : c.task.image.own ≡ a.task.image.own = task.5 in
     ( between_knows s b c between (turn.0 s has is.0), kind ∙ is.1, task.1 ∙ is.2, task.2 ∙ is.3, task.3 ∙ is.4,
       (λ two. elim (step (omega (two)) (omega (two))) [ | inl same ↦ is.5 (sym same ∙ two) | inr up ↦ next.0 (sym up.2 ∙ two) ]),
       (λ three. elim (step (omega (three)) (omega (three))) [
@@ -112,49 +162,107 @@ one_more s before after first a b c n kinds goes_ has is turn between =
       (λ restore root none low high.
         let restore_ : a.job.kind ≡ 3 = sym kind ∙ restore in
         let none_ : b.task.why ≡ 0 = between.3 none in
-        let before_ : 4 ≤ at_phase a.job → at_phase a.job ≤ 10 → MadeBy before after (suc n) c.task.plan.id = λ l h.
+        let phase_ : (c.job.phase ≡ 12) ⊎ (c.job.phase ≡ at_phase c.job) = blocked_or c.job in
+        let same_job = between_at b c between (omega (high)) in
+        let kept : ((a.job.phase ≡ 4) ⊎ (a.job.phase ≡ 5)) → (vol : ℕ) → Pending (before n) vol a.task.plan.id → (Pending (before (suc n)) vol a.task.plan.id) ⊎ (c.job.phase ≡ 12) = λ early vol pend.
+            elim phase_ [
+            | inl blocked ↦ inr blocked
+            | inr on ↦
+                let at_b : b.job.phase ≡ at_phase c.job = sym (ap (λ (j : Job). j.phase) same_job) ∙ on in
+                inl (subst (λ (g : List ℕ). (get_or g 12 0 ≡ 1) × (get_or g 24 0 ≡ vol + 1) × (a.task.plan.id ≡ get_or g 27 0))
+                  (sym (stays_ ∙ turn.6 early (omega (at_b, low)) (omega (at_b, high)) none_)) pend) ] in
+        let before_ : 4 ≤ at_phase a.job → at_phase a.job ≤ 6 → Held start before after (suc n) c = λ l h.
             let was = is.7 restore_ (omega (root, task.3)) (from_.1 none_) l h in
-            let same : c.task.plan.id ≡ a.task.plan.id = task.4 (omega (l)) in
-            (was.0, omega (was.1), was.2, was.3, was.4, was.5, same ∙ was.6) in
-        elim (step high (omega (low))) [
+            let same : c.task.plan.id ≡ a.task.plan.id = id_ (omega (l)) in
+            let further : ((k : ℕ) × (k < suc n) × (vol : ℕ) × Unnamed (before k).work.old.graph vol × Pending (after k) vol a.task.plan.id
+                  × (Pending (before (suc n)) vol a.task.plan.id ⊎ (c.job.phase ≡ 12) ⊎ (j : ℕ) × (k < j) × (j < suc n) × Again start j)) =
+                (was.0, omega (was.1), was.2, was.3, was.4,
+                  elim was.5 [
+                  | inl pend ↦
+                      let which : ((a.job.phase ≡ 4) ⊎ (a.job.phase ≡ 5)) ⊎ (a.job.phase ≡ 12) ⊎ (at_phase a.job ≡ 6) = early_or a.job l h in
+                      elim which [
+                      | inl early ↦ elim (kept early was.2 pend) [ | inl still ↦ inl still | inr blocked ↦ inr (inl blocked) ]
+                      | inr late ↦ inr (inr (n, was.1, omega, late)) ]
+                  | inr (inl blocked) ↦ inr (inr (n, was.1, omega, inl blocked))
+                  | inr (inr again) ↦ inr (inr (again.0, again.1, omega (again.2), again.3)) ]) in
+            subst (λ (id : ℕ). (k : ℕ) × (k < suc n) × (vol : ℕ) × Unnamed (before k).work.old.graph vol × Pending (after k) vol id
+                × (Pending (before (suc n)) vol id ⊎ (c.job.phase ≡ 12) ⊎ (j : ℕ) × (k < j) × (j < suc n) × Again start j)) (sym same) further in
+        elim (step (omega (high)) (omega (low))) [
         | inl same ↦ before_ (omega (same, low)) (omega (same, high))
         | inr up ↦ elim (next.2 (omega (up.2, low))) [
           | inl one ↦
               let made = turn.3 one.0 (up.3 ∙ one.1) restore_ none_ (omega (root, ap (λ (t : Task). t.plan.from) between.1)) in
-              (n, omega, made.0, made.1, made.2, made.3, ap (λ (t : Task). t.plan.id) between.1 ∙ made.4)
+              let id : c.task.plan.id ≡ b.task.plan.id = ap (λ (t : Task). t.plan.id) between.1 in
+              (n, omega, made.0, made.1, (made.2, made.3, id ∙ made.4),
+                inl (subst (λ (g : List ℕ). (get_or g 12 0 ≡ 1) × (get_or g 24 0 ≡ made.0 + 1) × (c.task.plan.id ≡ get_or g 27 0)) (sym stays_) (made.2, made.3, id ∙ made.4)))
           | inr three ↦
               let on = at_low up.1 in
               let not_ : a.job.phase ≢ 3 = λ is3. is.6 (on ∙ is3) in
-              before_ (omega (on, three, not_)) (omega (on, up.1)) ] ]) )
+              before_ (omega (on, three, not_)) (omega (on, up_to a.job.kind a.job.phase kinds up.0 (omega (up.2, low)) (omega (up.2, high)))) ] ]),
+      (λ restore root none low high.
+        let restore_ : a.job.kind ≡ 3 = sym kind ∙ restore in
+        let none_ : b.task.why ≡ 0 = between.3 none in
+        let root_ : a.task.plan.from < 128 = omega (root, task.3) in
+        let far : at_phase a.job ≢ 1 → Placed start before after (suc n) a.task → Placed start before after (suc n) c.task = λ not_ was.
+            placed_like start before after (suc n) a.task c.task (id_ not_) task.2 task.3 was in
+        elim (step high (omega (low))) [
+        | inl same ↦
+            let was = is.8 restore_ root_ (from_.1 none_) (omega (same, low)) (omega (same, high)) in
+            far (omega (same, low)) (was.0, was.1, was.2, omega (was.3), was.4, was.5, was.6, was.7)
+        | inr up ↦
+            let on = at_low up.1 in
+            let half : (a.job.phase ≡ 6) ⊎ (7 ≤ a.job.phase) = from_six a.job.kind a.job.phase kinds (omega (up.2, low)) in
+            elim half [
+            | inr past ↦
+                let was = is.8 restore_ root_ (from_.1 none_) (omega (on, past)) (omega (on, up.1)) in
+                far (omega (on, past)) (was.0, was.1, was.2, omega (was.3), was.4, was.5, was.6, was.7)
+            | inl six ↦
+                let was = is.7 restore_ root_ (from_.1 none_) (omega (on, six)) (omega (on, six)) in
+                let branch = turn.7 six (omega (up.2, up.3, low)) (omega (up.2, up.3, high)) restore_ none_ in
+                far (omega (on, six)) (was.0, n, was.1, omega, was.2, was.3, was.4,
+                  elim was.5 [
+                  | inl pend ↦ inl (branch root_ was.2 pend.0 pend.1 pend.2)
+                  | inr (inl blocked) ↦ absurd (omega (blocked, six))
+                  | inr (inr again) ↦ inr (again.0, again.1, omega (again.2), again.3, branch) ]) ] ]),
+      (λ resume two mine free.
+        let was = is.9 (sym kind ∙ resume) (sym task.0 ∙ two) (sym own ∙ mine) (λ i lt. free i (omega (lt))) in
+        let settled : c.task.plan.machine ≡ a.task.plan.machine = task.6 (inr (inr (sym task.0 ∙ two, sym own ∙ mine))) in
+        ( ap (λ (t : Task). t.plan.id) between.1 ∙ turn.5 (sym kind ∙ resume) (free n omega) ∙ was.0, settled ∙ was.1 )),
+      own ∙ is.10, task.0 ∙ is.11 )
 
 all_turns : (s : ℕ → ℕ) (start end : ℕ → Shell) (before after : ℕ → Volumes Token Medium) (n : ℕ)
     → Fresh (start 0).job (start 0).task → ((i : ℕ) → i ≤ n → Loading (start i).job)
     → ((i : ℕ) → i ≤ n → HasState (before i) (start 0).task.image.id s)
     → ((i : ℕ) → i < n → Turn (start i) (before i) (end i) (after i)) → ((i : ℕ) → i < n → Between (end i) (start (suc i)))
-    → Before s before after (start 0) n (start n)
-all_turns s start end before after zero fresh kinds has turns between =
+    → ((i : ℕ) → i < n → (before (suc i)).work.old.graph ≡ (after i).work.old.graph) → Before s start before after n (start n)
+all_turns s start end before after zero fresh kinds has turns between stays_ =
     ( fresh_knows s (start 0).vms (start 0).job (start 0).task (kinds 0 omega) fresh, refl, refl, refl, refl, grind (fresh), grind (fresh),
-      (λ _ _ _ low _. absurd (grind (fresh, low))) )
-all_turns s start end before after (suc n) fresh kinds has turns between =
-    let had = all_turns s start end before after n fresh (λ i low. kinds i (omega (low))) (λ i low. has i (omega (low))) (λ i low. turns i (omega (low))) (λ i low. between i (omega (low))) in
-    one_more s before after (start 0) (start n) (end n) (start (suc n)) n (kinds n omega) (kinds (suc n) omega)
-      (subst (λ (id : ℕ). HasState (before n) id s) (sym had.2) (has n omega)) had (turns n omega) (between n omega)
+      (λ _ _ _ low _. absurd (grind (fresh, low))), (λ _ _ _ low _. absurd (grind (fresh, low))), (λ _ _ _ _. (refl, refl)), refl, refl )
+all_turns s start end before after (suc n) fresh kinds has turns between stays_ =
+    let had = all_turns s start end before after n fresh (λ i low. kinds i (omega (low))) (λ i low. has i (omega (low))) (λ i low. turns i (omega (low))) (λ i low. between i (omega (low))) (λ i low. stays_ i (omega (low))) in
+    one_more s start before after (end n) n (kinds n omega) (kinds (suc n) omega)
+      (subst (λ (id : ℕ). HasState (before n) id s) (sym had.2) (has n omega)) had (turns n omega) (between n omega) (stays_ n omega)
 
 -- **The machine of a resume or a restore comes to run in a turn only if all of its state, as its image has it, was read with the checksums of the header, to the last word;
 -- if the root that its disk is a branch of is the one that this header names; if the drive had it by then as one that goes on, with the image of a resume used up; and
--- if the disk that the drive had for it has the ID of a volume that this very job made in an earlier turn, and that nothing referred to before.**
--- The state `s` is what the image has: that it stays as it is until then is said here (`has`), for each turn.
+-- if it is the machine that it is to be, with the disk that it is to have.** The inventory's row has the numbers that the task has (`GoesOn`). For a resume these are the ones
+-- that it was admitted with, which were those of the row then (`Resumes`): no volume is just made meanwhile (`free`). For a restore the disk is the volume that this very job
+-- made in an earlier turn, when nothing referred to it, and that it published as the disk of this very place (`Placed`).
+-- The state `s` is what the image has: that it stays as it is until then is said here (`has`), for each turn; and so is that nobody else changes the inventory (`stays_`).
 pub entered_whole : (s : ℕ → ℕ) (start end : ℕ → Shell) (before after : ℕ → Volumes Token Medium) (n : ℕ)
     → Fresh (start 0).job (start 0).task → ((i : ℕ) → i ≤ n → Loading (start i).job)
     → ((i : ℕ) → i ≤ n → HasState (before i) (start 0).task.image.id s)
     → ((i : ℕ) → i ≤ n → Turn (start i) (before i) (end i) (after i)) → ((i : ℕ) → i < n → Between (end i) (start (suc i)))
+    → ((i : ℕ) → i < n → (before (suc i)).work.old.graph ≡ (after i).work.old.graph)
     → get_or (start n).vms.state ((start 0).task.plan.slot % 64) 0 ≢ 2 → get_or (end n).vms.state ((start 0).task.plan.slot % 64) 0 ≡ 2
     → Whole s (start n).task.image × (s 6 ≡ (start 0).task.plan.from) × ((start n).task.image.id ≡ (start 0).task.image.id) × ((start n).task.why ≡ 0)
       × ((before n).mounted ≡ true) × GoesOn (before n).work.old.graph (start n).task
-      × ((start 0).job.kind ≡ 3 → (start 0).task.plan.from < 128 → MadeBy before after n (start n).task.plan.id)
+      × ((start 0).job.kind ≡ 3 → (start 0).task.plan.from < 128 → Placed start before after n (start n).task)
+      × ((start 0).job.kind ≡ 2 → (start 0).task.kind ≡ 2 → (start 0).task.image.own ≡ true → ((i : ℕ) → i < n → get_or (before i).work.old.graph 12 0 ≢ 1)
+          → ((start n).task.plan.id ≡ (start 0).task.plan.id) × ((start n).task.plan.machine ≡ (start 0).task.plan.machine))
 unfolding Turn JobKnows Ready Known Loads Entered
-entered_whole s start end before after n fresh kinds has turns between not_ comes =
-    let had = all_turns s start end before after n fresh kinds has (λ i low. turns i (omega (low))) between in
+entered_whole s start end before after n fresh kinds has turns between stays_ not_ comes =
+    let had = all_turns s start end before after n fresh kinds has (λ i low. turns i (omega (low))) between stays_ in
     let a = start n in
     let at = ap (λ (slot : ℕ). slot % 64) had.3 in
     let entry : ((before n).mounted ≡ true) × (a.task.why ≡ 0) × (at_phase a.job ≡ 9) × (owner_of a.vms a.job.target ≡ a.job.target_owner) × Entered a.job.kind (before n).work.old.graph a.task = elim ((turns n omega).4 (ap (λ (i : ℕ). get_or (end n).vms.state i 0) at ∙ comes)) [
@@ -171,4 +279,5 @@ entered_whole s start end before after n fresh kinds has turns between not_ come
     let goes : GoesOn (before n).work.old.graph a.task = elim entry.4 [
         | inl copy ↦ absurd (elim (kinds n omega) [ | inl two ↦ omega (two, copy.0) | inr three ↦ omega (three, copy.0) ]) | inr mine ↦ mine.1 ] in
     ( (nine.0.4 omega omega).0, nine.1 (inl omega) omega ∙ had.4, had.2, entry.1, entry.0, goes,
-      (λ restore root. had.7 (had.1 ∙ restore) (omega (root, had.4)) entry.1 (omega (entry.2)) (omega (entry.2))) )
+      (λ restore root. had.8 (had.1 ∙ restore) (omega (root, had.4)) entry.1 (omega (entry.2)) (omega (entry.2))),
+      (λ resume two mine free. had.9 (had.1 ∙ resume) (had.11 ∙ two) (had.10 ∙ mine) free) )

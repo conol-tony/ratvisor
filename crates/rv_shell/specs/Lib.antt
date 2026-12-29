@@ -18,7 +18,7 @@ from Rattle.rv_area.specs use Medium, Token, refers
 from Rattle.rv_area.types use Disks, Volumes
 from Rattle.rv_volumes.types use Change
 pub from Rattle.rv_volumes.specs use AllUsedBelow, Image, LowestFree, LowestNamed, Name, NameFree, NameOk, NameUsed, Valid, Written, make_name, name_of, no_name, same_name, valid_name
-from Rattle.rv_shell.types use Cand, Info, Job, Keys, Line, ReportStats, Sent, Shell, Task, Vms
+from Rattle.rv_shell.types use Cand, Info, Job, Keys, Line, Plan, ReportStats, Sent, Shell, Task, Vms
 from Rattle.rv_shell.types use Image as JobImage
 pub from Rattle.rv_vm.specs use Freed, SendsItsOwn, turn_of, Looked, open_places, card_mac, Ordered, PostsIn
 pub from Rv.Machine use WordsOnlyIn
@@ -1935,6 +1935,15 @@ abbrev pub SameTask : ℕ → Task → Task → Type 0
 SameTask phase old new = (new.kind ≡ old.kind) × (new.image.id ≡ old.image.id) × (new.plan.slot ≡ old.plan.slot) × (new.plan.from ≡ old.plan.from)
   × (phase ≢ 1 → new.plan.id ≡ old.plan.id) × (new.image.own ≡ old.image.own) × ((phase ≢ 1) × (phase ≢ 6) ⊎ (phase ≢ 6) × (old.image.own ≡ true) ⊎ (old.kind ≡ 2) × (old.image.own ≡ true) → new.plan.machine ≡ old.plan.machine)
 
+-- A resume is of a machine that the inventory has as suspended in its place: it goes on as that very machine, with the disk that it has there.
+abbrev pub Resumes : List ℕ → Plan → JobImage → Type 0
+Resumes bank plan image = let at = 64 + plan.slot % 64 * 64 in
+  (get_or bank at 0 ≢ 0) × (get_or bank (at + 6) 0 ≡ 1) × (plan.machine ≡ get_or bank at 0) × (plan.id ≡ get_or bank (at + 9) 0) × (image.own ≡ true)
+
+-- The machine of a resume keeps the disk that it was admitted with, if no volume is just made (word 12), as none is for it.
+abbrev pub OwnDisk : ℕ → List ℕ → Task → Task → Type 0
+OwnDisk kind bank old new = kind ≡ 2 → get_or bank 12 0 ≢ 1 → new.plan.id ≡ old.plan.id
+
 -- What the first phase of a restore made, if the image has a volume: one that nothing referred to, which the draft has as its own (words 12 and 24) with the ID that the
 -- machine's disk is to have (word 27).
 abbrev pub Branched : List ℕ → List ℕ → Task → Type 0
@@ -2179,13 +2188,17 @@ CloneTurn a d b e was told tnew = GoesFrom a.job a.task b.job b.task
   × (6 ≤ a.job.phase → a.job.phase ≤ 10 → b.task.why ≡ 0 → owner_of a.vms a.job.target ≡ a.job.target_owner)
 
 -- **One turn of the job of a resume or a restore** (`job_step`), from the shell `a` and the inventory `d` to `b` and `e`: what it knows of its state, whatever that is, it
--- knows after it too; it is the task of the same image, place and root; its branch is one that nothing referred to; and its machine comes to run only as what the drive had.
+-- knows after it too; it is the task of the same image, place and root; its branch is one that nothing referred to, the inventory has it as that until it is published,
+-- and then it is the disk of the machine; one that goes on keeps its own disk; and its machine comes to run only as what the drive had.
 unfoldable pub Turn : Shell → Volumes Token Medium → Shell → Volumes Token Medium → Type 0
 Turn a d b e = ((s : ℕ → ℕ) → HasState d a.task.image.id s → JobKnows s a.vms a.job a.task → JobKnows s b.vms b.job b.task)
   × SameTask (at_phase a.job) a.task b.task × GoesFrom a.job a.task b.job b.task
   × (a.job.phase ≡ 1 → b.job.phase ≡ 4 → a.job.kind ≡ 3 → b.task.why ≡ 0 → Branched d.work.old.graph e.work.old.graph b.task)
   × (get_or b.vms.state (a.task.plan.slot % 64) 0 ≡ 2 → (get_or a.vms.state (a.task.plan.slot % 64) 0 ≡ 2)
       ⊎ (d.mounted ≡ true) × (a.task.why ≡ 0) × (at_phase a.job ≡ 9) × (owner_of a.vms a.job.target ≡ a.job.target_owner) × Entered a.job.kind d.work.old.graph a.task)
+  × OwnDisk a.job.kind d.work.old.graph a.task b.task
+  × ((a.job.phase ≡ 4) ⊎ (a.job.phase ≡ 5) → 1 ≤ b.job.phase → b.job.phase ≤ 6 → b.task.why ≡ 0 → e.work.old.graph ≡ d.work.old.graph)
+  × (a.job.phase ≡ 6 → 7 ≤ b.job.phase → b.job.phase ≤ 10 → a.job.kind ≡ 3 → b.task.why ≡ 0 → OnBranch d.work.old.graph e.work.old.graph a.task)
 
 -- **One turn of the job of a save**, from the shell `a` and the inventory `d` to `b` and `e`, on the processor `was`: whatever its state is, it knows after it that every
 -- checksum is right that it has, if it did before and the drive has there what this turn gave it; it is the save of the same machine, image and cut; one that is refused is

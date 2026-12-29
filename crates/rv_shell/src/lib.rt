@@ -6898,6 +6898,8 @@ fn load_first(hw: &mut Hw, config: &Config, layout: &Layout, trial: &mut Graph, 
     }
     ensures ends { (result ≢ 11) × (result ≢ 12) }
     ensures task { specs.SameTask 1 task.old task.new }
+    // A machine that goes on keeps the disk that it was admitted with: nothing is made for it.
+    ensures disk { specs.OwnDisk task.old.kind disks.old.volumes.work.old.graph task.old task.new }
 {
     if !disks.volumes.mounted {
         return LOST_DRIVE;
@@ -7333,6 +7335,7 @@ fn load_step(hw: &mut Hw, config: &Config, layout: &Layout, trial: &mut Graph, v
     ensures branch { phase ≡ 4 → result ≡ 0 → task.old.kind ≡ 3 → task.old.plan.from < 128 → specs.BuiltFrom disks.old.volumes disks.new.volumes 0 task.old.plan.from }
     // The task stays that of its image and its place, and from the second phase on also that of the volume that was made for it.
     ensures task { specs.SameTask phase task.old task.new }
+    ensures disk { specs.OwnDisk task.old.kind disks.old.volumes.work.old.graph task.old task.new }
     ensures keeps { (phase ≡ 4) ⊎ (phase ≡ 5) → disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph }
 {
     if phase == UNDOING || phase > PUBLISH && task.why != 0 {
@@ -7494,6 +7497,7 @@ fn any_step(hw: &mut Hw, config: &Config, layout: &Layout, trial: &mut Graph, vm
             ⊎ (disks.old.volumes.mounted ≡ true) × (task.old.why ≡ 0) × specs.SuspendedBy disks.old.volumes.work.old.graph (task.old.plan.slot % 64) task.old.image.id
     }
     ensures task { (job.old.kind ≡ 2) ⊎ (job.old.kind ≡ 3) → specs.SameTask phase task.old task.new }
+    ensures disk { task.old.kind ≡ job.old.kind → specs.OwnDisk job.old.kind disks.old.volumes.work.old.graph task.old task.new }
     ensures keeps { (job.old.kind ≡ 2) ⊎ (job.old.kind ≡ 3) → (phase ≡ 4) ⊎ (phase ≡ 5) → disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph }
     ensures made { phase ≡ 1 → result ≡ 0 → task.old.kind ≡ job.old.kind → job.old.kind ≡ 3 → specs.Branched disks.old.volumes.work.old.graph disks.new.volumes.work.old.graph task.new }
     ensures branched { phase ≡ 6 → result ≡ 0 → task.old.kind ≡ job.old.kind → job.old.kind ≡ 3 → task.old.why ≡ 0 → specs.OnBranch disks.old.volumes.work.old.graph disks.new.volumes.work.old.graph task.old }
@@ -7570,6 +7574,7 @@ fn fork_work(hw: &mut Hw, config: &Config, layout: &Layout, shell: &mut Shell, d
     }
     // It stays the task of its image, its place and its root, and once the first phase is over also of the volume that was made for it;
     ensures task { (shell.old.job.kind ≡ 2) ⊎ (shell.old.job.kind ≡ 3) → specs.SameTask (specs.at_phase shell.old.job) shell.old.task shell.new.task }
+    ensures disk { specs.OwnDisk shell.old.job.kind disks.old.volumes.work.old.graph shell.old.task shell.new.task }
     // which nothing referred to before,
     ensures made { shell.old.job.phase ≡ 1 → result ≡ 1 → shell.old.job.kind ≡ 3 → shell.new.task.why ≡ 0 → specs.Branched disks.old.volumes.work.old.graph disks.new.volumes.work.old.graph shell.new.task }
     ensures keeps { (shell.old.job.kind ≡ 2) ⊎ (shell.old.job.kind ≡ 3) → (shell.old.job.phase ≡ 4) ⊎ (shell.old.job.phase ≡ 5) → shell.new.task.why ≡ 0 → disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph }
@@ -8023,6 +8028,7 @@ fn job_does(hw: &mut Hw, config: &Config, layout: &Layout, shell: &mut Shell, di
     ensures there { (i : ℕ) → i < 64 → get_or shell.old.vms.state i 0 ≢ 0 → get_or shell.new.vms.state i 0 ≢ 0 }
     // It stays the task of its image, its place and its root, and once the first phase is over also of the volume that was made for it;
     ensures task { (shell.old.job.kind ≡ 2) ⊎ (shell.old.job.kind ≡ 3) → specs.SameTask (specs.at_phase shell.old.job) shell.old.task shell.new.task }
+    ensures disk { specs.OwnDisk shell.old.job.kind disks.old.volumes.work.old.graph shell.old.task shell.new.task }
     // which nothing referred to before,
     ensures made { shell.new.job.phase ≡ 1 → result ≡ 1 → shell.old.job.kind ≡ 3 → shell.new.task.why ≡ 0 → specs.Branched disks.old.volumes.work.old.graph disks.new.volumes.work.old.graph shell.new.task }
     ensures keeps { (shell.old.job.kind ≡ 2) ⊎ (shell.old.job.kind ≡ 3) → (shell.new.job.phase ≡ 4) ⊎ (shell.new.job.phase ≡ 5) → shell.new.task.why ≡ 0 → disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph }
@@ -8161,6 +8167,7 @@ pub fn job_step(hw: &mut Hw, config: &Config, layout: &Layout, shell: &mut Shell
     ensures connections { specs.StaysConnected shell.new.vms fours.old fours.new sixes.old sixes.new }
     // It stays the task of its image, its place and its root, and once the first phase is over also of the volume that was made for it;
     ensures task { (shell.old.job.kind ≡ 2) ⊎ (shell.old.job.kind ≡ 3) → specs.SameTask (specs.at_phase shell.old.job) shell.old.task shell.new.task }
+    ensures disk { specs.OwnDisk shell.old.job.kind disks.old.volumes.work.old.graph shell.old.task shell.new.task }
     // which nothing referred to before,
     ensures made { shell.old.job.phase ≡ 1 → shell.new.job.phase ≡ 4 → shell.old.job.kind ≡ 3 → shell.new.task.why ≡ 0 → specs.Branched disks.old.volumes.work.old.graph disks.new.volumes.work.old.graph shell.new.task }
     ensures keeps { (shell.old.job.kind ≡ 2) ⊎ (shell.old.job.kind ≡ 3) → (shell.old.job.phase ≡ 4) ⊎ (shell.old.job.phase ≡ 5) → 1 ≤ shell.new.job.phase → shell.new.job.phase ≤ 6 → shell.new.task.why ≡ 0 → disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph }
@@ -9219,6 +9226,9 @@ fn begin_job(hw: &mut Hw, shell: &mut Shell, kind: u64, source: u64, plan: Plan,
     ensures kind { (shell.new.job ≡ shell.old.job) ⊎ (shell.new.job.kind ≡ kind) }
     // One that brings a machine back begins with nothing of its state read, and with no other machine.
     ensures fresh { (shell.new.job ≡ shell.old.job) ⊎ ((kind ≡ 2) ⊎ (kind ≡ 3) → 64 ≤ source → specs.Fresh shell.new.job shell.new.task) }
+    // And so does a save: none of its state is made, and nothing is copied.
+    ensures saves { (shell.new.job ≡ shell.old.job) ⊎ (kind ≡ 1 → (shell.new.job.done ≡ 0) × (shell.new.job.cancel ≡ 0)) }
+    ensures its { (shell.new.job ≡ shell.old.job) ⊎ (shell.new.task.plan ≡ plan) × (shell.new.task.image ≡ image) }
 {
     let whose = if source < 64 { source + 1 } else { 0 };
     let target = if plan.slot < 64 && kind != JOB_SUSPEND { plan.slot + 1 } else { 0 };
@@ -9443,6 +9453,8 @@ fn take_image(bank: &Bank, at: u64, plan: &mut Plan, image: &mut Image)
 fn may_resume(hw: &mut Hw, vms: &Vms, disks: &Disks, bytes: &[u8; 96], start: usize, end: usize, plan: &mut Plan, image: &mut Image) -> u64
     requires { (start ≤ end) × (end ≤ 96) }
     ensures { hw.new ≡ hw.old }
+    // **The machine and the disk that go on are the ones that the inventory has in that place**, and it is not another machine.
+    ensures its { result ≡ 0 → specs.Resumes disks.now.volumes.work.old.graph plan.new image.new }
 {
     let bank = &disks.volumes.work.graph;
     let mut vm: u64 = 64;
@@ -9632,6 +9644,8 @@ fn look_at_images(hw: &mut Hw, vms: &Vms, graph: &Graph, disks: &mut Disks, byte
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
     ensures kind { (kind.old ≡ 0) → kind.new ≤ 8 }
     ensures live { (kind.old ≡ 0) → (kind.new ≢ 0) → (types.LIVE_SAVE ≡ true) × ((kind.new ≤ 3) ⊎ (kind.new ≡ 6)) }
+    ensures nothing { image.new.at ≡ image.old.at }
+    ensures resumes { (kind.old ≡ 0) → result ≡ 0 → kind.new ≡ 2 → specs.Resumes disks.new.volumes.work.old.graph plan.new image.new }
 {
     let end = word_end(bytes, len, word_start(bytes, len, 0));
     let end1 = word_end(bytes, len, word_start(bytes, len, end));
@@ -9729,6 +9743,13 @@ fn obey_drive(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks
     // **A build without the live clone begins none, and one without suspend begins no suspend, resume, restore or discard.**
     ensures off {
         (shell.new.job ≡ shell.old.job) ⊎ (shell.new.job.kind ≡ 4 → types.LIVE_FORK ≡ true) × ((shell.new.job.kind ≤ 3) ⊎ (shell.new.job.kind ≡ 6) → types.LIVE_SAVE ≡ true)
+    }
+    // What goes on is the machine and the disk that the inventory has in that place, with nothing read; and nothing of a save is made when it begins.
+    ensures resumes {
+        (shell.new.job ≡ shell.old.job) ⊎ (shell.new.job.kind ≡ 2 → specs.Fresh shell.new.job shell.new.task × specs.Resumes disks.new.volumes.work.old.graph shell.new.task.plan shell.new.task.image)
+    }
+    ensures saves {
+        (shell.new.job ≡ shell.old.job) ⊎ (shell.new.job.kind ≡ 1 → (shell.new.job.phase ≡ 1) × (shell.new.job.done ≡ 0) × (shell.new.job.cancel ≡ 0) × (shell.new.task.image.at ≡ 0))
     }
     ensures gone { specs.Disconnected shell.old.vms shell.new.vms fours.new sixes.new }
     ensures connections { cmd ≢ 47 → specs.StaysConnected shell.new.vms fours.old fours.new sixes.old sixes.new }
