@@ -62,11 +62,13 @@ ratvisor says on the screen and the serial port what came of it, before `ratviso
 | `microcode updated to …` | the update was loaded, and this is the revision that was read back afterwards |
 | `no microcode file, going on with the firmware's` | there is no `microcode.bin` |
 | `microcode.bin is there, but it is empty, too large, or cannot be read` | said by the loader; it goes on without |
+| `whether there is a microcode.bin cannot be found out: the disk gave an error` | the same; it does not look on other disks then |
 | `no good microcode for this processor in the file` | nothing in it has this signature and platform, or what has is damaged |
 | `microcode not updated, the file has only …` | the file's newest is not newer than what runs already. That is the usual case with a new firmware |
-| `the microcode file is damaged` | an update for this processor has a wrong checksum, or a header is no header: what comes after it is not read. A good update that was found is still loaded |
-| `the processor did not take microcode …` | it was loaded, but the revision that was read back is another one: the processor refused it. On a virtual machine's processor this is always so |
-| `processors with another microcode …` | so many processors run another revision than the bootstrap processor |
+| `the microcode file is damaged` | an update for this processor has a wrong checksum, or the file ends within an update, if only by a byte, or a header is no header: what comes after it is not read. A good update that was found is still loaded |
+| `the processor did not take microcode …` | it was loaded, but the bootstrap processor runs another revision at the end: it refused it. On a virtual machine's processor this is always so |
+| `loads that were not taken …` | after so many loads the processor still had another revision. If the lines above and below say nothing else, its core's other processor had more luck: all is well |
+| `processors with another microcode …` | so many processors run another revision than the bootstrap processor, after the last load of all |
 | `microcode not updated: not every processor came` | one of them refused to start, or did not come in time; nothing was loaded anywhere |
 | `microcode is only updated on Intel's processors` | see [AMD](#amd) |
 
@@ -82,14 +84,15 @@ it runs under a hypervisor, and a guest's own load has no effect.
 ## What it does
 
 1. The UEFI loader reads the file into memory. It looks on the disk that ratvisor came from, then on the others.
-2. Every processor reads its vendor, signature, platform and revision, before ratvisor looks at anything that an update could change, and before it turns VMX on.
+2. Every processor reads its vendor, signature, platform and revision, before the hypervisor's proved code reads anything of it, and before it turns VMX on. Only whether the processor has XSAVE, AVX2 and
+   the like, and how much room its registers need, was asked before: an update is assumed not to change that.
 3. If there is a file, all processors come together. Then one after the other has its turn, as Intel asks for processors that share a core. Each reads its revision anew, since the
    other one of its core may have changed it; asks which update it should have; loads it; and reads the revision again.
-4. When the last one is done, all go on.
+4. When the last one is done, each has a second turn, in which it only reads its revision: that of its core may have changed since its first. What ratvisor says is of these. Then all go on.
 
 An update is chosen only if
 
-- its header and loader versions are 1, its sizes are proper, and all of it is in the file;
+- its header and loader versions are 1, its sizes are proper, and all of it is in the file, to the last byte;
 - its signature is the processor's, and its flags name the processor's platform; or an entry of its table of further signatures has both, with a right checksum;
 - its checksum is right, and its table's;
 - it is newer than what the processor runs. Of several, the newest is taken. Revisions are signed numbers, as Intel defines them.
@@ -109,7 +112,8 @@ until ratvisor runs on such a processor. It would go beside `choose` in `rv_micr
 - Not tried on real hardware: that a processor takes the update, how long that takes, and that all processors come out of it well.
 - The firmware has run before, and goes on as a guest afterwards. An update that takes a feature away could surprise it. Intel's header may name the lowest revision from which an update should be loaded
   into a running system (its eleventh word); ratvisor does not look at it.
-- A system management interrupt or an NMI during a load is not guarded against.
+- A system management interrupt or an NMI during a load is not guarded against. Once all processors have come together nobody waits with a time limit: if one never comes back from its load, the PC
+  hangs before any guest runs. Switch it off, and take the file away.
 - After sleep (S3) the processors have the firmware's microcode again.
 - Whoever can write to the EFI partition can replace the file, but the processor takes only what Intel has signed. They can replace ratvisor as well.
 

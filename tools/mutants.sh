@@ -5504,6 +5504,26 @@ rv_microcode ¦ mc-others-alike ¦ if revisions[n as usize] != own { ¦ if revis
 ~rv_microcode ¦ mc-say-damaged ¦     if found.damaged != 0 { ¦     if found.damaged != 0 && what == NOT_THERE {
 # Outside the proofs: what is said goes to the serial port. Processors that differ are not mentioned. The compiled test catches this.
 ~rv_microcode ¦ mc-say-differ ¦         if differ != 0 { ¦         if differ > 512 {
+
+# ---- The file's end, and what is said after the last load (review of issue #17) ----
+# The words may be one more than the file has: a word that is only begun is given as a whole one.
+rv_microcode ¦ mc-word-begun ¦     if file.len() as u64 != bytes / 4 { ¦     if file.len() as u64 > bytes / 4 + 1 {
+# They may be any that are fewer: an update further on, which may be newer, is not looked at.
+rv_microcode ¦ mc-words-fewer ¦     if file.len() as u64 != bytes / 4 { ¦     if file.len() as u64 > bytes / 4 {
+# Words that are not the file's are refused, and nobody hears of it.
+rv_microcode ¦ mc-words-unsaid ¦ any: 0, damaged: 1 }; ¦ any: 0, damaged: 0 };
+# Bytes that are no whole word are left out, and nobody hears of it.
+rv_microcode ¦ mc-rest-unsaid ¦     if bytes % 4 != 0 {⏎        found.damaged = 1; ¦     if bytes % 4 != 0 {⏎        found.damaged = 0;
+# Not if it is one byte.
+rv_microcode ¦ mc-rest-of-one ¦     if bytes % 4 != 0 {⏎ ¦     if bytes % 4 > 1 {⏎
+# Every file is said to be damaged.
+rv_microcode ¦ mc-rest-always ¦     if bytes % 4 != 0 {⏎ ¦     if bytes % 4 != 4 {⏎
+# What comes whole before such a rest is not loaded.
+rv_microcode ¦ mc-rest-drops-all ¦     offset⏎} ¦     if bytes % 4 != 0 { 0 } else { offset }⏎}
+# Outside the proofs: what is said goes to the serial port. A file of less than one word is said not to be there. The compiled test catches this.
+~rv_microcode ¦ mc-say-no-file ¦ if bytes % 4 == 0 { bytes / 4 } else { bytes / 4 + 1 } ¦ if bytes % 4 == 0 { bytes / 4 } else { bytes / 4 }
+# Outside the proofs: what is said goes to the serial port. Loads that were not taken are not mentioned if there was only one. The compiled test catches this.
+~rv_microcode ¦ mc-say-refused ¦     if refused != 0 { ¦     if refused > 1 {
 MUTANTS
 }
 

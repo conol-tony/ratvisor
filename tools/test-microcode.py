@@ -73,7 +73,11 @@ def signed(r):
 
 
 def reference(f, signature, platform, revision):
-    """What rv_microcode_choose is to say: (the data's place or 0, the revision, the date, any, damaged). Written after the SDM, not after the crate."""
+    """What rv_microcode_choose is to say of a file, given as bytes or as words: (the data's place or 0, the revision, the date, any, damaged).
+    Written after the SDM, not after the crate. Bytes at the end that are no whole word are damage, and nothing else counts them."""
+    if isinstance(f, bytes):
+        got = reference(struct.unpack(f"<{len(f) // 4}I", f[:len(f) // 4 * 4]), signature, platform, revision)
+        return got if len(f) % 4 == 0 else (*got[:4], 1)
     at, best, damaged = 0, None, 0
     while at < len(f):
         h = f[at:at + 12]
@@ -128,7 +132,9 @@ class Code:
         assert libc.mprotect(ctypes.c_void_p(self.file + self.room), 4096, 0) == 0
         self.lead("hw_out8", lambda hw, port, value: self.said.append(value & 255) or 0 if port & 0xFFFF == 0x3F8 else 0)
         self.lead("hw_in8", lambda hw, port, _: 0x20)
-        self.lead("hw_index", lambda hw, _, __: 0)
+        # These find the processor's block by the stack pointer, and here that is Python's stack: what they would read may not even be mapped.
+        for name in ("hw_index", "hw_hold_serial", "hw_free_serial"):
+            self.lead(name, lambda hw, _, __: 0)
 
     def memory(self, size, where=None):
         got = self.libc.mmap(where, size, 7, 0x22 | (0x100000 if where else 0), -1, 0)
@@ -157,21 +163,24 @@ class Code:
 
     INTEL = (0x756E6547, 0x49656E69, 0x6C65746E)
 
-    def choose(self, words, signature, platform, revision, vendor=INTEL):
+    def choose(self, words, signature, platform, revision, vendor=INTEL, longs=None):
+        """`longs` is how many the assembly layer says there are, if that is not what it does say: the whole ones. What is after the file is 0, as it may be
+        in the firmware's memory."""
         raw = words if isinstance(words, bytes) else struct.pack(f"<{len(words)}I", *words)
-        at = self.file + self.room - len(raw)
+        at = self.file + self.room - (len(raw) + 3) // 4 * 4
+        ctypes.memset(self.file + self.room - 4, 0, 4)
         ctypes.memmove(at, raw, len(raw))
         seen = (ctypes.c_uint32 * 6)(*vendor, signature, platform, revision)
         found = (ctypes.c_uint32 * 4)(*[0xEEEEEEEE] * 4)
-        got = self.call("rv_microcode::rv_microcode_choose", at, len(raw) // 4, ctypes.addressof(seen), ctypes.addressof(found))
+        got = self.call("rv_microcode::rv_microcode_choose", at, len(raw) // 4 if longs is None else longs, len(raw), ctypes.addressof(seen), ctypes.addressof(found))
         return (got, *found)
 
-    def report(self, longs, came, signature, before, found, now, revisions, vendor=INTEL):
+    def report(self, size, came, signature, before, found, now, revisions, vendor=INTEL, refused=0):
         seen = (ctypes.c_uint32 * 6)(*vendor, signature, 0, before)
         found = (ctypes.c_uint32 * 4)(*found)
         all_ = (ctypes.c_uint32 * 512)(*revisions)
         self.said.clear()
-        self.call("rv_microcode::rv_microcode_report", self.hw, longs, came, ctypes.addressof(seen), ctypes.addressof(found), now, ctypes.addressof(all_), len(revisions))
+        self.call("rv_microcode::rv_microcode_report", self.hw, size, came, ctypes.addressof(seen), ctypes.addressof(found), now, ctypes.addressof(all_), len(revisions), refused, 0)    # and one for a multiple of 16
         return self.said.decode()
 
 
@@ -218,6 +227,17 @@ def local(elf, rounds, real):
     row("another processor's is damaged, which is no matter", with_(update(OTHER, 1), 100, 0, False) + u(0x4200), (1072, 0x4200, D, 1, 0))
     row("the last long is missing", u(0x4200)[:-1], (0, 0, 0, 0, 1))
     row("a header is cut off", u(0x4200) + u(0x4300)[:11], (48, 0x4200, D, 1, 1))
+    z = seal(u(0x4300)[:-1] + [0])
+    row("a file that ends in a long of zeros", z, (48, 0x4300, D, 1, 0))
+    raw = struct.pack("<256I", *z)
+    for n in (1, 2, 3, 4):
+        row(f"and its last {n} bytes are missing", raw[:-n], (0, 0, 0, 0, 1))
+        row("the same after one that is whole", struct.pack("<256I", *u(0x4200)) + raw[:-n], (48, 0x4200, D, 1, 1))
+        row(f"{n} zeros too many", raw + bytes(n), (48, 0x4300, D, 1, 1))
+        row(f"a file of {n} bytes", raw[:n], (0, 0, 0, 0, 1))
+    for longs, its in ((255, raw + bytes(4)), (256, raw[:-1])):
+        got = code.choose(its, SIG, 0, 0x4100, longs=longs)
+        expect(f"{longs} longs are given of a file of {len(its)} bytes: nothing is chosen", got == (0, 0, 0, 0, 1), str(got))
     row("one long too many", u(0x4200) + [0], (48, 0x4200, D, 1, 1))
     row("the header's version is 2", with_(u(0x4200), 0, 2), (0, 0, 0, 0, 1))
     row("the loader's version is 2", with_(u(0x4200), 5, 2), (0, 0, 0, 0, 1))
@@ -254,6 +274,9 @@ def local(elf, rounds, real):
             words += one
         if rng.random() < .1:
             words = words[:rng.randrange(len(words))]
+        words = struct.pack(f"<{len(words)}I", *words)
+        if rng.random() < .15:
+            words = words[:len(words) - rng.randrange(1, 4)] if rng.random() < .5 else words + bytes(rng.randrange(1, 4))
         platform, revision = rng.choice([0, 0, 1, 7]), rng.choice([0, 0x4100, 0x4200, 0x80000000, 0x7FFFFFFF])
         want, got = reference(words, SIG, platform, revision), code.choose(words, SIG, platform, revision)
         kinds[(want[0] != 0, want[3], want[4])] = kinds.get((want[0] != 0, want[3], want[4]), 0) + 1
@@ -274,6 +297,9 @@ def local(elf, rounds, real):
         ("loaded", (9, 1, SIG, 0x4100, f, 0x4200, same(0x4200)), ["microcode revision 0000000000004100", "microcode updated to 0000000000004200"], ["did not take", "another microcode"]),
         ("loaded, and something else is damaged", (9, 1, SIG, 0x4100, (0x4200, D, 1, 1), 0x4200, same(0x4200)), ["file is damaged", "updated to 0000000000004200"], ["no good"]),
         ("not taken", (9, 1, SIG, 0x4100, f, 0x4100, same(0x4100)), ["did not take microcode 0000000000004200"], ["updated to"]),
+        ("not taken, by three", (9, 1, SIG, 0x4100, f, 0x4100, same(0x4100), Code.INTEL, 3), ["did not take microcode 0000000000004200", "loads that were not taken 0000000000000003"], ["updated to"]),
+        ("taken by the core's other processor, later", (9, 1, SIG, 0x4100, f, 0x4200, same(0x4200), Code.INTEL, 1), ["updated to 0000000000004200", "loads that were not taken 0000000000000001"], ["did not take", "another microcode"]),
+        ("a file of 1 byte", (1, 1, SIG, 0x4100, (0, 0, 0, 1), 0x4100, same(0x4100)), ["file is damaged", "no good microcode"], ["no microcode file", "loads that"]),
         ("one processor of four differs", (9, 1, SIG, 0x4100, f, 0x4200, [0x4200, 0x4200, 0x4100, 0x4200]), ["updated to", "processors with another microcode 0000000000000001"], [])]:
         said = code.report(*args)
         expect(f"{name}: {' / '.join(there)}", all(t in said for t in there) and not any(t in said for t in not_there), said)
@@ -319,7 +345,9 @@ def boot(out, name, tree=ROOT, efi="ratvisor.efi", file=None, smp="1", cpu="host
     """Boots until one of the texts is there, and 1 s more; gives back what the serial port said."""
     run = f"{out}/{name}"
     os.makedirs(f"{run}/esp/EFI/ratvisor")
-    if file is not None:
+    if file == "directory":
+        os.makedirs(f"{run}/esp/EFI/ratvisor/microcode.bin/x")
+    elif file is not None:
         with open(f"{run}/esp/EFI/ratvisor/microcode.bin", "wb") as f:
             f.write(file if isinstance(file, bytes) else struct.pack(f"<{len(file)}I", *file))
     env = dict(os.environ, SMP=smp, CPU=cpu, EFI=efi, MEM="4096" if "shell" in efi else "1024")
@@ -360,6 +388,12 @@ def host():
     return (family - 15 << 20 if family > 15 else 0) | model >> 4 << 16 | min(family, 15) << 8 | (model & 15) << 4 | stepping
 
 
+def short(words, missing):
+    """An update whose last word is 0, without its last bytes: what is missing is no more than zeros."""
+    words = seal(words[:-1] + [0])
+    return struct.pack(f"<{len(words)}I", *words)[:len(words) * 4 - missing]
+
+
 def qemu(out, jobs):
     sig = host()
     mine = lambda revision, **k: update(sig, revision, **k)
@@ -374,12 +408,14 @@ def qemu(out, jobs):
             ("other", update(OTHER, high), ["no good microcode for this processor in the file"], ["damaged"]),
             ("damaged", broken, ["the microcode file is damaged", "no good microcode for this processor in the file"], []),
             ("older", mine(0x4000), ["not updated, the file has only 0000000000004000"], ["damaged"]),
-            ("taken-not", update(OTHER, 1) + mine(high), ["the processor did not take microcode 0000000000005000"], ["damaged", "another microcode"])]:
+            ("taken-not", update(OTHER, 1) + mine(high), ["the processor did not take microcode 0000000000005000", rf"loads that were not taken 000000000000000{tag}\r"], ["damaged", "another microcode"])]:
             rows.append((f"{name}-{tag}", dict(file=file, cpu=keep, **more), first + there + [STARTED], never + but))
     rows += [
         ("empty", dict(file=b"", cpu=keep), first + ["microcode.bin is there, but it is empty", "no microcode file", STARTED], never),
         ("one-byte", dict(file=b"\x01", cpu=keep), first + ["file is damaged", "no good microcode", STARTED], never + ["cannot be read"]),
         ("three-bytes", dict(file=b"\x01\0\0", cpu=keep), first + ["file is damaged", "no good microcode", STARTED], never + ["cannot be read"]),
+        ("directory", dict(file="directory", cpu=keep), first + ["empty, too large, or cannot be read", "no microcode file", STARTED], never),
+        ("short", dict(file=short(mine(high), 1), cpu=keep), first + ["file is damaged", "no good microcode for this processor in the file", STARTED], never + ["did not take"]),
         ("junk-tail", dict(file=struct.pack("<256I", *mine(high)) + b"xyz", cpu=keep), first + ["file is damaged", "did not take microcode 0000000000005000", STARTED], never),
         ("large", dict(file=update(OTHER, 1, blocks=1024) * 16 + mine(high), cpu=keep), first + ["did not take microcode 0000000000005000", STARTED], never + ["damaged"]),
         ("too-large", dict(file=bytes(65 << 20), cpu=keep), first + ["empty, too large", "no microcode file", STARTED], never),
@@ -393,7 +429,7 @@ def qemu(out, jobs):
 MODEL = """
 /* Made up by tools/test-microcode.py, for the four instructions of `microcode`: a revision for each core, of which each two processors
  * by their APIC ID are, 0x4100 at the start. A load takes the revision of the update's header, and some time. It says ~ on the serial port, or ! if
- * another one of the same core is under way. */
+ * another one of the same core is under way. The first MODEL_FIRST loads are not taken, by whichever core. */
 model_wrmsr:
     cmp $0x79, %ecx
     jne 9f
@@ -432,7 +468,11 @@ model_wrmsr:
     mov -44(%rdi), %eax
     cmp $MODEL_REFUSES, %ebx
     je 3f
-    mov %eax, (%rcx,%rbx,4)
+    cmpl $0, model_first(%rip)
+    je 4f
+    lock decl model_first(%rip)
+    jmp 3f
+4:  mov %eax, (%rcx,%rbx,4)
 3:  lea model_busy(%rip), %rcx
     movl $0, (%rcx,%rbx,4)
     pop %rdi
@@ -455,11 +495,14 @@ model_revision:
     .fill 128, 4, 0x4100
 model_busy:
     .fill 128, 4, 0
+model_first:
+    .long MODEL_FIRST
 """
 
 
-def model_tree(out, name, refuses=99, edits=()):
-    """A copy of what is built, with another assembly layer. Only that and the stub are assembled again."""
+def model_tree(out, name, refuses=99, first=0, edits=(), stub=()):
+    """A copy of what is built, with another assembly layer, in which each of `edits` is made, and those of `stub` in the stub. Only these two are
+    assembled again."""
     tree = f"{out}/tree-{name}"
     os.makedirs(f"{tree}/build")
     shutil.copytree(f"{ROOT}/boot", f"{tree}/boot")
@@ -471,11 +514,16 @@ def model_tree(out, name, refuses=99, edits=()):
         assert part.count(f"\n    {op}\n") == 2 and len(re.findall(rf"\b{op}\b", re.sub(r"/\*.*?\*/", "", part, flags=re.S))) == 2
         part = part.replace(f"\n    {op}\n", f"\n    call model_{op}\n")
     # The made-up memory is in the image, so the layout is this copy's own; its size does not matter here.
-    text = head + '    .section .microcode, "awx"\n' + part + MODEL.replace("MODEL_REFUSES", str(refuses)) + "    .text\n" + tail
+    text = head + '    .section .microcode, "awx"\n' + part + MODEL.replace("MODEL_REFUSES", str(refuses)).replace(".long MODEL_FIRST", f".long {first}") + "    .text\n" + tail
     for old, new in edits:
         assert text.count(old) == 1, old
         text = text.replace(old, new)
     open(f"{tree}/boot/hv.S", "w").write(text)
+    loader = open(f"{tree}/boot/efi_stub.S").read()
+    for old, new in stub:
+        assert loader.count(old) == 1, old
+        loader = loader.replace(old, new)
+    open(f"{tree}/boot/efi_stub.S", "w").write(loader)
     build = open(f"{ROOT}/tools/build.sh").read()
     first, second = build.index("for crate in \"${crates[@]}\"; do"), build.index("# The stubs through which")
     objects = 'for crate in "${crates[@]}"; do objects+=($out/$crate.rts); done\n'
@@ -493,8 +541,17 @@ def model(out, jobs):
     at_entry = "    mov %rsp, D_FW_RSP(%r12)\n"
     refuse = at_entry + "    cmp $1, %rdi\n    mov $RV_NO_VECTORS, %eax\n    je refused_early\n"
     absent = at_entry + "    cmp $1, %rdi\n    mov $RV_BAD_INDEX, %eax\n    je back_to_firmware\n"
+    last_look = "10: lea D_UCODE_NOW(%r12), %rdi\n    call see_microcode\n"
+    opened = "    movabs $0x800000000000000e, %rax            /* EFI_NOT_FOUND */\n"
+    read, told = "    mov %rsi, %rcx                              /* file->Read(file, &size, at) */\n", "    mov %rdi, 8(%rdx)\n    jmp 6f\n"
     trees = {
         "works": model_tree(out, "works"),
+        "second-try": model_tree(out, "second-try", first=1),
+        "open-error": model_tree(out, "open-error", stub=[(opened, "    movabs $0x8000000000000007, %rsi\n" + opened)]),
+        "no-last-look": model_tree(out, "no-last-look", first=1, edits=[(last_look, "10:\n")]),
+        "rounded-up": model_tree(out, "rounded-up", stub=[
+            (read, "    lea -1(%rdi), %rdx\n    and $~3, %rdx\n    movl $0, (%rax,%rdx)\n" + read),
+            (told, "    add $3, %rdi\n    and $~3, %rdi\n" + told)]),
         "core-1-fails": model_tree(out, "core-1-fails", refuses=1),
         "one-refuses": model_tree(out, "one-refuses", edits=[(at_entry, refuse)]),
         "one-absent": model_tree(out, "one-absent", edits=[(at_entry, absent)]),
@@ -507,6 +564,8 @@ def model(out, jobs):
     was, now = "microcode revision 0000000000004100\r", "microcode updated to 0000000000004300\r"
     threads = lambda n: f"{n},sockets=1,cores={n // 2},threads=2"
 
+    pair, good = "2,sockets=1,cores=1,threads=2", struct.pack("<256I", *update(sig, 0x4300))
+
     def marks(text):
         return text.count("~"), text.count("!")
 
@@ -514,22 +573,31 @@ def model(out, jobs):
         ("one", "works", "1", [was, now, STARTED], ["another microcode"], (1, 0)),
         ("two-by-two", "works", threads(4), [was, now, "file is damaged", STARTED], ["another microcode"], (2, 0)),
         ("four-by-two", "works", threads(8), [was, now, STARTED], ["another microcode"], (4, 0)),
-        ("core-1-fails", "core-1-fails", threads(4), [was, now, "processors with another microcode 0000000000000002\r", STARTED], [], (3, 0)),
+        ("core-1-fails", "core-1-fails", threads(4), [was, now, "loads that were not taken 0000000000000002\r", "processors with another microcode 0000000000000002\r", STARTED], [], (3, 0)),
+        ("second-try", "second-try", pair, [was, now, "loads that were not taken 0000000000000001\r", STARTED], ["did not take", "another microcode"], (2, 0)),
+        ("open-error", "open-error", "1", [was, "whether there is a microcode.bin cannot be found out", "no microcode file", STARTED], ["updated to", "damaged"], (0, 0)),
+        ("ends-in-zeros", "works", "1", [was, now, STARTED], ["damaged"], (1, 0), short(update(sig, 0x4300), 0)),
+        *[(f"short-{n}", "works", "1", [was, "file is damaged", "no good microcode", STARTED], ["updated to", "did not take"], (0, 0), short(update(sig, 0x4300), n)) for n in (1, 2, 3, 4)],
+        ("short-after-good", "works", "1", [was, "file is damaged", now, STARTED], ["did not take"], (1, 0), good + short(update(sig, 0x4400), 1)),
         ("one-refuses", "one-refuses", threads(4), [was, "not updated: not every processor came", WITHOUT], ["updated to", STARTED], (0, 0)),
         ("one-absent", "one-absent", threads(4), [was, "not updated: not every processor came", WITHOUT], ["updated to", STARTED], (0, 0))]
+    rows = [r if len(r) == 7 else (*r, file) for r in rows]
     controls = [
-        ("control-no-turns", "no-turns", threads(4), lambda t: marks(t)[1] > 0, "without the turns two of a core load at once"),
-        ("control-no-second-look", "no-second-look", threads(4), lambda t: marks(t)[0] == 4, "without the second look each core is loaded twice")]
+        ("control-no-last-look", "no-last-look", pair, lambda t: marks(t) == (2, 0) and "did not take microcode" in t and "another microcode 0000000000000001" in t,
+         "without the last look the revisions that are said are old", file),
+        ("control-rounded-up", "rounded-up", "1", lambda t: marks(t) == (1, 0) and "damaged" not in t, "with the size rounded up and zeros put in, a file that is cut off is loaded", short(update(sig, 0x4300), 1)),
+        ("control-no-turns", "no-turns", threads(4), lambda t: marks(t)[1] > 0, "without the turns two of a core load at once", file),
+        ("control-no-second-look", "no-second-look", threads(4), lambda t: marks(t)[0] == 4, "without the second look each core is loaded twice", file)]
     with ThreadPoolExecutor(jobs) as pool:
-        go = lambda name, tree, smp: pool.submit(boot, out, name, tree=trees[tree], file=file, smp=smp, until=None if "control" not in name else ["updated to", "did not start"])
-        first = [go(name, tree, smp) for name, tree, smp, *_ in rows]
-        second = [go(name, tree, smp) for name, tree, smp, *_ in controls]
-        for (name, _, _, there, never, count), future in zip(rows, first):
+        go = lambda name, tree, smp, file: pool.submit(boot, out, name, tree=trees[tree], file=file, smp=smp, until=None if "control" not in name else ["updated to", "did not start"])
+        first = [go(name, tree, smp, its) for name, tree, smp, *_, its in rows]
+        second = [go(name, tree, smp, its) for name, tree, smp, *_, its in controls]
+        for (name, _, _, there, never, count, _), future in zip(rows, first):
             text = future.result()
             missing, wrong = [t for t in there if not re.search(t, text)], [t for t in never if re.search(t, text)]
             expect(f"{name}: {' / '.join(t.strip(chr(92) + 'r') for t in there)}; {count[0]} loads",
                    not missing and not wrong and marks(text) == count, f"missing {missing}, but there {wrong}, loads and clashes {marks(text)}; see {out}/{name}/serial.log")
-        for (name, _, _, shows, what), future in zip(controls, second):
+        for (name, _, _, shows, what, _), future in zip(controls, second):
             text = future.result()
             expect(f"{name}: {what}", shows(text), f"loads and clashes {marks(text)}")
     for tree in trees.values():
