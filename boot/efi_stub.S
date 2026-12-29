@@ -987,6 +987,7 @@ each_disk:
     push %r14
     sub $0x40, %rsp
     movq $0, 0x28(%rsp)
+    movq $0, 0x38(%rsp)
     mov 0x60(%rbx), %rax                        /* HandleProtocol(image, &loaded image, &) */
     mov image_handle(%rip), %rcx
     lea loaded_image_guid(%rip), %rdx
@@ -1001,7 +1002,6 @@ each_disk:
     jnz 3f
     /* LocateHandleBuffer(ByProtocol, &file system, NULL, &count, &handles) */
 1:  movq $0, 0x30(%rsp)
-    movq $0, 0x38(%rsp)
     mov 0x60(%rbx), %rax
     mov $2, %ecx
     lea file_system_guid(%rip), %rdx
@@ -1021,7 +1021,12 @@ each_disk:
     call *%rdi
     test %eax, %eax
     jz 2b
-3:  add $0x40, %rsp
+3:  mov 0x38(%rsp), %rcx                        /* BootServices->FreePool(handles) */
+    test %rcx, %rcx
+    jz 4f
+    mov 0x60(%rbx), %rax
+    call *0x48(%rax)
+4:  add $0x40, %rsp
     pop %r14
     pop %rdi
     pop %rsi
@@ -1040,7 +1045,8 @@ load_microcode:
     pop %rdi
     ret
 
-/* microcode_from(device in rcx): the same from one disk. eax is 1 if the file is there, read or not. */
+/* microcode_from(device in rcx): the same from one disk. eax is 1 if the file is there, read or not, and if the
+ * disk cannot say whether it is: then no other disk's is taken in its place. */
 microcode_from:
     push %rsi
     push %rdi
@@ -1065,9 +1071,16 @@ microcode_from:
     mov %rax, %rsi
     mov 0x30(%rsp), %rcx                        /* root->Close(root) */
     call *0x10(%rcx)
+    movabs $0x800000000000000e, %rax            /* EFI_NOT_FOUND */
+    cmp %rax, %rsi
+    je 8f
     test %rsi, %rsi
-    jnz 8f
-    mov 0x28(%rsp), %rsi                        /* the file, */
+    jz 5f
+    lea text_no_open(%rip), %rcx
+    call print
+    mov $1, %eax
+    jmp 9f
+5:  mov 0x28(%rsp), %rsi                        /* the file, */
     mov %rsi, %rcx                              /* whose size is where its end is: */
     mov $-1, %rdx                               /* file->SetPosition(file, end) */
     call *0x38(%rsi)
@@ -1148,6 +1161,8 @@ name_microcode:
     .string16 "\\EFI\\ratvisor\\microcode.bin"
 text_microcode:
     .asciz "ratvisor: microcode.bin is there, but it is empty, too large, or cannot be read\r\n"
+text_no_open:
+    .asciz "ratvisor: whether there is a microcode.bin cannot be found out: the disk gave an error\r\n"
 
 #ifdef RV_SHELL
 /* load_from(device in rcx): the same from one disk. eax is 1 if Linux is there. */

@@ -730,7 +730,7 @@ microcode:
     je 5f
     movabs $ucode_refused, %rcx
     lock incl (%rcx)
-5:  lock incl (%rbx)                            /* the next one's turn; and all wait for the last */
+5:  lock incl (%rbx)                            /* the next one's turn */
     movabs $cpu_count, %rcx
     mov (%rcx), %ecx
     lea (%rcx,%rbp), %edx                       /* this processor's second turn */
