@@ -167,6 +167,12 @@ def between_counts(u):
     return [e["taken"] is not None for e in inside.sent(0)]
 
 
+def right(said, want):
+    """Whether it says `want`, and nothing else of where packets were lost: nothing at all if that is empty, and both what is lost where and what is not
+    known only if `want` has both."""
+    return want in said and ("LOST" in said, "WHERE" in said) == ("LOST" in want, "WHERE" in want)
+
+
 def reused(u):
     """The third review's cases: ratvisor took the first frame before it was read, and the driver has written the second in its memory by then, but says so
     only some looks later. Whichever of the two is the packet, the other must not be taken for it, nor it for the other. As `told`."""
@@ -196,7 +202,7 @@ def reused(u):
             said = watched(u, inside, 0, 5000, "1452", wire)
             true = all(e["frame"] == order[e["n"]][:64] for e in inside.sent(0) if e["frame"])
             want = "" if wire else "LOST after ratvisor took them" if seen else "WHERE they were lost is not known"
-            cases.append((f"{name}, {idle} looks between: nothing false is certain", true and want in said and ("LOST" in said) + ("WHERE" in said) == (want != ""), said))
+            cases.append((f"{name}, {idle} looks between: nothing false is certain", true and right(said, want), said))
     return cases
 
 
@@ -285,7 +291,7 @@ def sight(u):
             world.there(False)
         return watched(u, inside, 0, 5000, "1452", 0)
     lost = "WHERE they were lost is not known"
-    return [(name, want in said and ("LOST" in said) + ("WHERE" in said) == 1, said) for name, said, want in (
+    return [(name, right(said, want), said) for name, said, want in (
         ("the ring stays, and ratvisor took it after it was read", case("waits"), "LOST after ratvisor took them"),
         ("the ring stays, and ratvisor took it before it was read", case("stays"), lost),
         ("the card was reset between two looks, and nothing shows it", case("unseen"), lost),
@@ -331,7 +337,9 @@ def told(u):
         ("send took a part of one, and what is in the ring is not known", ask("1000", 0, [(b"", 2.0)]), "WHERE they were lost is not known"),
         ("send took one, and all that was seen in the ring is certain, and other", ask(once, 0, [(other, 2.0)]), "WHERE they were lost is not known"),
         ("send took one, and one that is not certain reads as it", ask(once, 0, [(ip, 2.0, "not certain")]), "WHERE they were lost is not known"),
-        ("send took two, and one of them is certain", ask("1452,1452", 0, [(ip, 2.0), (ip, 2.0, "not certain")]), "WHERE they were lost is not known"),
+        ("send took two, and one of them is certain", ask("1452,1452", 0, [(ip, 2.0), (ip, 2.0, "not certain")]), "LOST in part: 1 after ratvisor took them, 0 in the ring; WHERE the other 1 of 2 were lost is not known"),
+        ("send took five, and four of them are certain, of which one waits", ask(",".join([once] * 5), 0, [(b"", 2.0)] + [(ip, 2.0)] * 3 + [(ip, 2.0, "not certain"), (ip, None)]), "LOST in part: 3 after ratvisor took them, 1 in the ring; WHERE the other 1 of 5 were lost is not known"),
+        ("the same, and the ring has a hole", ask(",".join([once] * 5), 0, [(ip, 2.0)] * 4, gaps={1: "a hole"}), "WHERE they were lost is not known"),
         ("send took one, which is certain, and another is not", ask(once, 0, [(b"", 2.0), (ip, 2.0)]), "LOST after ratvisor took them"),
         ("send took five, which are certain, and what came at the machine's start is not", ask(",".join([once] * 5), 0, [(b"", 2.0), (other, 2.0, "not certain")] + [(ip, 2.0)] * 5), "LOST after ratvisor took them"),
         ("send took one, which is certain, and the ring has a hole", ask(once, 0, [(b"", 2.0), (ip, 2.0)], gaps={1: "a hole"}), "WHERE they were lost is not known"),
@@ -343,7 +351,7 @@ def told(u):
         ("it is on the wire", ask(once, 1, [(ip, 2.0)]), ""),
         ("it is on the wire, and what it was in the ring is not known", ask(once, 1, [(b"", 2.0)]), ""),
     ]
-    return [(name, want in said and (("LOST" in said) + ("WHERE" in said) == (want != "")), said) for name, said, want in cases]
+    return [(name, right(said, want), said) for name, said, want in cases]
 
 
 def check(u, say=print, seeds=30):
@@ -385,7 +393,7 @@ CONTROLS = (
     ("a look counts for a machine whose ring it did not read", "read = lambda: self.good.get(vm, 0) >= good + 2", "read = lambda: True"),
     ("a hole does not count", "        elif why:\n", "        elif False:\n"),
     ("a frame is known though it was taken before it was read", 'e["read"] if (e["n"] - still) % 65536 < 128 else b""', 'e["read"]'),
-    ("what was not seen for certain does not count", "        elif not good or len(mine) != good:\n", "        elif not good:\n"),
+    ("what was not seen for certain does not count", "        elif len(mine) < good:\n", "        elif False:\n"),
 )
 
 

@@ -1089,9 +1089,9 @@ def spoken(f):
 
 def whereabouts(inside, vm, port, sent, wire):
     """Where a machine's packets to the program outside are: what `send` gave, how many the ring had, how many ratvisor took, and how many are on the wire.
-    If none is there, it says where they were lost only if that is proved: by `send`, which refused each one; or by as many frames in the ring as `send`
-    took, each of which is certain to be one of them (`Inside`). Then what else was there does not matter. Else it is not known, and why is said: that
-    none was seen in the ring proves nothing. ratvisor does not count what it drops of a private machine."""
+    If none is there, it says where they were lost only as far as that is proved: by `send`, which refused each one; or by frames in the ring that are
+    certain to be some of those that `send` took (`Inside`), whatever else was there. Where the others were lost is not known, and why is said: that
+    they were not seen in the ring proves nothing. ratvisor does not count what it drops of a private machine."""
     said = [int(n) for n in sent.split(",") if n] if sent is not None else None
     good = None if said is None else sum(n == 1452 for n in said)
     none = said is not None and all(n < 0 for n in said)                        # also if it was never called
@@ -1112,8 +1112,10 @@ def whereabouts(inside, vm, port, sent, wire):
             text += "; WHERE they were lost is not known: send took none, and the ring has some"
         elif why:
             text += "; WHERE they were lost is not known"
-        elif not good or len(mine) != good:
-            text += "; WHERE they were lost is not known: not as many were seen in the ring for certain as send took"
+        elif not mine or not good or len(mine) > good:
+            text += "; WHERE they were lost is not known: " + ("the ring has more than send took" if mine else "none was seen in the ring for certain")
+        elif len(mine) < good:
+            text += f"; LOST in part: {took} after ratvisor took them, {len(mine) - took} in the ring; WHERE the other {good - len(mine)} of {good} were lost is not known"
         elif not took:
             text += "; LOST in the ring: ratvisor has taken none by now"
         elif took == good:
