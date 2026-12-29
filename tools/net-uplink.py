@@ -804,7 +804,8 @@ def network(text):
 class Inside:
     """What the machines' cards have in their rings, seen from outside while all runs: QEMU's memory is read, and nothing is written there and nobody
     stopped, so ratvisor and its machines are what they are without this. A machine's driver puts a frame in the ring, ratvisor takes it and says so
-    there: how many of each is exact. What a frame was is read within some ms, and could in theory be another by then."""
+    there: how many of each is exact. What a frame was is read some ms later. A driver may have used its place or its memory for the next one by then:
+    then it is not known what it was, and that is said, for it would look as if the next had been sent twice."""
     WORDS, LONG = 24576, 64                                                     # VM_WORDS in rv_vm, and how many a machine has
     FROM, TO = 25, 20                                                           # its rings, as rv_vm calls them (SENT, NET), and where their pages are
     RINGS, STATUS = 32, 41
@@ -858,6 +859,11 @@ class Inside:
             n = after % 128
         return got[10:]
 
+    def place(self, rings, n):
+        """The descriptor of the machine's frame `n`, and the memory that it says."""
+        head = struct.unpack("<H", self.at(rings + 2052 + n % 128 * 2, 2))[0] % 128
+        return head, self.u64(rings + 16 * head)
+
     def look(self):
         now = time.time()
         for vm in range(2):
@@ -874,11 +880,22 @@ class Inside:
                         self.log = [e for e in self.log if (e["vm"], e["which"]) != (vm, which)]
                 a, b = was[1], was[2]
                 if which == self.FROM:
+                    new = []
                     while a != put:
-                        f = self.frame(base, rings, struct.unpack("<H", self.at(rings + 2052 + a % 128 * 2, 2))[0])
-                        with self.lock:
-                            self.log.append(dict(vm=vm, which=which, n=a, put=now, taken=None, frame=f))
+                        head, where = self.place(rings, a)
+                        new.append((a, head, where, self.frame(base, rings, head)))
                         a = (a + 1) % 65536
+                    # Those that came while these were read count too: any of them may be where an earlier one was.
+                    after, then = [], struct.unpack("<H", self.at(rings + 2050, 2))[0] if new else a
+                    while a != then:
+                        after.append(self.place(rings, a))
+                        a = (a + 1) % 65536
+                    a = put
+                    for k, (n, head, where, f) in enumerate(new):
+                        if any(head == h or where == w for h, w in [e[1:3] for e in new[k + 1:]] + after):
+                            f = b""
+                        with self.lock:
+                            self.log.append(dict(vm=vm, which=which, n=n, put=now, taken=None, frame=f))
                     while b != used:
                         with self.lock:
                             for e in self.log:
@@ -997,6 +1014,8 @@ def asks_for(f, ip):
 
 def spoken(f):
     ip = lambda at: socket.inet_ntoa(f[at:at + 4])
+    if not f:
+        return "not known, as the next one was in its place when it was read"
     if f[12:14] == b"\x08\x06" and len(f) >= 42:
         return f"ARP {'who has' if f[21] == 1 else 'answer to'} {ip(38)}, from {ip(28)} at {f[22:28].hex(':')}"
     if f[12:14] == b"\x08\x00" and len(f) >= 38:
@@ -1015,9 +1034,9 @@ def whereabouts(inside, vm, port, sent, wire):
     mine = inside.sent(vm, lambda f: f[12:14] == b"\x08\x00" and f[23] == 17 and f[30:38] == Outside.IP + struct.pack(">HH", port, 7))
     took = sum(e["taken"] is not None for e in mine)
     lost = ("" if wire else "; LOST in the machine: nothing was sent" if not mine else "; LOST in the ring: ratvisor took none" if not took else "; LOST by ratvisor, or between it and the card")
-    every = inside.sent(vm)
+    every, unknown = inside.sent(vm), len(inside.sent(vm, lambda f: not f))
     return (f"send took {gave}{why}; {len(mine)} in the ring, {took} taken by ratvisor, {max(0, took - wire)} of these dropped, {wire} on the wire{lost}. "
-            f"Of all its {len(every)} frames ratvisor took {sum(e['taken'] is not None for e in every)}, and it gave the machine {len(inside.given(vm))}" + (f"; the look inside ended: {inside.failed}" if inside.failed else ""))
+            f"Of all its {len(every)} frames ratvisor took {sum(e['taken'] is not None for e in every)}, and it gave the machine {len(inside.given(vm))}" + (f"; what {unknown} of them were is not known" if unknown else "") + (f"; the look inside ended: {inside.failed}" if inside.failed else ""))
 
 
 def typed(ask):
