@@ -459,7 +459,7 @@ rv_entry:
     mov 8(%rax), %rdx
     mov %rdx, 80(%rcx)
 
-    call microcode                              /* before anything is read of the processor */
+    call microcode                              /* before the Rattle code reads anything of the processor */
 
     /* rv_main(hw, layout, launch, regs). The token has no size; any address will do. */
     mov %r12, %rdi
@@ -645,13 +645,17 @@ agree:
     ret
 
 /* ------------------------------------------------------------------------------------------------
- * The processors' microcode, before rv_main, so that everything that is read of a processor later is
- * of its new one. The Rattle code (rv_microcode) says which update of the file it is to load, and what
+ * The processors' microcode, before rv_main, so that everything that the Rattle code reads of a processor
+ * is of its new one. (What rv_entry asked before, whether it has XSAVE, AVX2 and the like and how much room its
+ * registers need, was of the old one.) The Rattle code (rv_microcode) says which update of the file it is to load, and what
  * is said of it; this reads the MSRs and writes them. Intel's SDM (Vol. 3A, "Microcode Update
  * Facilities") asks that no two processors of a core load one at the same time, and while one loads,
  * the others had better do nothing: so all of them come together first, as many as the stub counted,
- * and each then has its turn, by its number, while the others wait here. The turn is 0 until all have
- * come, and -1 if one does not come in time, or refuses to start: then none loads anything. Without a file nobody waits.
+ * and each then has its turn, by its number, while the others wait here. When all have had one, each has a
+ * second, in which it only reads its revision: a later turn of its core's other processor may have changed
+ * it. What is said at the end is of these. The turn is 0 until all have come, and -1 if one does not come in time, or refuses
+ * to start: then none loads anything. Without a file nobody waits. Once all have come, nobody waits with a limit:
+ * a processor that never comes back from its load stops the start here.
  *
  * microcode: r12 is the processor's block, and rsp is aligned but for the return address. Changes
  * what a call may. It is kept behind the tables (hv.ld), where there is room: like all of the image it
@@ -665,7 +669,7 @@ microcode:
     lea D_UCODE(%r12), %rdi
     call see_microcode
     movabs $ucode_turn, %rbx
-    movabs $rv_ucode, %r13                      /* the file's address, and how many longs it has */
+    movabs $rv_ucode, %r13                      /* the file's address, and how many bytes it has */
     mov D_INDEX(%r12), %ebp
     inc %ebp                                    /* this processor's turn */
     cmpq $0, 8(%r13)
@@ -705,10 +709,12 @@ microcode:
     jmp 3b
 4:  lea D_UCODE_NOW(%r12), %rdi                 /* its core's other processor may have loaded it */
     call see_microcode
-    mov 0(%r13), %rdi                           /* rv_microcode_choose(file, longs, seen, found) */
-    mov 8(%r13), %rsi
-    lea D_UCODE_NOW(%r12), %rdx
-    lea D_UCODE_FOUND(%r12), %rcx
+    mov 0(%r13), %rdi                           /* rv_microcode_choose(file, its whole longs, */
+    mov 8(%r13), %rdx                           /* its bytes, seen, found) */
+    mov %rdx, %rsi
+    shr $2, %rsi
+    lea D_UCODE_NOW(%r12), %rcx
+    lea D_UCODE_FOUND(%r12), %r8
     call rv_microcode_choose
     test %rax, %rax
     jz 5f
@@ -719,12 +725,28 @@ microcode:
     wrmsr
     lea D_UCODE_NOW(%r12), %rdi
     call see_microcode
-5:  mov (D_UCODE_NOW + SEEN_REVISION)(%r12), %eax
-    movabs $ucode_revisions, %rcx
-    mov %eax, -4(%rcx,%rbp,4)
-    lock incl (%rbx)                            /* the next one's turn; and all wait for the last */
+    mov (D_UCODE_NOW + SEEN_REVISION)(%r12), %eax
+    cmp D_UCODE_FOUND(%r12), %eax               /* the revision that was loaded */
+    je 5f
+    movabs $ucode_refused, %rcx
+    lock incl (%rcx)
+5:  lock incl (%rbx)                            /* the next one's turn; and all wait for the last */
     movabs $cpu_count, %rcx
     mov (%rcx), %ecx
+    lea (%rcx,%rbp), %edx                       /* this processor's second turn */
+9:  cmp %edx, (%rbx)
+    je 10f
+    pause
+    jmp 9b
+10: lea D_UCODE_NOW(%r12), %rdi
+    call see_microcode
+    mov (D_UCODE_NOW + SEEN_REVISION)(%r12), %eax
+    movabs $ucode_revisions, %rcx
+    mov %eax, -4(%rcx,%rbp,4)
+    lock incl (%rbx)
+    movabs $cpu_count, %rcx
+    mov (%rcx), %ecx
+    add %ecx, %ecx
 7:  cmp %ecx, (%rbx)
     jg 6f
     pause
@@ -735,19 +757,22 @@ microcode:
     cmp %eax, %ebp
     jne 8f
     mov %r12, %rdi                              /* rv_microcode_report(hw, longs, came, seen, found, */
-    mov 8(%r13), %rsi                           /* now, revisions, processors) */
+    mov 8(%r13), %rsi                           /* now, revisions, processors, refused) */
     xor %edx, %edx
     cmpl $0, (%rbx)
     setg %dl
     lea D_UCODE(%r12), %rcx
     lea D_UCODE_FOUND(%r12), %r8
     mov (D_UCODE_NOW + SEEN_REVISION)(%r12), %r9d
+    push %rax                                   /* for a multiple of 16 */
+    movabs $ucode_refused, %rax
+    push (%rax)
     movabs $cpu_count, %rax
     push (%rax)
     movabs $ucode_revisions, %rax
     push %rax
     call rv_microcode_report
-    add $16, %rsp
+    add $32, %rsp
 8:  pop %r13
     pop %rbp
     pop %rbx
@@ -3015,8 +3040,10 @@ stopping:
     .balign 8
 ucode_turn:                                     /* of `microcode`: whose turn it is, and how many came */
     .long 0, 0
+ucode_refused:                                  /* how many loads left another revision than the update's */
+    .quad 0
 /* The microcode file, which the stub writes in the copy before rv_prepare: its address and how many
- * longs it has, 0 if there is none. */
+ * bytes it has, 0 if there is none. */
     .globl rv_ucode
 rv_ucode:
     .quad 0, 0
@@ -3130,7 +3157,7 @@ vm_ranges:                                      /* where each of 64 machines is,
     .fill 128, 8, 0
 ring_counts:
     .fill 128, 8, 0
-ucode_revisions:                                /* each processor's, after its turn */
+ucode_revisions:                                /* each processor's, after the last turn of all */
     .fill RV_MAX_CPUS, 4, 0
 
     .section .note.GNU-stack, "", @progbits

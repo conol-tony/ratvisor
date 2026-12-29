@@ -1,7 +1,7 @@
 //! Which microcode update a processor gets, and what is said of it. The file that the stub loaded holds one update after another,
 //! in the format of Intel's SDM (Vol. 3A, "Microcode Update Facilities"), as Intel publishes them; `docs/MICROCODE.md` says how it gets
 //! there. The assembly layer reads what a processor is and which revision it runs, asks `rv_microcode_choose` which update to load,
-//! loads that, and reads the revision again (`microcode` in hv.S), on every processor before `rv_main`. So the machine that the
+//! loads that, and when all have done so reads the revision again (`microcode` in hv.S), on every processor before `rv_main`. So the machine that the
 //! other contracts speak of is the one with its new microcode.
 //!
 //! What is proved: the update that is chosen lies whole inside the file, where the walk from its start comes; its header is good, it is
@@ -198,9 +198,8 @@ fn choose(file: &[u32], signature: u32, platform: u32, revision: u32, found: &mu
     if found.any == 1 && rank(found.revision) > rank(revision) { best as u64 * 4 + 48 } else { 0 }
 }
 
-/// What the assembly layer asks on each processor, when it is that processor's turn: which update of the file it is to load.
-#[unsafe(no_mangle)]
-pub extern "C" fn rv_microcode_choose(file: &[u32], seen: &Seen, found: &mut Found) -> u64
+/// Which update of these words a processor is to load, if it is one of Intel's.
+fn pick(file: &[u32], seen: &Seen, found: &mut Found) -> u64
     ensures chosen {
         result ≢ 0
           → (specs.intel seen.now.vendor ≡ true)
@@ -224,6 +223,40 @@ pub extern "C" fn rv_microcode_choose(file: &[u32], seen: &Seen, found: &mut Fou
     choose(file, seen.signature, seen.platform, seen.revision, found)
 }
 
+/// What the assembly layer asks on each processor, when it is that processor's turn: which update of the file it is to load. The file
+/// has `bytes` bytes, and `file` is its whole words. A part of a word at its end belongs to no update: something is missing there, or too
+/// much, and the file is damaged.
+#[unsafe(no_mangle)]
+pub extern "C" fn rv_microcode_choose(file: &[u32], bytes: u64, seen: &Seen, found: &mut Found) -> u64
+    ensures chosen {
+        result ≢ 0
+          → (specs.intel seen.now.vendor ≡ true)
+              × specs.Chosen file.now seen.now.signature seen.now.platform seen.now.revision result
+    }
+    ensures held { result ≢ 0 → length file.now * 4 ≤ bytes }
+    ensures none {
+        result ≡ 0 → specs.intel seen.now.vendor ≡ true → seen.now.platform < 8 → length file.now < 2 ^ 32 → length file.now ≡ bytes / 4
+          → (m : ℕ) → specs.good file.now (specs.place file.now m) seen.now.signature seen.now.platform ≡ true
+          → specs.rank (specs.word file.now (specs.place file.now m + 1)) ≤ specs.rank seen.now.revision
+    }
+    ensures newest {
+        specs.intel seen.now.vendor ≡ true → seen.now.platform < 8 → length file.now < 2 ^ 32 → length file.now ≡ bytes / 4
+          → specs.Newest file.now seen.now.signature seen.now.platform found.new
+              × specs.Flawed file.now bytes seen.now.signature seen.now.platform found.new.damaged
+    }
+{
+    if file.len() as u64 != bytes / 4 {
+        // These are not the file's words.
+        *found = Found { revision: 0, date: 0, any: 0, damaged: 1 };
+        return 0;
+    }
+    let offset = pick(file, seen, found);
+    if bytes % 4 != 0 {
+        found.damaged = 1;
+    }
+    offset
+}
+
 /// What came of it on a processor.
 pub const NO_FILE: u64 = 0;
 pub const NOT_INTEL: u64 = 1;
@@ -233,7 +266,7 @@ pub const NOT_NEWER: u64 = 4;
 pub const LOADED: u64 = 5;
 pub const NOT_TAKEN: u64 = 6;
 
-/// By how long the file is, whether all processors came for their turns, what the processor was before, what the file has for it, and the
+/// By how many words the file has, one that is begun too, whether all processors came for their turns, what the processor was before, what the file has for it, and the
 /// revision that it runs now.
 pub fn verdict(words: u64, came: bool, before: &Seen, found: &Found, now: u32) -> u64
     ensures { result ≡ specs.verdict words came (specs.intel before.now.vendor) before.now.revision found.now now }
@@ -271,13 +304,15 @@ pub fn others(revisions: &[u32; 512], cpus: u64, own: u32) -> u64
     count
 }
 
-/// Says on the bootstrap processor what came of it: `before` and `found` are this processor's, and `revisions` what each of the `cpus`
-/// processors ran after its turn, if they came (`came`).
+/// Says on the bootstrap processor what came of it: `before` and `found` are this processor's. If all came (`came`), `now` is what it runs
+/// after the last load of all, `revisions` what each of the `cpus` processors runs then, and `refused` how many loads were not taken: the
+/// other processor of a core may have had more luck later.
 #[unsafe(no_mangle)]
-pub extern "C" fn rv_microcode_report(hw: &mut Hw, words: u64, came: bool, before: &Seen, found: &Found, now: u32, revisions: &[u32; 512], cpus: u64)
+pub extern "C" fn rv_microcode_report(hw: &mut Hw, bytes: u64, came: bool, before: &Seen, found: &Found, now: u32, revisions: &[u32; 512], cpus: u64, refused: u64)
     ensures { hw.new ≡ hw.old }
 {
     say(hw, b"processor signature", before.signature as u64);
+    let words = if bytes % 4 == 0 { bytes / 4 } else { bytes / 4 + 1 };
     let what = verdict(words, came, before, found, now);
     if what == NOT_INTEL {
         put_text(hw, b"ratvisor: microcode is only updated on Intel's processors\r\n");
@@ -303,6 +338,9 @@ pub extern "C" fn rv_microcode_report(hw: &mut Hw, words: u64, came: bool, befor
         say(hw, b"microcode updated to", now as u64);
     } else {
         say(hw, b"the processor did not take microcode", found.revision as u64);
+    }
+    if refused != 0 {
+        say(hw, b"loads that were not taken", refused);
     }
     if cpus <= 512 {
         let differ = others(revisions, cpus, now);

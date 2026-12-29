@@ -1028,8 +1028,8 @@ each_disk:
     ret
 
 /* load_microcode: reads EFI/ratvisor/microcode.bin, if there is such a file, into memory of its own, and
- * tells the hypervisor where it is and how many longs it has (rv_ucode); free_microcode gives that memory
- * back. What is in the file only the hypervisor looks at. Both keep every register but rax, rcx, rdx and
+ * tells the hypervisor where it is and how many bytes it has (rv_ucode), just as many as were read;
+ * free_microcode gives that memory back. What is in the file only the hypervisor looks at. Both keep every register but rax, rcx, rdx and
  * r8 to r11. rbx is the system table. */
 load_microcode:
     push %rdi
@@ -1102,9 +1102,6 @@ microcode_from:
     lea 0xfff(%rdi), %rcx
     shr $12, %rcx
     mov %rcx, microcode_pages(%rip)
-    lea -1(%rdi), %rdx                          /* the last long is zeros after the last byte: there is */
-    and $~3, %rdx                               /* room for it, as pages are whole longs */
-    movl $0, (%rax,%rdx)
     mov %rsi, %rcx                              /* file->Read(file, &size, at) */
     lea 0x38(%rsp), %rdx
     mov %rax, %r8
@@ -1116,8 +1113,6 @@ microcode_from:
     movabs $IMAGE_RV_UCODE, %rdx
     mov microcode_at(%rip), %rax
     mov %rax, 0(%rdx)
-    add $3, %rdi
-    shr $2, %rdi
     mov %rdi, 8(%rdx)
     jmp 6f
 7:  lea text_microcode(%rip), %rcx              /* it is there, and no use */
