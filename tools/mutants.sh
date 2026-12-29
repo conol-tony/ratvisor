@@ -5400,6 +5400,9 @@ rv_volumes ¦ w7-saved-any-place ¦  || its[1] != head[16] - 1 { ¦  {
 rv_volumes ¦ w7-row-next-place ¦     row[6] = its[1];⏎    row[7] = head[24] - 1; ¦     row[6] = head[16];⏎    row[7] = head[24] - 1;
 # The loader looks whether the header is the image's, and goes on though it is not, for machines in place 0.
 rv_shell ¦ w7-load-other-header ¦     if !head_check(h) || !head_is(h, &row, area) { ¦     if !head_check(h) || !head_is(h, &row, area) && row[6] != 0 {
+# The loader compares the header with the row of another image than the one that it is to load. This one keeps the code's shape, and dies by the missing fact; the one above dies by a
+# missing name, and where the prover gives up.
+rv_shell ¦ w7-load-other-row ¦     let row = row_at(&disks.volumes.work.graph, at as usize);⏎    if !get_header( ¦     let row = row_at(&disks.volumes.work.graph, 7296);⏎    if !get_header(
 MUTANTS
 }
 
