@@ -65,7 +65,7 @@ source "$here/prove/env.sh"
 export THREADS
 SEP=' ¦ '
 NL='⏎'
-known=(rv_volumes rv_state rv_switch rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_nvme rv_area rv_nic rv_usb rv_vm rv_net rv_term rv_shell ratvisor)
+known=(rv_volumes rv_state rv_switch rv_hw rv_screen rv_serial rv_tables rv_setup rv_microcode rv_exit rv_nvme rv_area rv_nic rv_usb rv_vm rv_net rv_term rv_shell ratvisor)
 mutants=$ROOT/build/mutants
 declare -A KIND_TEXT=([equivalent]='equivalent or stricter' [control]='a no-op control'
   [outside]='outside the proofs')
@@ -5398,6 +5398,112 @@ rv_volumes ¦ w7-saved-any-place ¦  || its[1] != head[16] - 1 { ¦  {
 rv_volumes ¦ w7-row-next-place ¦     row[6] = its[1];⏎    row[7] = head[24] - 1; ¦     row[6] = head[16];⏎    row[7] = head[24] - 1;
 # The loader looks whether the header is the image's, and goes on though it is not, for machines in place 0.
 rv_shell ¦ w7-load-other-header ¦     if !head_check(h) || !head_is(h, &row, area) { ¦     if !head_check(h) || !head_is(h, &row, area) && row[6] != 0 {
+# ---- Which microcode update a processor gets (issue #17) ----
+
+# A no-op control: the doc comment of `sum` only.
+~rv_microcode ¦ mc-control ¦ /// The sum of `count` words ¦ /// The total of `count` words
+# A name that only starts like Intel's is taken for Intel's.
+rv_microcode ¦ mc-vendor-first ¦ vendor[0] == 0x756e_6547 && vendor[1] == 0x4965_6e69 && vendor[2] == 0x6c65_746e ¦ vendor[0] == 0x756e_6547 && vendor[1] == 0x4965_6e69
+# The registers of the name are in the order EBX, ECX, EDX.
+rv_microcode ¦ mc-vendor-order ¦ vendor[1] == 0x4965_6e69 && vendor[2] == 0x6c65_746e ¦ vendor[2] == 0x4965_6e69 && vendor[1] == 0x6c65_746e
+# Another vendor's processor is given an update.
+rv_microcode ¦ mc-any-vendor ¦ if !is_intel(&seen.vendor) || seen.platform >= 8 ¦ if seen.platform >= 8
+# Revisions are compared without their sign, so one with bit 31 is the newest.
+rv_microcode ¦ mc-rank-unsigned ¦ if revision < 0x8000_0000 { revision + 0x8000_0000 } else { revision - 0x8000_0000 } ¦ revision
+# An update of the old form, with sizes of 0, is taken for 2000 bytes.
+rv_microcode ¦ mc-old-size ¦     if file[at + 7] == 0 { 512 } else { (file[at + 8] / 4) as usize } ¦     if file[at + 7] == 0 { 500 } else { (file[at + 8] / 4) as usize }
+# Its size is taken from the wrong word.
+rv_microcode ¦ mc-size-other-word ¦ { (file[at + 8] / 4) as usize } ¦ { (file[at + 9] / 4) as usize }
+# The header is not counted with the data.
+rv_microcode ¦ mc-body-no-header ¦ { 12 + (file[at + 7] / 4) as usize } ¦ { (file[at + 7] / 4) as usize }
+# A header that is cut off by one word is read.
+rv_microcode ¦ mc-header-cut ¦     if file.len() - at < 12 { ¦     if file.len() - at < 11 {
+# Any version of the header is taken.
+rv_microcode ¦ mc-version-any ¦ if file[at] != 1 || file[at + 5] != 1 { ¦ if file[at + 5] != 1 {
+# Any version of the loader is taken.
+rv_microcode ¦ mc-loader-any ¦ if file[at] != 1 || file[at + 5] != 1 { ¦ if file[at] != 1 {
+# Data whose size is no multiple of 4 are taken.
+rv_microcode ¦ mc-data-uneven ¦ (file[at + 7] % 4 != 0 || file[at + 8] % 1024 != 0) ¦ (file[at + 8] % 1024 != 0)
+# An update need not be a multiple of 1024 bytes.
+rv_microcode ¦ mc-total-uneven ¦ (file[at + 7] % 4 != 0 || file[at + 8] % 1024 != 0) ¦ (file[at + 7] % 4 != 0 || file[at + 8] % 512 != 0)
+# Data that go beyond the update are taken.
+rv_microcode ¦ mc-data-beyond ¦     body_of(file, at) <= size_of(file, at) && size_of ¦     size_of
+# An update that goes beyond the file's end is taken: the processor would read what is behind it.
+rv_microcode ¦ mc-file-end ¦  && size_of(file, at) <= file.len() - at ¦
+# By one word.
+rv_microcode ¦ mc-file-end-by-one ¦ size_of(file, at) <= file.len() - at ¦ size_of(file, at) <= file.len() - at + 1
+# The platform's number is taken for its flag.
+rv_microcode ¦ mc-platform-number ¦ (flags >> platform) % 2 == 1 ¦ flags == platform
+# Flags of 0 fit every platform, as in Linux.
+rv_microcode ¦ mc-flags-zero ¦ (flags >> platform) % 2 == 1 ¦ flags == 0 || (flags >> platform) % 2 == 1
+# The table's count is not held against its size.
+rv_microcode ¦ mc-table-count ¦ size - body >= 5 && size - body - 5 == file[at + body] as usize * 3 ¦ size - body >= 5 && size - body - 5 >= file[at + body] as usize * 3
+# A header of the right signature is enough, whatever the platform.
+rv_microcode ¦ mc-header-any-platform ¦ if file[at + 3] == signature && named(file[at + 6], platform) { ¦ if file[at + 3] == signature {
+# A header of the right platform is enough: the update of another processor.
+rv_microcode ¦ mc-header-any-signature ¦ if file[at + 3] == signature && named(file[at + 6], platform) { ¦ if named(file[at + 6], platform) {
+# The table is not looked at.
+rv_microcode ¦ mc-table-never ¦     if !tabled(file, at) {⏎        return false; ¦     if !tabled(file, at) || true {⏎        return false;
+# The table's last entry is left out.
+rv_microcode ¦ mc-table-last ¦     while n < count {⏎        let entry ¦     while n + 1 < count {⏎        let entry
+# An entry is taken for the platform after its own.
+rv_microcode ¦ mc-entry-next-platform ¦             && named(file[entry + 1], platform) ¦             && named(file[entry + 1], (platform + 1) % 8)
+# An entry's checksum is not looked at.
+rv_microcode ¦ mc-entry-sum ¦ .wrapping_add(file[entry + 2]) == own ¦ .wrapping_add(file[entry + 2]) == own || file[entry] == signature
+# The checksum leaves out the last word.
+rv_microcode ¦ mc-sum-last ¦     while n < count {⏎        total ¦     while n + 1 < count {⏎        total
+# It starts one word late.
+rv_microcode ¦ mc-sum-first ¦     let mut n: usize = 0;⏎    while n < count {⏎        total ¦     let mut n: usize = 1;⏎    while n < count {⏎        total
+# The checksum of the data is not looked at.
+rv_microcode ¦ mc-whole-body ¦     if sum(file, at, body) != 0 {⏎        return false; ¦     if sum(file, at, body) != 0 && size != body {⏎        return false;
+# The table's is not.
+rv_microcode ¦ mc-whole-table ¦ tabled(file, at) && sum(file, at + body, size - body) == 0 ¦ tabled(file, at)
+# A damaged header ends the walk, and nobody hears of it, nor of any damage before it.
+rv_microcode ¦ mc-header-unsaid ¦             found.damaged = 1;⏎            break; ¦             found.damaged = 0;⏎            break;
+# The place of a damaged update is kept as the newest one's: that is loaded under a good one's name.
+rv_microcode ¦ mc-damaged-place ¦             if !whole(file, at) {⏎                found.damaged = 1; ¦             if !whole(file, at) {⏎                found.damaged = 1;⏎                best = at;
+# A damaged update is passed over, and nobody hears of it.
+rv_microcode ¦ mc-damaged-unsaid ¦             if !whole(file, at) {⏎                found.damaged = 1; ¦             if !whole(file, at) {⏎                found.damaged = 0;
+# An update for platform 0 is given to every platform.
+rv_microcode ¦ mc-platform-0 ¦         if meant(file, at, signature, platform) { ¦         if meant(file, at, signature, 0) {
+# The first that fits is taken, and not the newest.
+rv_microcode ¦ mc-first-not-newest ¦ found.any == 0 || rank(file[at + 1]) > rank(found.revision) ¦ found.any == 0 || rank(file[at + 1]) % 1 > rank(found.revision)
+# The last that fits is.
+rv_microcode ¦ mc-last-not-newest ¦ found.any == 0 || rank(file[at + 1]) > rank(found.revision) ¦ found.any == 0 || rank(file[at + 1]) >= rank(found.revision) % 1
+# The oldest is.
+rv_microcode ¦ mc-oldest ¦ rank(file[at + 1]) > rank(found.revision) ¦ rank(file[at + 1]) < rank(found.revision)
+# The newest one's place is not kept: the first is loaded under its name.
+rv_microcode ¦ mc-place-first ¦                 best = at;⏎ ¦                 if best == 0 {⏎                    best = at;⏎                }⏎
+# The date is another word.
+rv_microcode ¦ mc-date ¦ found.date = file[at + 2]; ¦ found.date = file[at + 3];
+# The walk passes over 1024 bytes after each update.
+rv_microcode ¦ mc-walk-far ¦         at += size_of(file, at); ¦         at += size_of(file, at) + 256;
+# The file's last 1024 bytes are not looked at.
+rv_microcode ¦ mc-walk-last ¦     while at < file.len() { ¦     while at + 256 < file.len() {
+# The same revision is loaded again.
+rv_microcode ¦ mc-same-again ¦ rank(found.revision) > rank(revision) { ¦ rank(found.revision) >= rank(revision) {
+# An older one is loaded.
+rv_microcode ¦ mc-older ¦ rank(found.revision) > rank(revision) { ¦ rank(found.revision) >= rank(revision) % 1 {
+# The processor is given the header's address and not the data's.
+rv_microcode ¦ mc-address-header ¦ { best as u64 * 4 + 48 } ¦ { best as u64 * 4 + 16 }
+# The place is counted in words.
+rv_microcode ¦ mc-address-words ¦ { best as u64 * 4 + 48 } ¦ { best as u64 + 48 }
+# Nothing is ever loaded.
+rv_microcode ¦ mc-never ¦     choose(file, seen.signature, seen.platform, seen.revision, found)⏎ ¦     choose(file, seen.signature, seen.platform, 0x7fff_ffff, found)⏎
+# A file that is not there is said to be without good updates.
+rv_microcode ¦ mc-verdict-no-file ¦     } else if words == 0 {⏎        NO_FILE ¦     } else if words == 0 {⏎        NOT_THERE
+# An update that was not taken is said to be loaded.
+rv_microcode ¦ mc-verdict-taken ¦     } else if now == found.revision {⏎        LOADED ¦     } else if now == found.revision || now == before.revision {⏎        LOADED
+# One that is no newer is said not to be taken.
+rv_microcode ¦ mc-verdict-same ¦ rank(found.revision) <= rank(before.revision) ¦ rank(found.revision) < rank(before.revision)
+# The last processor's revision is not looked at.
+rv_microcode ¦ mc-others-last ¦     while n < cpus { ¦     while n + 1 < cpus {
+# Those that are alike are counted.
+rv_microcode ¦ mc-others-alike ¦ if revisions[n as usize] != own { ¦ if revisions[n as usize] == own {
+# Outside the proofs: what is said goes to the serial port. A damaged file is not mentioned. The compiled test catches this.
+~rv_microcode ¦ mc-say-damaged ¦     if found.damaged != 0 { ¦     if found.damaged != 0 && what == NOT_THERE {
+# Outside the proofs: what is said goes to the serial port. Processors that differ are not mentioned. The compiled test catches this.
+~rv_microcode ¦ mc-say-differ ¦         if differ != 0 { ¦         if differ > 512 {
 MUTANTS
 }
 
