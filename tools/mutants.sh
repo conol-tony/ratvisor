@@ -5344,26 +5344,40 @@ rv_volumes ¦ w6-row-no-disk-size ¦     row[11] = if with { its[10] } else { 0 
 # The draft that is published has the image by another name.
 rv_area ¦ w6-saved-other-name ¦ end_save(&mut disks.volumes.work.draft, lo, hi, sum) ¦ end_save(&mut disks.volumes.work.draft, hi, lo, sum)
 # A copy's last processor counts though it was not handed over.
-rv_vm ¦ w6-hand-last-lost ¦         if !hand_over(hw, fork, k, heard, record) { ¦         if !hand_over(hw, fork, k, heard, record) && k + 1 != fork.count {
+rv_vm ¦ w6-hand-last-lost ¦         if !hand_over(hw, fork, heard, record) { ¦         if !hand_over(hw, fork, heard, record) && fork.at != fork.count {
 # Or the ones before the last.
-rv_vm ¦ w6-hand-first-lost ¦         if !hand_over(hw, fork, k, heard, record) { ¦         if !hand_over(hw, fork, k, heard, record) && k + 1 == fork.count {
+rv_vm ¦ w6-hand-first-lost ¦         if !hand_over(hw, fork, heard, record) { ¦         if !hand_over(hw, fork, heard, record) && fork.at == fork.count {
 # Only the last is handed over at all.
-rv_vm ¦ w6-hand-only-last ¦         if !hand_over(hw, fork, k, heard, record) { ¦         if k + 1 >= fork.count && !hand_over(hw, fork, k, heard, record) {
+rv_vm ¦ w6-hand-only-last ¦         if !hand_over(hw, fork, heard, record) { ¦         if fork.at >= fork.count && !hand_over(hw, fork, heard, record) {
 # The one after it is handed over in its place.
-rv_vm ¦ w6-hand-other ¦         if !hand_over(hw, fork, k, heard, record) { ¦         if !hand_over(hw, fork, (k + 1) % 64, heard, record) {
+rv_vm ¦ w6-hand-other ¦         if !hand_over(hw, fork, heard, record) { ¦         fork.at = fork.at % 64 + 1;⏎        if !hand_over(hw, fork, heard, record) {
 # The record of a processor that did not give it is taken as it is.
 rv_vm ¦ w6-hand-unasked ¦ export(hw, p, fork.from, k, fork.job, r) && set_aside(hw, fork.from, k, fork.job) ¦ (export(hw, p, fork.from, k, fork.job, r) || k > 0) && set_aside(hw, fork.from, k, fork.job)
 # The copy's processor refuses its record, or can't build a VMCS of it, and that is not heeded.
-rv_vm ¦ w6-hand-refused ¦ && import(hw, p, fork.to, k, fork.job, r, &mut fork.at) ¦ && (import(hw, p, fork.to, k, fork.job, r, &mut fork.at) || true)
+rv_vm ¦ w6-hand-refused ¦ && import(hw, p, fork, r) ¦ && (import(hw, p, fork, r) || true)
 # ---- Who counts a processor, and which place a header names (5th review of W3) ----
 # The copy's processor is never given its record.
-rv_vm ¦ w7-hand-export-only ¦  && adopt(hw, fork.to, k, fork.job)⏎        && import(hw, p, fork.to, k, fork.job, r, &mut fork.at) ¦  && adopt(hw, fork.to, k, fork.job)
+rv_vm ¦ w7-hand-export-only ¦  && adopt(hw, fork.to, k, fork.job) && import(hw, p, fork, r) ¦  && adopt(hw, fork.to, k, fork.job)
+# The one that takes it is of the machine that is copied, and not of its copy.
+rv_vm ¦ w7-hand-to-itself ¦ && import(hw, p, fork, r) ¦ && { fork.to = fork.from; import(hw, p, fork, r) }
+# It takes it for another job.
+rv_vm ¦ w7-hand-other-job ¦ && import(hw, p, fork, r) ¦ && { fork.job = fork.count; import(hw, p, fork, r) }
+# Always the first one takes it.
+rv_vm ¦ w7-hand-to-first ¦ && import(hw, p, fork, r) ¦ && { fork.at = 1; import(hw, p, fork, r) }
+# Stricter: the next processor's record is asked for, and `import` refuses it for this one. No clone would come to its end. The compiled test catches this.
+~rv_vm ¦ w7-hand-next-record ¦     let k = fork.at - 1;⏎    export( ¦     let k = fork.at % 64;⏎    export(
+# The import works on the processor after the one that the step is at.
+rv_vm ¦ w7-import-next-processor ¦     let k = fork.at - 1;⏎    let generation ¦     let k = fork.at % 64;⏎    let generation
+# Outside the proofs: whose mailbox it is, is a shared word. The import itself works for another machine than the step's. The compiled test catches this.
+~rv_vm ¦ w7-import-other-machine ¦     let vm = fork.to; ¦     let vm = (fork.to + 1) % 64;
+# Outside the proofs: which job a mailbox is for, is a shared word. The import itself takes the job that it finds there for the step's. The compiled test has another job's try refused.
+~rv_vm ¦ w7-import-any-job ¦     let generation = fork.job;⏎    let count ¦     let generation = mail(hw, k, MAIL_JOB);⏎    let count
 # A step that failed says that there is more.
-rv_vm ¦ w7-hand-failed-more ¦         if !hand_over(hw, fork, k, heard, record) {⏎            return FORK_STATE; ¦         if !hand_over(hw, fork, k, heard, record) {⏎            return FORK_MORE;
+rv_vm ¦ w7-hand-failed-more ¦         if !hand_over(hw, fork, heard, record) {⏎            return FORK_STATE; ¦         if !hand_over(hw, fork, heard, record) {⏎            return FORK_MORE;
 # A refused part of the record is counted by the import itself.
-rv_vm ¦ w7-import-counts-refused ¦         if !exchange(hw, k, PART_IN + part) {⏎            clear_sent(hw, k); ¦         if !exchange(hw, k, PART_IN + part) {⏎            *at += 1;⏎            clear_sent(hw, k);
+rv_vm ¦ w7-import-counts-refused ¦         if !exchange(hw, k, PART_IN + part) {⏎            clear_sent(hw, k); ¦         if !exchange(hw, k, PART_IN + part) {⏎            fork.at += 1;⏎            clear_sent(hw, k);
 # It says yes without having counted.
-rv_vm ¦ w7-import-not-counted ¦     clear_values(hw, k);⏎    *at += 1;⏎    true ¦     clear_values(hw, k);⏎    true
+rv_vm ¦ w7-import-not-counted ¦     clear_values(hw, k);⏎    fork.at += 1;⏎    true ¦     clear_values(hw, k);⏎    true
 # Outside the proofs: what the processor answered is a shared word, of which nothing is assumed. The import goes on after a part that was refused. The compiled test of a copy's processors catches this.
 ~rv_vm ¦ w7-import-part-refused ¦         if !exchange(hw, k, PART_IN + part) { ¦         if !exchange(hw, k, PART_IN + part) && done > 8 {
 # Outside the proofs: whose registers they are is in shared words. The copy's own processor is asked for the record. The compiled test catches this.
@@ -5371,11 +5385,11 @@ rv_vm ¦ w7-import-not-counted ¦     clear_values(hw, k);⏎    *at += 1;⏎   
 # Equivalent: a mailbox that was not set aside still has the job, and `adopt` refuses it.
 ~rv_vm ¦ w7-hand-aside-unheard ¦ set_aside(hw, fork.from, k, fork.job) && adopt( ¦ (set_aside(hw, fork.from, k, fork.job) || true) && adopt(
 # Equivalent: one that was not adopted has no job, and `import` refuses it.
-~rv_vm ¦ w7-hand-adopt-unheard ¦  && adopt(hw, fork.to, k, fork.job)⏎ ¦  && (adopt(hw, fork.to, k, fork.job) || true)⏎
+~rv_vm ¦ w7-hand-adopt-unheard ¦  && adopt(hw, fork.to, k, fork.job) && import ¦  && (adopt(hw, fork.to, k, fork.job) || true) && import
 # A resumed or restored machine goes on with a processor that refused its registers.
-rv_shell ¦ w7-load-refused ¦ || !import(hw, heard, vm, k, task.fork.job, record, &mut next) { ¦ || !(import(hw, heard, vm, k, task.fork.job, record, &mut next) || true) {
+rv_shell ¦ w7-load-refused ¦ || !import(hw, heard, &mut step, record) { ¦ || !(import(hw, heard, &mut step, record) || true) {
 # Just its last one.
-rv_shell ¦ w7-load-last-refused ¦ || !import(hw, heard, vm, k, task.fork.job, record, &mut next) { ¦ || !import(hw, heard, vm, k, task.fork.job, record, &mut next) && k + 1 != task.fork.count {
+rv_shell ¦ w7-load-last-refused ¦ || !import(hw, heard, &mut step, record) { ¦ || !import(hw, heard, &mut step, record) && k + 1 != task.fork.count {
 # A save begins of a machine whose row names another place than the one that it is in: the loader would refuse its image.
 rv_volumes ¦ w7-save-any-place ¦ == 0 || bank[(64 + slot * 64 + 1) as usize] != slot {⏎        return Change::Absent;⏎    }⏎    let m = 64 + slot * 64;⏎    let its = row_at(bank, m);⏎    if its[6] != 0 {⏎        return Change::Sealed;⏎    }⏎    if its[8] == 1 { ¦ == 0 {⏎        return Change::Absent;⏎    }⏎    let m = 64 + slot * 64;⏎    let its = row_at(bank, m);⏎    if its[6] != 0 {⏎        return Change::Sealed;⏎    }⏎    if its[8] == 1 {
 # Or it ends of one.
