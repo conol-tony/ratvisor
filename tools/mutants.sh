@@ -5311,8 +5311,8 @@ rv_shell ¦ w6-head-size ¦     h[HEAD_MIB] = row[2]; ¦     h[HEAD_MIB] = 2048;
 rv_shell ¦ w6-head-no-root ¦     h[HEAD_ROOT] = root;⏎ ¦     h[HEAD_ROOT] = NO_ROOT;⏎
 # The state is said to be in the root.
 rv_shell ¦ w6-head-state-in-root ¦     h[HEAD_STATE] = state; ¦     h[HEAD_STATE] = root % 128;
-# How large the disk is, is left out.
-rv_shell ¦ w6-head-no-disk-size ¦     h[HEAD_SECTORS] = if with { row[10] } else { 0 }; ¦     h[HEAD_SECTORS] = 0;
+# The disk is as large as its ID says.
+rv_shell ¦ w6-head-disk-size ¦     h[HEAD_SECTORS] = if with { row[10] } else { 0 }; ¦     h[HEAD_SECTORS] = if with { row[9] } else { 0 };
 # A machine without a disk is said to have a small one.
 rv_shell ¦ w6-head-disk-for-none ¦     h[HEAD_SECTORS] = if with { row[10] } else { 0 }; ¦     h[HEAD_SECTORS] = if with { row[10] } else { 1 };
 # The copy's source is another machine.
