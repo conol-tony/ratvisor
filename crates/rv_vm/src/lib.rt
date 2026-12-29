@@ -14,6 +14,7 @@
 #![targets("x86_64-linux")]
 #![never_panics]
 
+use core::slice::chunk_at_mut;
 use rv_state::{
     DEVICE_ABI, DEVICE_KEYS, DEVICE_RINGS, DEVICE_TYPED, DEVICE_WORDS, PROFILE_ADDRESS, PROFILE_COUNT, PROFILE_CR4,
     PROFILE_DEVICES, PROFILE_LEAVES, PROFILE_PARTS, PROFILE_SECONDARY, PROFILE_SPEC, PROFILE_VECTORS, PROFILE_XCR0, Profile,
@@ -5733,6 +5734,7 @@ pub fn export(hw: &mut Hw, p: &Profile, vm: u64, k: u64, generation: u64, r: &mu
     requires { (vm < 64) × (k < 64) }
     ensures { hw.new ≡ hw.old }
     ensures fits { result ≡ true → specs.Fits r.new p.now k }
+    ensures job { result ≡ true → generation ≢ 0 }
 {
     let count = count_of(hw, vm);
     if k >= count || generation == 0 || hw_word_get(hw, owner_at(vm, OWNER_CUT_OF)) != generation
@@ -6344,7 +6346,9 @@ pub fn fork_copy(hw: &mut Hw, config: &Config, layout: &Layout, fork: &mut Fork,
 fn hand_over(hw: &mut Hw, fork: &Fork, k: u64, p: &Profile, r: &mut Record) -> bool
     requires { (fork.now.from < 64) × (fork.now.to < 64) × (k < 64) }
     ensures { hw.new ≡ hw.old }
-    ensures fits { result ≡ true → specs.Fits r.new p.now k }
+    // It is the record of this processor, by this profile, and it is for a job: nothing is said of one that was not handed over.
+    ensures fits { result ≡ true → specs.Fits r.new p.now k × (fork.now.job ≢ 0) }
+    ensures long { length r.new ≡ 1024 }
 {
     export(hw, p, fork.from, k, fork.job, r) && set_aside(hw, fork.from, k, fork.job) && adopt(hw, fork.to, k, fork.job)
         && import(hw, p, fork.to, k, fork.job, r)
@@ -6363,6 +6367,9 @@ pub fn fork_fill(hw: &mut Hw, config: &Config, layout: &Layout, turns: &mut Turn
     ensures kept { fork.old.at ≢ 0 → (hw.new ≡ hw.old) × (turns.new ≡ turns.old) }
     // Each step that says that there is more gave one processor its record, and `at` counts them: it is over when all have theirs.
     ensures one { result ≡ 1 → fork.new.at ≡ fork.old.at + 1 }
+    // **And only one that `hand_over` says was handed over is counted**: its record is still in the working memory (`Handed`), and of one that was not nothing is known.
+    ensures handed { fork.old.at ≢ 0 → result ≡ 1 → specs.Handed words.new fork.old }
+    ensures whose { fork.old.at ≢ 0 → result ≡ 1 → fork.old.job ≢ 0 }
     ensures all { result ≡ 0 → (1 ≤ fork.old.at) × ((fork.old.count < fork.old.at) ⊎ (64 < fork.old.at)) }
     ensures rest { result ≢ 1 → fork.new ≡ fork.old }
 {
@@ -6379,9 +6386,9 @@ pub fn fork_fill(hw: &mut Hw, config: &Config, layout: &Layout, turns: &mut Turn
         return FORK_MORE;
     }
     if fork.at <= fork.count && fork.at <= 64 {
-        let Some((_, record, heard)) = rooms(words) else {
-            return FORK_STATE;
-        };
+        let (front, rest) = words.split_at_mut(5120);
+        let record: &mut [u64; 1024] = chunk_at_mut(front, 4096);
+        let heard: &mut [u64; 512] = chunk_at_mut(rest, 0);
         profile(hw, config, heard);
         if !hand_over(hw, fork, fork.at - 1, heard, record) {
             return FORK_STATE;

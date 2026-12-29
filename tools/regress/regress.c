@@ -526,6 +526,7 @@ static void parking(void *hw, void *turns, void *disks) {
  * (`hw_wait`), the second has its turn, or is as slow as the test wants. What the assembly keeps for a place is in `kept`. */
 u64 t_ap(void *hw, u64 *config, u64 *layout, void *ap, u64 cpu, u64 what, u64 a, u64 b);
 u64 t_record(void *hw, u64 *layout, u64 what, u64 *p, u64 *r, u64 vm, u64 k, u64 job);
+u64 t_fork_fill(void *hw, u64 *config, u64 *layout, void *turns, u64 *words, const u64 *pair, u64 job, u64 count, u64 at);
 extern u64 taken_words[];
 static u64 kept[16][525], me_is, waits, slow, only, *ap_config, *ap_layout; static void *ap_is;
 u64 __real_hw_index(void *);
@@ -691,6 +692,23 @@ void calls(void *hw, u64 *layout, void *ap, void *turns, void *disks) {
     is("the later one stops", R2(STOP, 0, 0), 1); is("nothing is held", held[0] || held[1] || held[5], 0);
     for (int k = 0; k < 2; k++) taken_words[FIRST + k] = given_words[FIRST + k] = 0;
     is("it stops", R(STOP, 0, 0), 1); for (int k = 0; k < 2; k++) for (int i = 0; i < 32; i++) SET(FIRST + k, i, 0);
+
+    put("a processor of a copy is counted only when it was handed over\n");
+    static u64 words[16384]; const u64 pair[2] = { vm, other };
+    #define FILL(at, job) t_fork_fill(hw, ap_config, layout, turns, words, pair, job, 2, at)
+    #define CAME(what, at) ((what) + 256 * (at))
+    enum { ALL = 0, MORE = 1, BETWEEN = 4 };
+    is("the last one, with no mailbox of the job", FILL(2, 77), CAME(BETWEEN, 2)); is("nor is the first counted", FILL(1, 77), CAME(BETWEEN, 1));
+    for (int k = 0; k < 2; k++) given_words[FIRST + k] = order[k]; is("room", R2(ONLY_ROOM, 2, 8), 0); BEGAN(8); cpus[8] = 0;
+    is("for another job", FILL(2, 9), CAME(BETWEEN, 2)); is("the first, which nobody could start", FILL(1, 8), CAME(BETWEEN, 1));
+    slow = NEVER; is("one that is silent", FILL(2, 8), CAME(BETWEEN, 2)); slow = 0; AP(0, 0, 0);
+    begun = 0; takes_none = 1; is("one that went out, and that no VMCS can be built of here", FILL(2, 8), CAME(BETWEEN, 2)); is("it was tried", begun, 1); takes_none = 0;
+    is("nor when it is tried again", FILL(2, 8), CAME(BETWEEN, 2));
+    is("the copy is stopped", R2(STOP, 0, 0), 1); is("and the machine", R(STOP, 0, 0), 1); for (int k = 0; k < 2; k++) for (int i = 0; i < 32; i++) SET(FIRST + k, i, 0);
+    for (int k = 0; k < 2; k++) given_words[FIRST + k] = order[k]; is("room", R2(ONLY_ROOM, 2, 9), 0); BEGAN(9); cpus[8] = 0; at1 = held[5] / 65536 % 65536 - 1;
+    is("one that went out and in is counted", FILL(2, 9), CAME(MORE, 3)); is("it is parked in its place", WORD(at1, 24), 9); is("its record is there", words[4096] == 1 && words[4096 + 88] == 0x2222, 1);
+    is("a second time it is not", FILL(2, 9), CAME(BETWEEN, 2)); is("and with all of them it is over", FILL(3, 9), CAME(ALL, 3));
+    is("the copy is stopped", R2(STOP, 0, 0), 1); is("and the machine", R(STOP, 0, 0), 1); for (int k = 0; k < 2; k++) for (int i = 0; i < 32; i++) SET(FIRST + k, i, 0);
 
     put("a machine that is stopped while it is noted\n");
     for (int k = 0; k < 2; k++) given_words[FIRST + k] = order[k]; is("room", R2(ONLY_ROOM, 2, 7), 0); BEGAN(7); cpus[8] = 0;

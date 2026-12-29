@@ -5770,6 +5770,8 @@ fn fork_move(hw: &mut Hw, config: &Config, layout: &Layout, vms: &Vms, task: &mu
     ensures begun { phase ≡ 9 → task.old.step ≢ 1 → task.old.fork.at ≡ 0 → (result ≡ 1) × (task.new.fork.at ≡ 1) × specs.SendsItsOwn hw.old hw.new turns.new (hw.old.share.at (task.old.plan.slot % 64)) (specs.turn_of (task.old.plan.slot % 64) 25) ⊎ (2 ≤ result) }
     // Every step that says that there is more is one processor's record, or one that was heard to go on; and it is over when all were.
     ensures counted { phase ≡ 9 → (result ≡ 1 → task.new.fork ≡ record task.old.fork { at = task.old.fork.at + 1 }) × (result ≢ 1 → task.new.fork ≡ task.old.fork) }
+    // And that record was handed over (`Handed`): it is not counted for being asked for.
+    ensures handed { phase ≡ 9 → task.old.step ≢ 1 → task.old.fork.at ≢ 0 → result ≡ 1 → specs.Handed disks.new.volumes.work.old.words task.old.fork }
     ensures filled { phase ≡ 9 → result ≡ 0 → task.old.step ≢ 1 → specs.AllGiven task.old.fork }
     ensures gone { phase ≡ 9 → result ≡ 0 → task.old.step ≡ 1 → 3 ≤ task.old.fork.at }
 {
@@ -5850,6 +5852,7 @@ fn fork_step(hw: &mut Hw, config: &Config, layout: &Layout, trial: &mut Graph, v
     // and what it keeps of what it was given (`CopyKeeps`).
     ensures keeps { specs.CopyKeeps phase (result ≡ 0) task.old task.new job.old job.new vms.old vms.new }
     ensures copies { specs.CopyStep phase result task.old task.new hw.old hw.new turns.old turns.new vms.old vms.new disks.old.volumes }
+    ensures hands { task.old.why ≡ 0 → specs.CopyHands phase task.old task.new disks.new.volumes }
 {
     if phase == 1 {
         return fork_first(hw, config, layout, trial, vms, job, task, disks);
@@ -7522,6 +7525,7 @@ fn any_step(hw: &mut Hw, config: &Config, layout: &Layout, trial: &mut Graph, vm
     ensures saves { job.old.kind ≡ 1 → specs.SaveDid phase result job.old task.old task.new disks.old.volumes disks.new.volumes hw.old × (phase ≢ 7 → (vms.new ≡ vms.old) × (job.new ≡ job.old)) }
     ensures copy { job.old.kind ≡ 4 → specs.CopyKeeps phase (result ≡ 0) task.old task.new job.old job.new vms.old vms.new }
     ensures copies { job.old.kind ≡ 4 → specs.CopyStep phase result task.old task.new hw.old hw.new turns.old turns.new vms.old vms.new disks.old.volumes }
+    ensures hands { job.old.kind ≡ 4 → task.old.why ≡ 0 → specs.CopyHands phase task.old task.new disks.new.volumes }
     ensures up {
         job.old.kind ≡ 4 → phase ≡ 10 → task.old.why ≡ 0 → result ≡ 0
           → ((specs.gate wires.old (task.old.plan.slot % 64)).stage ≡ 1) × ((specs.gate wires.new (task.old.plan.slot % 64)).stage ≡ 2) × specs.Heard task.new (task.old.plan.slot % 64) 2
@@ -7611,6 +7615,8 @@ fn fork_work(hw: &mut Hw, config: &Config, layout: &Layout, shell: &mut Shell, d
     // **What a clone is given, and what its guest said** (`CopyTurn`), and what it keeps of it (`CopyKeeps`).
     ensures copy { shell.old.job.kind ≡ 4 → specs.CopyKeeps (specs.at_phase shell.old.job) (result ≡ 1) shell.old.task shell.new.task shell.old.job shell.new.job shell.old.vms shell.new.vms }
     ensures copies { shell.old.job.kind ≡ 4 → specs.CopyTurn (specs.at_phase shell.old.job) (result ≡ 1) shell.old.task shell.new.task hw.old hw.new turns.old turns.new shell.new.vms disks.old.volumes }
+    // Of a processor that is counted, the record was handed over (`CopyHands`).
+    ensures hands { shell.old.job.kind ≡ 4 → shell.new.task.why ≡ 0 → specs.CopyHands (specs.at_phase shell.old.job) shell.old.task shell.new.task disks.new.volumes }
     ensures up {
         shell.old.job.kind ≡ 4 → shell.old.job.phase ≡ 10 → result ≡ 1 → shell.new.task.why ≡ 0
           → ((specs.gate shell.old.wires (shell.old.task.plan.slot % 64)).stage ≡ 1) × ((specs.gate shell.new.wires (shell.old.task.plan.slot % 64)).stage ≡ 2)
@@ -8068,6 +8074,8 @@ fn job_does(hw: &mut Hw, config: &Config, layout: &Layout, shell: &mut Shell, di
     // **What a clone is given, and what its guest said** (`CopyTurn`), and what it keeps of it (`CopyKeeps`).
     ensures copy { shell.old.job.kind ≡ 4 → specs.CopyKeeps (specs.at_phase shell.old.job) (result ≡ 1) shell.old.task shell.new.task shell.old.job shell.new.job shell.old.vms shell.new.vms }
     ensures copies { shell.old.job.kind ≡ 4 → specs.CopyTurn (specs.at_phase shell.old.job) (result ≡ 1) shell.old.task shell.new.task hw.old hw.new turns.old turns.new shell.new.vms disks.old.volumes }
+    // Of a processor that is counted, the record was handed over (`CopyHands`).
+    ensures hands { shell.old.job.kind ≡ 4 → shell.new.task.why ≡ 0 → specs.CopyHands (specs.at_phase shell.old.job) shell.old.task shell.new.task disks.new.volumes }
     ensures up {
         shell.old.job.kind ≡ 4 → shell.old.job.phase ≡ 10 → result ≡ 1 → shell.new.task.why ≡ 0
           → ((specs.gate shell.old.wires (shell.old.task.plan.slot % 64)).stage ≡ 1) × ((specs.gate shell.new.wires (shell.old.task.plan.slot % 64)).stage ≡ 2)

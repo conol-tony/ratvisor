@@ -20,7 +20,7 @@ from Rattle.rv_volumes.types use Change
 pub from Rattle.rv_volumes.specs use AllUsedBelow, Image, LowestFree, LowestNamed, Name, NameFree, NameOk, NameUsed, Valid, Written, make_name, name_of, no_name, same_name, valid_name
 from Rattle.rv_shell.types use Cand, Info, Job, Keys, Line, Plan, ReportStats, Sent, Shell, Task, Vms
 from Rattle.rv_shell.types use Image as JobImage
-pub from Rattle.rv_vm.specs use Freed, SameFork, SendsItsOwn, turn_of, Looked, open_places, card_mac, Ordered, PostsIn
+pub from Rattle.rv_vm.specs use Freed, Handed, SameFork, SendsItsOwn, turn_of, Looked, open_places, card_mac, Ordered, PostsIn
 pub from Rv.Machine use WordsOnlyIn
 from Rv.Machine use Machine
 pub from Rv.Machine use Window
@@ -2018,6 +2018,11 @@ CopyTurn at over old new was now told tnew w d = old.why ≡ 0 → new.why ≡ 0
   × (at ≡ 10 → (new.asked ≡ old.asked) × (over → Heard new (old.plan.slot % 64) 2))
   × ((at ≡ 9) ⊎ (at ≡ 10) → (new.plan ≡ old.plan) × (new.source ≡ old.source))
 
+-- **A processor of the copy is counted only if it was handed over**: in phase 9 `at` is one more only with its record where the job works (`Handed`), for this very job. A step in
+-- which that failed knows of no such record, and so may not count it.
+unfoldable pub CopyHands : ℕ → Task → Task → Volumes Token Medium → Type 0
+CopyHands phase old new e = phase ≡ 9 → old.step ≢ 1 → old.fork.at ≢ 0 → new.fork.at ≡ old.fork.at + 1 → Handed e.work.old.words old.fork
+
 -- The phases of each kind, in the order of docs/INTERFACES.md.
 abbrev pub next_phase : ℕ → ℕ → ℕ
 next_phase kind phase =
@@ -2201,13 +2206,14 @@ GoesFrom old was new now = ((new.kind ≡ old.kind) ⊎ (new.kind ≡ 0) × (new
 abbrev pub OverBy : Job → Job → Type 0
 OverBy old new = (new.kind ≡ 0) × (6 ≤ old.phase) × (at_phase old ≢ 11) ⊎ (at_phase new ≢ at_phase old) × (1 ≤ at_phase new) × (at_phase new ≤ 10)
 
--- **One turn of the job of a clone**: as `Turn`, with what the copy is given (`CopyTurn`), what is published of it, and whose machine it was all done for.
+-- **One turn of the job of a clone**: as `Turn`, with what the copy is given (`CopyTurn`), that what is counted was handed over (`CopyHands`), what is published of it, and whose machine it was all done for.
 unfoldable pub CloneTurn : Shell → Volumes Token Medium → Shell → Volumes Token Medium → Machine → Turns → Turns → Type 0
 CloneTurn a d b e was told tnew = GoesFrom a.job a.task b.job b.task
   × ((mid : Machine) × JobMoves was mid × CopyTurn (at_phase a.job) (OverBy a.job b.job) a.task b.task was mid told tnew b.vms d)
   × (a.job.phase ≡ 6 → 7 ≤ b.job.phase → b.job.phase ≤ 10 → b.task.why ≡ 0 → CopyOf e.work.old.graph (b.task.plan.slot % 64) (b.task.source % 64) b.task.plan.machine)
   × (6 ≤ a.job.phase → a.job.phase ≤ 10 → b.task.why ≡ 0 → owner_of a.vms a.job.target ≡ a.job.target_owner)
   × (b.job.kind ≢ 0 → CopyKeeps (at_phase a.job) (OverBy a.job b.job) a.task b.task a.job b.job a.vms b.vms) × ToldDone a b
+  × (b.job.kind ≢ 0 → b.task.why ≡ 0 → CopyHands (at_phase a.job) a.task b.task e)
 
 -- **One turn of the job of a resume or a restore** (`job_step`), from the shell `a` and the inventory `d` to `b` and `e`: what it knows of its state, whatever that is, it
 -- knows after it too; it is the task of the same image, place and root; its branch is one that nothing referred to, the inventory has it as that until it is published,
