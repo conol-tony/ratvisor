@@ -2646,6 +2646,7 @@ def _parse_report(out):
         "volume attachments: ",
         "usb:",
         "network:",
+        "switches:",
         "forwards:",
     )
     indices = {}
@@ -2670,7 +2671,8 @@ def _parse_report(out):
         "volume_store": lines[indices["volume store: "] : indices["volume attachments: "]],
         "attachments_line": lines[indices["volume attachments: "]],
         "usb": lines[indices["usb:"] + 1 : indices["network:"]],
-        "network": lines[indices["network:"] + 1 : indices["forwards:"]],
+        "network": lines[indices["network:"] + 1 : indices["switches:"]],
+        "switches": lines[indices["switches:"] + 1 : indices["forwards:"]],
         "forwards": lines[indices["forwards:"] + 1 :],
     }
     return sections, ""
@@ -2751,7 +2753,7 @@ def _norm_net_status(lines):
 
 
 def _cross_check_report(shell, report, tag, sections, *, has_store):
-    """Cross-checks `system report` sections against `vm list`, `stor list`, `system usb`, `net status`, and `net list`."""
+    """Cross-checks `system report` sections against `vm list`, `stor list`, `system usb`, `net status`, `net switches`, and `net list`."""
     vm_out = ask(shell, report, "vm list", f"{tag}: cross-check vm list", absent=("unknown command",))
     report.expect(
         f"{tag}: report machine listing matches `vm list`",
@@ -2787,6 +2789,12 @@ def _cross_check_report(shell, report, tag, sections, *, has_store):
         f"{tag}: report network section matches `net status`",
         _norm_net_status(sections["network"]) == _norm_net_status(net_out.splitlines()),
         f"report={sections['network']!r} vs net_status={net_out.splitlines()!r}",
+    )
+    wired_out = ask(shell, report, "net switches", f"{tag}: cross-check net switches", absent=("unknown command",))
+    report.expect(
+        f"{tag}: report switches section matches `net switches`",
+        sections["switches"] == wired_out.splitlines(),
+        f"report={sections['switches']!r} vs net_switches={wired_out.splitlines()!r}",
     )
     fwd_out = ask(shell, report, "net list", f"{tag}: cross-check net list", absent=("unknown command",))
     report.expect(

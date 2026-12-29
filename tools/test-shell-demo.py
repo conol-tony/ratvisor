@@ -608,6 +608,7 @@ def test_report_validators_reject_leaks_and_wire_violations():
         "volume attachments: 0\n"
         "usb:\n"
         "network:\n"
+        "switches:\n"
         "forwards:\n"
     )
     not_loaded_leaked = not_loaded_clean.replace(
