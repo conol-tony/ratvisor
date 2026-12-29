@@ -17,7 +17,7 @@ New, and described in the [README](README.md#switches-vlans-routing-and-bridging
 - **It is kept.** On an area with an inventory, switches, ports, gateways, forwards and the uplink are as they were after a restart. On an area of 0.1, or with
   none, they work until ratvisor ends, and each command says so; there is no uplink then.
 - `net ports`, `net switches` and `net status` show it. `net status` also says why an uplink is shut, and how many frames were refused from the wire or lost on
-  the way to it. `system report` has a new section `switches:`.
+  the way to it; and of the network card its role as it is set and as it is now, its device and vendor, and its link. `system report` has the same, and a new section `switches:`.
 
 What changes for those who have 0.1:
 

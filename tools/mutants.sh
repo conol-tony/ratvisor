@@ -5403,6 +5403,28 @@ rv_shell ¦ w7-load-other-header ¦     if !head_check(h) || !head_is(h, &row, a
 # The loader compares the header with the row of another image than the one that it is to load. This one keeps the code's shape, and dies by the missing fact; the one above dies by a
 # missing name, and where the prover gives up.
 rv_shell ¦ w7-load-other-row ¦     let row = row_at(&disks.volumes.work.graph, at as usize);⏎    if !get_header( ¦     let row = row_at(&disks.volumes.work.graph, 7296);⏎    if !get_header(
+# A card that ratvisor stopped itself is said to have failed.
+rv_shell ¦ card-stopped-failed ¦     if stopped {⏎        return CARD_STOPPED; ¦     if stopped {⏎        return CARD_FAILED;
+# So is one that ratvisor never touched, as the uplink is for another card.
+rv_shell ¦ card-unused-failed ¦     if generation == 0 { CARD_UNUSED } else { CARD_FAILED } ¦     if generation == 0 { CARD_FAILED } else { CARD_FAILED }
+# One that failed is said to be only unused.
+rv_shell ¦ card-failed-unused ¦     if generation == 0 { CARD_UNUSED } else { CARD_FAILED } ¦     if generation == 0 { CARD_UNUSED } else { CARD_UNUSED }
+# A card that serves an access port is said to be a trunk's.
+rv_shell ¦ card-runs-as-trunk ¦         return if role < 3 { role } else { CARD_FAILED }; ¦         return if role < 3 { 2 } else { CARD_FAILED };
+# The firmware's card is said to do NAT while the graph has an uplink.
+rv_shell ¦ card-firmware-nat ¦         return if wanted == PRIVATE { 0 } else { CARD_UNUSED }; ¦         return if wanted == PRIVATE { 0 } else { 0 };
+# Outside the proofs: what is printed. `net status` does not hear that the card was stopped, and says that it failed. The compiled test reads the words.
+~rv_shell ¦ net-says-stopped-failed ¦ its.stopped, nic_generation(hw), its.wanted); ¦ false, nic_generation(hw), its.wanted);
+# Outside the proofs: what is printed. It takes it that ratvisor touched every card. The compiled test reads the words.
+~rv_shell ¦ net-says-unused-failed ¦ its.stopped, nic_generation(hw), its.wanted); ¦ its.stopped, 1, its.wanted);
+# Outside the proofs: what is printed. The role as it is set is said to be the one that the card has. The compiled test reads the words.
+~rv_shell ¦ net-says-role-as-set ¦     add_role(line, does);⏎ ¦     add_role(line, if wanted == PRIVATE { 0 } else if wanted == ACCESS { 1 } else { 2 });⏎
+# Outside the proofs: what is printed. The kind of the card that the uplink was made for, and not of the one that is there. The compiled test reads the words.
+~rv_shell ¦ net-says-saved-profile ¦ b"  its device and vendor", its.profile); ¦ b"  its device and vendor", wires.graph.uplink.profile);
+# Outside the proofs: what is printed. The link is said to be up only if the way is open. The compiled test reads the words.
+~rv_shell ¦ net-says-link-of-way ¦ put_text(hw, if its.link { ¦ put_text(hw, if its.stage == WAY_OPEN {
+# Outside the proofs: what is printed. The frames that were lost are said to be refused. The compiled test reads the numbers.
+~rv_shell ¦ net-says-lost-as-refused ¦ b"  frames refused from the wire: ", wires.wire_refused); ¦ b"  frames refused from the wire: ", wires.wire_full);
 MUTANTS
 }
 

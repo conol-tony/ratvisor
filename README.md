@@ -899,8 +899,9 @@ their tags, to a port of a real switch that is set up as a trunk:
 - **Only an Intel 82576 can bridge**, one that ratvisor drives itself. In practice that is QEMU's `igb`, where this was tested. On the I220 to I226, and on
   cards that the firmware drives, the answer is `bridge requires a supported direct NIC`, and NAT goes on.
 - It needs an area with an inventory. The uplink is for the very card that it was made with, by its address and its kind; with another one it stays `unavailable`, and NAT does not take its place.
-- `net status` says whether it is `open`, waits for a link, or is `unavailable`, and why, and how many frames were refused from the wire or lost on the way to it. If
-  the link goes, the card stops, or the drive does not say what it has, nothing goes through in either direction until ratvisor has looked at the drive and the card again. It does that by itself.
+- `net status` says whether it is `open`, waits for a link, or is `unavailable`, and why, and how many frames were refused from the wire or lost on the way to it. Of the card it
+  says who drives it, its role as it is set and as it is now (`NAT`, `bridge, access` or `bridge, trunk`; or `stopped` by ratvisor itself, `not used` as the uplink is for another card, or
+  `failed`), its device and vendor, and whether it has a link. `system report` has the same. If the link goes, the card stops, or the drive does not say what it has, nothing goes through in either direction until ratvisor has looked at the drive and the card again. It does that by itself.
 - A VLAN with a trunk or the uplink in it can have no gateway of ratvisor's, and the other way round. Addresses there are for the network, or the machines, to give.
 
 **What is kept apart, and what is not.**
