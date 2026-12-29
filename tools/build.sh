@@ -12,7 +12,7 @@ mkdir -p $out
 
 # The Rattle crates, each after those that it uses. `interface` says what a crate offers,
 # `bodies` compiles it to MIR, and `object` to machine code.
-crates=(rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_volumes rv_state rv_switch rv_nvme rv_usb rv_area rv_nic rv_vm rv_net rv_term rv_shell ratvisor)
+crates=(rv_hw rv_screen rv_serial rv_tables rv_setup rv_microcode rv_exit rv_volumes rv_state rv_switch rv_nvme rv_usb rv_area rv_nic rv_vm rv_net rv_term rv_shell ratvisor)
 declare -A uses=(
   [rv_hw]=""
   [rv_screen]="rv_hw"
@@ -30,6 +30,7 @@ declare -A uses=(
   [rv_shell]="rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_nvme rv_volumes rv_state rv_switch rv_area rv_nic rv_usb rv_vm rv_net rv_term"
   [rv_tables]="rv_hw"
   [rv_setup]="rv_hw rv_screen rv_serial rv_tables"
+  [rv_microcode]="rv_hw rv_screen rv_serial"
   [rv_exit]="rv_hw rv_screen rv_serial rv_tables rv_setup"
   [ratvisor]="rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_nvme rv_volumes rv_state rv_switch rv_area rv_nic rv_usb rv_vm rv_net rv_term rv_shell"
 )
@@ -56,12 +57,12 @@ $rattle imports --crate-name ratvisor --threads 4 --output $out/imports.o \
 
 # The foreign image: the assembly layer and those stubs, at the hypervisor's fixed address.
 gcc -c -ffreestanding -nostdinc -Iboot -o $out/hv.o boot/hv.S
-ld -m elf_x86_64 -static -nostdlib -z noexecstack -T boot/hv.ld -o $out/hv.image $out/hv.o $out/imports.o
+ld -m elf_x86_64 -static -nostdlib -z noexecstack --no-warn-rwx-segments -T boot/hv.ld -o $out/hv.image $out/hv.o $out/imports.o
 
 # Join the two, and flatten the result into the bytes that the stub copies into place.
 $rattle link --unproved --crate-name ratvisor --threads 4 --table-space 65536 \
   --output $out/hv.elf --image $out/hv.image "${objects[@]}" $library/core/core.rts
-python3 tools/mkflat.py $out/hv.elf $out/hv.bin $out/image.h rv_entry rv_prepare rv_screen rv_files
+python3 tools/mkflat.py $out/hv.elf $out/hv.bin $out/image.h rv_entry rv_prepare rv_screen rv_files rv_ucode
 
 # Every processor's record says that its thread-local data starts at 0, and all of them share one
 # record page layout (hv.S): that holds only while the code has no thread-local data, which it

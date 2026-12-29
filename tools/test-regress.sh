@@ -16,7 +16,7 @@ rattle=$RATTLE_HOME/bin/rattle
 library=$RATTLE_HOME/toolchain/root/bazel-out/k8-fastbuild/bin/library
 out=${1:-build/regress}
 mkdir -p "$out"
-crates=(rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_volumes rv_state rv_switch rv_nvme rv_usb rv_area rv_nic rv_vm rv_net rv_term rv_shell ratvisor)
+crates=(rv_hw rv_screen rv_serial rv_tables rv_setup rv_microcode rv_exit rv_volumes rv_state rv_switch rv_nvme rv_usb rv_area rv_nic rv_vm rv_net rv_term rv_shell ratvisor)
 # The reset, a read of a device's registers and the exit for CPUID are functions of rv_vm's own, so the test takes a copy of that crate where they
 # are public, which is all that differs,
 # and compiles that and the crates that use it again.
@@ -67,7 +67,7 @@ gcc -c -O1 -ffreestanding -fno-stack-protector -fno-pic -mno-red-zone -mgeneral-
 objcopy $(printf -- '--globalize-symbol=%s ' shared_words given_words vm_ranges rv_sectors rv_mac rv_buffer area_memory rv_nic rv_nic_kind rv_files cpu_count taken_words) build/hv.o $out/hv.o
 wraps=()
 for name in hw_vm_ask16 hw_vm_get16 hw_vm_put16 hw_vm_put64 hw_vm_say hw_vm_buffer hw_out8 hw_in8 hw_rdmsr hw_wrmsr hw_ipi hw_vmread hw_vmwrite hw_vmclear hw_vmptrld hw_store_page hw_nic_get hw_nic_put hw_usb_there hw_usb_get hw_usb_put hw_word_put hw_index hw_cpus hw_wait hw_fresh hw_slot_save hw_slot_out hw_slot_in; do wraps+=(--wrap=$name); done
-ld -m elf_x86_64 -static -nostdlib -z noexecstack -T boot/hv.ld -e t_start "${wraps[@]}" -o $out/regress.image $out/hv.o $out/regress.o $out/imports.o
+ld -m elf_x86_64 -static -nostdlib -z noexecstack --no-warn-rwx-segments -T boot/hv.ld -e t_start "${wraps[@]}" -o $out/regress.image $out/hv.o $out/regress.o $out/imports.o
 $rattle link --unproved --crate-name regress --table-space 65536 --output $out/regress --image $out/regress.image "${objects[@]}" $library/core/core.rts
 chmod +x $out/regress
 # On one processor: a machine's profile is what one of them says, and here they need not all be of one kind.

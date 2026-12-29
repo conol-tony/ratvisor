@@ -1,0 +1,313 @@
+//! Which microcode update a processor gets, and what is said of it. The file that the stub loaded holds one update after another,
+//! in the format of Intel's SDM (Vol. 3A, "Microcode Update Facilities"), as Intel publishes them; `docs/MICROCODE.md` says how it gets
+//! there. The assembly layer reads what a processor is and which revision it runs, asks `rv_microcode_choose` which update to load,
+//! loads that, and reads the revision again (`microcode` in hv.S), on every processor before `rv_main`. So the machine that the
+//! other contracts speak of is the one with its new microcode.
+//!
+//! What is proved: the update that is chosen lies whole inside the file, where the walk from its start comes; its header is good, it is
+//! meant for that processor, its checksums hold, and it is newer than what the processor runs and as new as any such update in the
+//! file; and there is none only if the file has none such. That the processor takes it is not proved, but looked at afterwards.
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use rv_hw::Hw;
+use rv_serial::{put_text, say};
+
+/// What the assembly layer reads of a processor: the vendor's name, as CPUID gives it in EBX, EDX and ECX; the signature, CPUID's
+/// leaf 1 in EAX; which platform it is, 0 to 7; and the revision of its microcode. On a processor that is not Intel's the last two
+/// are 0, and nobody read them.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Seen {
+    pub vendor: [u32; 3],
+    pub signature: u32,
+    pub platform: u32,
+    pub revision: u32,
+}
+
+/// What the file has for a processor: the revision of the newest update that is meant for it and whole, and its date; whether there
+/// is any (1 or 0); and whether anything in the file is damaged (1 or 0): an update that is meant for it, or a header.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Found {
+    pub revision: u32,
+    pub date: u32,
+    pub any: u32,
+    pub damaged: u32,
+}
+
+/// Whether the vendor's name is "GenuineIntel". No other vendor's updates are known here: what they look like is not Intel's
+/// format, and they are loaded in another way.
+pub fn is_intel(vendor: &[u32; 3]) -> bool
+    ensures { result ≡ specs.intel vendor.now }
+{
+    vendor[0] == 0x756e_6547 && vendor[1] == 0x4965_6e69 && vendor[2] == 0x6c65_746e
+}
+
+/// A revision by its place in the order of revisions, which are signed numbers: those with bit 31 come before all others.
+fn rank(revision: u32) -> u32
+    ensures { result ≡ specs.rank revision }
+{
+    if revision < 0x8000_0000 { revision + 0x8000_0000 } else { revision - 0x8000_0000 }
+}
+
+/// How many words an update has whose header is at `at`, with its data and its table of further signatures.
+fn size_of(file: &[u32], at: usize) -> usize
+    requires { at + 12 ≤ length file.now }
+    ensures { result ≡ specs.size file.now at }
+{
+    if file[at + 7] == 0 { 512 } else { (file[at + 8] / 4) as usize }
+}
+
+/// How many of them are its header and its data.
+fn body_of(file: &[u32], at: usize) -> usize
+    requires { at + 12 ≤ length file.now }
+    ensures { result ≡ specs.body file.now at }
+{
+    if file[at + 7] == 0 { 512 } else { 12 + (file[at + 7] / 4) as usize }
+}
+
+/// Whether there is an update's header at `at`, of a version that is known, and all of the update is in the file.
+fn headed(file: &[u32], at: usize) -> bool
+    requires { at ≤ length file.now }
+    ensures { result ≡ specs.headed file.now at }
+    ensures inside { result ≡ true → specs.Inside file.now at }
+{
+    if file.len() - at < 12 {
+        return false;
+    }
+    if file[at] != 1 || file[at + 5] != 1 {
+        return false;
+    }
+    if file[at + 7] != 0 && (file[at + 7] % 4 != 0 || file[at + 8] % 1024 != 0) {
+        return false;
+    }
+    body_of(file, at) <= size_of(file, at) && size_of(file, at) <= file.len() - at
+}
+
+/// Whether the platform is one of those that an update's flags name.
+fn named(flags: u32, platform: u32) -> bool
+    requires { platform < 8 }
+    ensures { result ≡ specs.named flags platform }
+{
+    (flags >> platform) % 2 == 1
+}
+
+/// Whether an update's table of further signatures has the form that its count says, and it has one.
+fn tabled(file: &[u32], at: usize) -> bool
+    requires { specs.Inside file.now at }
+    ensures { result ≡ specs.tabled file.now at }
+    ensures shape {
+        result ≡ true
+          → specs.size file.now at ≡ specs.body file.now at + 5 + specs.word file.now (at + specs.body file.now at) * 3
+    }
+{
+    let body = body_of(file, at);
+    let size = size_of(file, at);
+    size - body >= 5 && size - body - 5 == file[at + body] as usize * 3
+}
+
+/// Whether an update is meant for a processor: its header says so, or an entry of its table, with a checksum of its own.
+fn meant(file: &[u32], at: usize, signature: u32, platform: u32) -> bool
+    requires { specs.Inside file.now at × (platform < 8) }
+    ensures { result ≡ specs.meant file.now at signature platform }
+{
+    if file[at + 3] == signature && named(file[at + 6], platform) {
+        return true;
+    }
+    if !tabled(file, at) {
+        return false;
+    }
+    let first = at + body_of(file, at) + 5;
+    let count = file[first - 5] as usize;
+    let own = file[at + 3].wrapping_add(file[at + 6]).wrapping_add(file[at + 4]);
+    let mut n: usize = 0;
+    while n < count {
+        let entry = first + n * 3;
+        if file[entry] == signature
+            && named(file[entry + 1], platform)
+            && file[entry].wrapping_add(file[entry + 1]).wrapping_add(file[entry + 2]) == own
+        {
+            return true;
+        }
+        n += 1;
+    }
+    false
+}
+
+/// The sum of `count` words of the file from `from` on, as the checksums add them.
+fn sum(file: &[u32], from: usize, count: usize) -> u32
+    requires { from + count ≤ length file.now }
+    ensures { result ≡ specs.sum file.now from count }
+{
+    let mut total: u32 = 0;
+    let mut n: usize = 0;
+    while n < count {
+        total = total.wrapping_add(file[from + n]);
+        n += 1;
+    }
+    total
+}
+
+/// Whether an update is as it was made: its header and data add up to 0, and so does its table, if it has one.
+fn whole(file: &[u32], at: usize) -> bool
+    requires { specs.Inside file.now at }
+    ensures { result ≡ specs.whole file.now at }
+{
+    let body = body_of(file, at);
+    let size = size_of(file, at);
+    if sum(file, at, body) != 0 {
+        return false;
+    }
+    size == body || tabled(file, at) && sum(file, at + body, size - body) == 0
+}
+
+/// Which update of the file a processor of Intel's is to load: where its data are, in bytes from the start of the file, or 0 for none.
+fn choose(file: &[u32], signature: u32, platform: u32, revision: u32, found: &mut Found) -> u64
+    requires { (platform < 8) × (length file.now < 2 ^ 32) }
+    ensures chosen { result ≢ 0 → specs.Chosen file.now signature platform revision result }
+    ensures newest { specs.Newest file.now signature platform found.new }
+    ensures none {
+        result ≡ 0
+          → (m : ℕ) → specs.good file.now (specs.place file.now m) signature platform ≡ true
+          → specs.rank (specs.word file.now (specs.place file.now m + 1)) ≤ specs.rank revision
+    }
+    ensures damaged { specs.Damaged file.now signature platform found.new.damaged }
+{
+    *found = Found { revision: 0, date: 0, any: 0, damaged: 0 };
+    let mut best: usize = 0;
+    let mut at: usize = 0;
+    while at < file.len() {
+        if !headed(file, at) {
+            // Where the next one starts is not known.
+            found.damaged = 1;
+            break;
+        }
+        if meant(file, at, signature, platform) {
+            if !whole(file, at) {
+                found.damaged = 1;
+            } else if found.any == 0 || rank(file[at + 1]) > rank(found.revision) {
+                found.any = 1;
+                found.revision = file[at + 1];
+                found.date = file[at + 2];
+                best = at;
+            }
+        }
+        at += size_of(file, at);
+    }
+    if found.any == 1 && rank(found.revision) > rank(revision) { best as u64 * 4 + 48 } else { 0 }
+}
+
+/// What the assembly layer asks on each processor, when it is that processor's turn: which update of the file it is to load.
+#[unsafe(no_mangle)]
+pub extern "C" fn rv_microcode_choose(file: &[u32], seen: &Seen, found: &mut Found) -> u64
+    ensures chosen {
+        result ≢ 0
+          → (specs.intel seen.now.vendor ≡ true)
+              × specs.Chosen file.now seen.now.signature seen.now.platform seen.now.revision result
+    }
+    ensures none {
+        result ≡ 0 → specs.intel seen.now.vendor ≡ true → seen.now.platform < 8 → length file.now < 2 ^ 32
+          → (m : ℕ) → specs.good file.now (specs.place file.now m) seen.now.signature seen.now.platform ≡ true
+          → specs.rank (specs.word file.now (specs.place file.now m + 1)) ≤ specs.rank seen.now.revision
+    }
+    ensures newest {
+        specs.intel seen.now.vendor ≡ true → seen.now.platform < 8 → length file.now < 2 ^ 32
+          → specs.Newest file.now seen.now.signature seen.now.platform found.new
+              × specs.Damaged file.now seen.now.signature seen.now.platform found.new.damaged
+    }
+{
+    *found = Found { revision: 0, date: 0, any: 0, damaged: 0 };
+    if !is_intel(&seen.vendor) || seen.platform >= 8 || file.len() >= 0x1_0000_0000 {
+        return 0;
+    }
+    choose(file, seen.signature, seen.platform, seen.revision, found)
+}
+
+/// What came of it on a processor.
+pub const NO_FILE: u64 = 0;
+pub const NOT_INTEL: u64 = 1;
+pub const CALLED_OFF: u64 = 2;
+pub const NOT_THERE: u64 = 3;
+pub const NOT_NEWER: u64 = 4;
+pub const LOADED: u64 = 5;
+pub const NOT_TAKEN: u64 = 6;
+
+/// By how long the file is, whether all processors came for their turns, what the processor was before, what the file has for it, and the
+/// revision that it runs now.
+pub fn verdict(words: u64, came: bool, before: &Seen, found: &Found, now: u32) -> u64
+    ensures { result ≡ specs.verdict words came (specs.intel before.now.vendor) before.now.revision found.now now }
+{
+    if !is_intel(&before.vendor) {
+        NOT_INTEL
+    } else if words == 0 {
+        NO_FILE
+    } else if !came {
+        CALLED_OFF
+    } else if found.any == 0 {
+        NOT_THERE
+    } else if rank(found.revision) <= rank(before.revision) {
+        NOT_NEWER
+    } else if now == found.revision {
+        LOADED
+    } else {
+        NOT_TAKEN
+    }
+}
+
+/// How many of the first `cpus` processors run another revision than `own`.
+pub fn others(revisions: &[u32; 512], cpus: u64, own: u32) -> u64
+    requires { cpus ≤ 512 }
+    ensures { result ≡ specs.others revisions.now own cpus }
+{
+    let mut count: u64 = 0;
+    let mut n: u64 = 0;
+    while n < cpus {
+        if revisions[n as usize] != own {
+            count += 1;
+        }
+        n += 1;
+    }
+    count
+}
+
+/// Says on the bootstrap processor what came of it: `before` and `found` are this processor's, and `revisions` what each of the `cpus`
+/// processors ran after its turn, if they came (`came`).
+#[unsafe(no_mangle)]
+pub extern "C" fn rv_microcode_report(hw: &mut Hw, words: u64, came: bool, before: &Seen, found: &Found, now: u32, revisions: &[u32; 512], cpus: u64)
+    ensures { hw.new ≡ hw.old }
+{
+    say(hw, b"processor signature", before.signature as u64);
+    let what = verdict(words, came, before, found, now);
+    if what == NOT_INTEL {
+        put_text(hw, b"ratvisor: microcode is only updated on Intel's processors\r\n");
+        return;
+    }
+    say(hw, b"microcode revision", before.revision as u64);
+    if what == NO_FILE {
+        put_text(hw, b"ratvisor: no microcode file, going on with the firmware's\r\n");
+        return;
+    }
+    if what == CALLED_OFF {
+        put_text(hw, b"ratvisor: microcode not updated: not every processor came\r\n");
+        return;
+    }
+    if found.damaged != 0 {
+        put_text(hw, b"ratvisor: the microcode file is damaged\r\n");
+    }
+    if what == NOT_THERE {
+        put_text(hw, b"ratvisor: no good microcode for this processor in the file\r\n");
+    } else if what == NOT_NEWER {
+        say(hw, b"microcode not updated, the file has only", found.revision as u64);
+    } else if what == LOADED {
+        say(hw, b"microcode updated to", now as u64);
+    } else {
+        say(hw, b"the processor did not take microcode", found.revision as u64);
+    }
+    if cpus <= 512 {
+        let differ = others(revisions, cpus, now);
+        if differ != 0 {
+            say(hw, b"processors with another microcode", differ);
+        }
+    }
+}
