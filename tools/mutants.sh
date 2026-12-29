@@ -5287,7 +5287,7 @@ rv_shell ¦ w5-clone-place-of-other ¦         job: job.generation, from: from a
 # Or a turn goes on with those of another.
 rv_shell ¦ w5-clone-place-changes ¦         shell.task.since = if blocked { 0 } else { shell.task.since }; ¦         shell.task.since = if blocked { 0 } else { shell.task.since };⏎        if at == 9 {⏎            shell.task.fork.job = shell.job.generation;⏎        }
 # The job goes on for the owner that the copy's place had before the copy came to run.
-rv_shell ¦ w5-clone-owner-before ¦     let_through(wires, to, owner, forgotten, FRESH);⏎    mark(vms, to as usize, RUNNING);⏎    job.target_owner = vms.owner[to as usize]; ¦     let_through(wires, to, owner, forgotten, FRESH);⏎    mark(vms, to as usize, RUNNING);⏎    job.target_owner = owner;
+rv_shell ¦ w5-clone-owner-before ¦     let_through(wires, to, owner, forgotten, FRESH);⏎    mark(vms, to as usize, RUNNING);⏎    job.target_owner = vms.owner[to as usize]; ¦     let_through(wires, to, owner, forgotten, FRESH);⏎    job.target_owner = vms.owner[to as usize];⏎    mark(vms, to as usize, RUNNING);
 # Whoever is in the copy's place by then counts as the copy.
 rv_shell ¦ w5-clone-any-owner ¦         if copy != job.target_owner { ¦         if copy == 0 {
 # A clone that was refused something is told as done.
