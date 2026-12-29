@@ -4,7 +4,7 @@ ratvisor go on between any two reads of it, one step at a time, as they do in QE
 it was or not known; and where packets were lost is said only if that is certain. Then the same with the tool as it must not be, which has to be seen.
 Needs no KVM, no build and no root.
 
-usage: test-net-uplink.py [--tool FILE]      with FILE only the tests, of that tool
+usage: test-net-uplink.py [--tool FILE] [--seeds N]      with FILE only the tests, of that tool; N made-up worlds of each kind and not 30
 
 Exit status: 0 if all is as it should be."""
 import argparse, concurrent.futures, os, random, struct, sys, threading, types
@@ -97,7 +97,7 @@ def looking(u, world, between=lambda: None):
     class Seen(u.Inside):
         def __init__(self):
             self.words, self.ranges, self.low = WORDS, RANGES, 1 << 31
-            self.begin() if hasattr(self, "begin") else self.__dict__.update(over=None, log=[], seen={}, marks=[], failed=None, lock=u.threading.Lock())
+            self.begin() if hasattr(self, "begin") else self.__dict__.update(over=u.threading.Event(), log=[], seen={}, marks=[], failed=None, lock=u.threading.Lock())
 
         def at(self, where, n):
             between()
@@ -107,16 +107,15 @@ def looking(u, world, between=lambda: None):
     return Seen()
 
 
-def certain(e):
-    """Whether the tool says that the frame is what it has of it; one from before it said so meant all that it had."""
-    return e.get("sure", bool(e["frame"]))
+# Worlds at the fastest pace in which a frame reads as one that came much later: the place that it had was used, and used again, before the next look.
+LATER = (123, 331, 343, 352)
 
 
 def between_reads(u, pace, seeds, whole=True):
     """Any order: what is wrong and how often; in how many worlds a hole was said to be there; and how many of the frames were certain. If not `whole`,
     the driver may also stand in the middle of a frame for any number of looks, with its memory written and nothing said of it."""
     wrong, holes, known, all_ = {}, 0, 0, 0
-    for seed in range(seeds):
+    for seed in (*range(seeds), *(LATER if pace == 1 else ())):
         r = random.Random(seed)
         world = World(r, 200, pace)
         inside = looking(u, world, world.step)
@@ -137,10 +136,10 @@ def between_reads(u, pace, seeds, whole=True):
         got, hole = inside.sent(0), bool(getattr(inside, "gaps", None))
         for name, bad in (("a frame is missing, or there twice, and no hole is said to be there", [e["n"] for e in got] != list(range(len(world.truth))) and not hole),
                           ("a taken frame is said to wait, or one that waits to be taken", any((e["taken"] is not None) != (e["n"] < world.used) for e in got)),
-                          ("a frame is said to be another for certain", any(certain(e) and e["frame"] != world.truth[e["n"]][:64] for e in got if e["n"] < len(world.truth))),
-                          ("a frame reads as another", whole and any(e["frame"] not in (b"", world.truth[e["n"]][:64]) for e in got if e["n"] < len(world.truth)))):
+                          ("a frame is said to be another", any(e["frame"] not in (b"", world.truth[e["n"]][:64]) for e in got if e["n"] < len(world.truth))),
+                          ("a frame reads as another", whole and pace < 1 and any(e.get("read") not in (None, b"", world.truth[e["n"]][:64]) for e in got if e["n"] < len(world.truth)))):
             wrong[name] = wrong.get(name, 0) + bad
-        holes, known, all_ = holes + hole, known + sum(certain(e) for e in got), all_ + len(got)
+        holes, known, all_ = holes + hole, known + sum(bool(e["frame"]) for e in got), all_ + len(got)
     return {name: n for name, n in wrong.items() if n}, holes, known / max(all_, 1)
 
 
@@ -195,7 +194,7 @@ def reused(u):
             inside.look()
             inside.look()
             said = watched(u, inside, 0, 5000, "1452", wire)
-            true = all(e["frame"] == order[e["n"]][:64] for e in inside.sent(0) if certain(e))
+            true = all(e["frame"] == order[e["n"]][:64] for e in inside.sent(0) if e["frame"])
             want = "" if wire else "LOST after ratvisor took them" if seen else "WHERE they were lost is not known"
             cases.append((f"{name}, {idle} looks between: nothing false is certain", true and want in said and ("LOST" in said) + ("WHERE" in said) == (want != ""), said))
     return cases
@@ -309,7 +308,7 @@ def told(u):
             def __init__(self):
                 self.begin() if hasattr(self, "begin") else self.__dict__.update(over=u.threading.Event(), log=[], lock=u.threading.Lock())
                 self.good, self.looks = {}, 0
-                self.log, self.gaps, self.failed = [dict(vm=1, which=self.FROM, n=n, put=1.0, taken=t, frame=f, sure=bool(f) and not more) for n, (f, t, *more) in enumerate(frames)], gaps or {}, failed
+                self.log, self.gaps, self.failed = [dict(vm=1, which=self.FROM, n=n, put=1.0, taken=t, frame=b"" if more and hasattr(self, "gaps") else f, read=f) for n, (f, t, *more) in enumerate(frames)], gaps or {}, failed
 
             def look(self):
                 if moves and not failed:
@@ -334,7 +333,8 @@ def told(u):
         ("send took one, and one that is not certain reads as it", ask(once, 0, [(ip, 2.0, "not certain")]), "WHERE they were lost is not known"),
         ("send took two, and one of them is certain", ask("1452,1452", 0, [(ip, 2.0), (ip, 2.0, "not certain")]), "WHERE they were lost is not known"),
         ("send took one, which is certain, and another is not", ask(once, 0, [(b"", 2.0), (ip, 2.0)]), "LOST after ratvisor took them"),
-        ("the same, and the ring has a hole", ask(once, 0, [(b"", 2.0), (ip, 2.0)], gaps={1: "a hole"}), "WHERE they were lost is not known"),
+        ("send took five, which are certain, and what came at the machine's start is not", ask(",".join([once] * 5), 0, [(b"", 2.0), (other, 2.0, "not certain")] + [(ip, 2.0)] * 5), "LOST after ratvisor took them"),
+        ("send took one, which is certain, and the ring has a hole", ask(once, 0, [(b"", 2.0), (ip, 2.0)], gaps={1: "a hole"}), "WHERE they were lost is not known"),
         ("send took one, and two are certain", ask(once, 0, [(ip, 2.0), (ip, 2.0)]), "WHERE they were lost is not known"),
         ("nobody knows what send gave", ask(None, 0, [(ip, 2.0)]), "WHERE they were lost is not known"),
         ("it waits in the ring", ask(once, 0, [(other, 2.0), (ip, None)]), "LOST in the ring: ratvisor has taken none by now"),
@@ -357,11 +357,11 @@ def check(u, say=print, seeds=30):
     row("a frame that is put in and taken between the reads of the two counts is taken, once", got == [True], got)
     for name, pace in (("slow", 0.02), ("fast", 0.2), ("much too fast", 1.0)):
         wrong, holes, known = between_reads(u, pace, seeds)
-        row(f"{seeds} worlds of 203 frames, {name}, in any order: each is there once, taken if it was, and what it was or not known", not wrong, wrong or f"{known:.0%} certain, {holes} with a hole")
+        row(f"{seeds + (len(LATER) if pace == 1 else 0)} worlds of 203 frames, {name}, in any order: each is there once, taken if it was, and what it was or not known", not wrong, wrong or f"{known:.0%} known, {holes} with a hole")
         if name == "slow":
-            row("and no hole is said to be there, and some are certain", not holes and known > 0.2)
+            row("and no hole is said to be there, and some are known", not holes and known > 0.2)
     wrong, holes, known = between_reads(u, 0.02, seeds, False)
-    row(f"{seeds} worlds whose driver also stands in the middle of a frame: what is certain is true", not wrong and not holes and known > 0.2, wrong or f"{known:.0%} certain")
+    row(f"{seeds} worlds whose driver also stands in the middle of a frame: the same", not wrong and not holes and known > 0.2, wrong or f"{known:.0%} known")
     missed = gone(u, seeds)
     row(f"{seeds} worlds whose ring is gone for one look, from any moment on: a hole is said to be there", not missed, missed or "")
     for name, good, said in reused(u) + sight(u) + told(u):
@@ -379,23 +379,24 @@ CONTROLS = (
                 if False:
 '''),
     ("the next look does not count", "for e, has in self.fresh.get(vm, []):", "for e, has in []:"),
-    ("a frame whose place was used again is what is there then", "if (e, has) in maybe and any(", "if False and any("),
+    ("what was read of a frame whose place was used again stays", "if (e, has) in maybe and any(", "if False and any("),
     ("a ring that is gone leaves no hole", "if (vm, which) in self.seen:", "if False:"),
     ("counts that do not fit leave no hole", 'self.hole(vm, "the counts of a ring did not fit")', "pass"),
     ("a look counts for a machine whose ring it did not read", "read = lambda: self.good.get(vm, 0) >= good + 2", "read = lambda: True"),
     ("a hole does not count", "        elif why:\n", "        elif False:\n"),
-    ("a frame is certain though it was taken before it was read", 'e["sure"] = (e["n"] - still) % 65536 < 128', 'e["sure"] = True'),
-    ("what was not seen for certain does not count", "        elif not good or len(sure) != good:\n", "        elif not good:\n"),
+    ("a frame is known though it was taken before it was read", 'e["read"] if (e["n"] - still) % 65536 < 128 else b""', 'e["read"]'),
+    ("what was not seen for certain does not count", "        elif not good or len(mine) != good:\n", "        elif not good:\n"),
 )
 
 
 def main():
     a = argparse.ArgumentParser(usage=__doc__)
     a.add_argument("--tool")
+    a.add_argument("--seeds", type=int, default=30)
     a = a.parse_args()
     text = open(a.tool or TOOL).read()
     print("== What net-uplink.py says of a machine's frames ==")
-    ok = check(tool(text))
+    ok = check(tool(text), seeds=a.seeds)
 
     def control(c):
         name, old, new = c
