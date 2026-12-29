@@ -898,7 +898,7 @@ class Inside:
         try:
             while not self.over.is_set():
                 self.look()
-                time.sleep(0.001)
+                time.sleep(0.002)
         except Exception as e:                                                  # QEMU ended, or it is not as this knows it: that is said, and decides nothing
             if not self.over.is_set():
                 self.failed = repr(e)
@@ -935,8 +935,8 @@ class Inside:
 
 class Late(threading.Thread):
     """Makes ratvisor's router answer the second machine late, as a processor that is busy for a second does: QEMU's thread of the first processor,
-    which has ratvisor's shell and its network, stands still, and all others go on. It begins once the machine's helper (guest/clone-id) has asked
-    three times whether its address is free, and ends when it has asked for its router three times in 0.75 s and given up."""
+    which has ratvisor's shell and its network, stands still, and all others go on. It begins while the machine's helper (guest/clone-id) asks three times,
+    0.25 s apart, whether its address is free, so half a second before it is needed, and ends when it has asked for its router three times in 0.75 s and given up."""
     SEIZE, INTERRUPT, DETACH, ALL_THREADS = 0x4206, 0x4207, 17, 0x40000000
 
     def __init__(self, inside, thread, vm=1):
@@ -961,9 +961,8 @@ class Late(threading.Thread):
 
     def run(self):
         try:
-            if not self.until(lambda: len(self.count(self.own)) >= 3, 120):
+            if not self.until(lambda: len(self.count(self.own)) >= 2, 120):
                 raise RuntimeError("the machine never asked whether its address is free")
-            time.sleep(0.1)
             self.trace(self.SEIZE)                                              # the thread that began it ends it: that is this one
             try:
                 self.trace(self.INTERRUPT)
@@ -1017,7 +1016,7 @@ def whereabouts(inside, vm, port, sent, wire):
     took = sum(e["taken"] is not None for e in mine)
     lost = ("" if wire else "; LOST in the machine: nothing was sent" if not mine else "; LOST in the ring: ratvisor took none" if not took else "; LOST by ratvisor, or between it and the card")
     every = inside.sent(vm)
-    return (f"send took {gave}{why}; {len(mine)} in the ring, {took} taken by ratvisor, {took - wire} of these dropped, {wire} on the wire{lost}. "
+    return (f"send took {gave}{why}; {len(mine)} in the ring, {took} taken by ratvisor, {max(0, took - wire)} of these dropped, {wire} on the wire{lost}. "
             f"Of all its {len(every)} frames ratvisor took {sum(e['taken'] is not None for e in every)}, and it gave the machine {len(inside.given(vm))}" + (f"; the look inside ended: {inside.failed}" if inside.failed else ""))
 
 
@@ -1703,7 +1702,10 @@ def live(res, tmp, model, part="live"):
         sh.io.sendall(NETWORK.encode() + b"\r")
         got = "".join(sh.until_raw(r"NETWORK-END", 15))
         said.write(sd.clean_output(got) + "\n")
-        said_last[name] = network(got)
+        try:
+            said_last[name] = network(got)
+        except (LookupError, ValueError) as e:                                  # the kernel may have written in between
+            said_last[name] = f"this cannot be read ({e!r}); it is in the console's text"
         note(f"{name}, {when}: {said_last[name]}")
     try:
         with sd.launch_shell(f"{out}/{part}", disk_mib=0 if direct else 128, nic=False, smp=4, mem=6144, extra_qemu_args=args, qemu_timeout=280) as (sh, greeting):
@@ -1779,8 +1781,8 @@ def live(res, tmp, model, part="live"):
                 res.ok("the first processor stood still while app asked for its router, and no answer came in time", late.failed is None and len(held) == 3 and asked[2]["put"] + 0.25 < asked[0]["taken"],
                        late.failed or f"{late.stood:.2f} s; the answers took {', '.join(f'{w * 1000:.0f}' for w in held)} ms")
                 got = said_last["app"]
-                res.ok("app's helper saw it", "10.213.1.1 does not answer" in got, got.split("its helper: ")[1])
-                res.ok("app has its router all the same", "default route 10.213.1.1;" in got, got.split(";")[1].strip())
+                res.ok("app's helper saw it", "10.213.1.1 does not answer" in got, got.split("its helper: ")[-1])
+                res.ok("app has its router all the same", "default route 10.213.1.1;" in got, "".join(got.split(";")[1:2]).strip())
             if direct:
                 qmp("set_link", name="uplink", up=False)
                 down = outside.wait(lambda: not int(re.search(r"its state now ([0-9a-f]+)", ask("net status"))[1], 16) >> 1 & 1, 10)
