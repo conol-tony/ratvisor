@@ -20,8 +20,9 @@ Loading job = (job.kind ≡ 2) ⊎ (job.kind ≡ 3)
 
 -- Between two turns the job is only taken back, if anything; its task stays; and a machine that has gone does not come back with the same owner's number.
 abbrev pub Between : Shell → Shell → Type 0
-Between b c = ((c.job ≡ b.job) ⊎ Cancelled b.job c.job) × (c.task ≡ b.task)
+Between b c = ((c.job ≡ b.job) ⊎ Cancelled b.job c.job) × (c.task ≡ record b.task { looked = c.task.looked; why = c.task.why })
   × (owner_of c.vms c.job.target ≡ c.job.target_owner → owner_of b.vms b.job.target ≡ b.job.target_owner)
+  × (c.task.why ≡ 0 → b.task.why ≡ 0)
 
 -- The volume that a restore's machine gets was made in an earlier turn `k`: nothing referred to it before, and its ID is the one that the task has.
 abbrev pub MadeBy : (ℕ → Volumes Token Medium) → (ℕ → Volumes Token Medium) → ℕ → ℕ → Type 0
@@ -48,10 +49,15 @@ fresh_knows s v job task kinds fresh =
                 (λ is _. absurd (omega (is, fresh.0, fresh.5))), (λ is _. absurd (omega (is, fresh.0, fresh.5))) ) )),
           (λ blocked. absurd (omega (blocked, fresh.0))) )) )
 
+-- When the drive was looked for, or why it was refused: neither is anything that is known of the state, and one that is refused knows nothing.
+looked_knows : (s : ℕ → ℕ) (v : Vms) (job : Job) (t : Task) (l w : ℕ) → (w ≡ 0 → t.why ≡ 0) → JobKnows s v job t → JobKnows s v job (record t { looked = l; why = w })
+unfolding JobKnows Ready Known Loads
+looked_knows s v job t l w none knows = (knows.0, (λ here kinds why0. knows.1 here kinds (none why0)))
+
 -- What comes between two turns takes nothing from what is known.
 between_knows : (s : ℕ → ℕ) (b c : Shell) → Between b c → JobKnows s b.vms b.job b.task → JobKnows s c.vms c.job c.task
 unfolding JobKnows Ready
-between_knows s b c is knows = subst (λ (t : Task). JobKnows s c.vms c.job t) (sym is.1) (elim is.0 [
+between_knows s b c is knows = subst (λ (t : Task). JobKnows s c.vms c.job t) (sym is.1) (looked_knows s c.vms c.job b.task c.task.looked c.task.why is.3 (elim is.0 [
   | inl same ↦ subst (λ (j : Job). JobKnows s c.vms j b.task) (sym same)
       (knows.0, (λ here. knows.1 (is.2 (subst (λ (j : Job). owner_of c.vms j.target ≡ j.target_owner) (sym same) here))))
   | inr back ↦
@@ -63,7 +69,7 @@ between_knows s b c is knows = subst (λ (t : Task). JobKnows s c.vms c.job t) (
             elim half [ | inl blocked ↦ omega ((back.3.1 blocked).1) | inr on ↦ (λ two. mine.3 (sym (back.3.0 on).1 ∙ two)) ])),
         (λ _ _ _. elim half [
           | inl blocked ↦ ((λ _ low. absurd (omega (low, (back.3.1 blocked).0))), (λ _. (omega ((back.3.1 blocked).1), (λ _ open_. absurd (open_ (back.3.1 blocked).1)))))
-          | inr on ↦ ((λ _ low. absurd (omega (low, (back.3.0 on).0))), (λ is12. absurd (omega (is12, (back.3.0 on).0)))) ]) ) ])
+          | inr on ↦ ((λ _ low. absurd (omega (low, (back.3.0 on).0))), (λ is12. absurd (omega (is12, (back.3.0 on).0)))) ]) ) ]))
 
 -- The phase that comes after one of a resume or a restore is not 2, is 3 only after 2, and is one from 4 on only after the first one or one from 3 on.
 follows : (kind p : ℕ) → (kind ≡ 2) ⊎ (kind ≡ 3) → (next_phase kind p ≢ 2) × (next_phase kind p ≡ 3 → p ≡ 2) × (4 ≤ next_phase kind p → (p ≡ 1) × (next_phase kind p ≡ 4) ⊎ (3 ≤ p))
@@ -105,7 +111,7 @@ one_more s before after first a b c n kinds goes_ has is turn between =
         | inl same ↦ is.6 (sym same ∙ three) | inr up ↦ is.5 (at_low up.1 ∙ next.1 (sym up.2 ∙ three)) ]),
       (λ restore root none low high.
         let restore_ : a.job.kind ≡ 3 = sym kind ∙ restore in
-        let none_ : b.task.why ≡ 0 = ap (λ (t : Task). t.why) (sym between.1) ∙ none in
+        let none_ : b.task.why ≡ 0 = between.3 none in
         let before_ : 4 ≤ at_phase a.job → at_phase a.job ≤ 10 → MadeBy before after (suc n) c.task.plan.id = λ l h.
             let was = is.7 restore_ (omega (root, task.3)) (from_.1 none_) l h in
             let same : c.task.plan.id ≡ a.task.plan.id = task.4 (omega (l)) in

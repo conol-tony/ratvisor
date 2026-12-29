@@ -5180,6 +5180,13 @@ fn lose_owner(job: &mut Job)
     ensures sources { (job.new.source ≡ job.old.source) × (job.new.source_owner ≡ job.old.source_owner) }
     ensures kept { job.new.kind ≡ job.old.kind }
     ensures some { job.old.phase ≢ 0 → job.new.phase ≢ 0 }
+    // What has another number, or was cancelled, is what goes back.
+    ensures same { (job.new.phase ≡ 11) ⊎ (job.new ≡ record job.old { phase = job.new.phase; stuck = job.new.stuck }) ⊎ (job.new.phase ≡ 12) × (job.new.stuck ≡ 11) }
+    // It stays in its phase only if it could not be taken back, for it was before, or has the last number.
+    ensures late {
+        1 ≤ job.old.phase → job.old.phase < 6 → job.old.kind ≢ 0 → specs.at_phase job.new ≡ job.old.phase
+          → (job.old.cancel ≢ 0) ⊎ (job.old.generation ≡ 18446744073709551615)
+    }
 {
     if cancel_job(job) != ASKED_BACK && job.kind != 0 && job.phase != 0 && job.phase < UNDOING {
         job.stuck = job.phase;
@@ -5557,6 +5564,8 @@ fn fork_place(hw: &mut Hw, config: &Config, layout: &Layout, vms: &mut Vms, job:
     ensures same { (i : ℕ) → get_or vms.old.state i 0 ≢ 0 → get_or vms.new.state i 0 ≡ get_or vms.old.state i 0 }
     ensures others { (i : ℕ) → i < 64 → i ≢ task.old.plan.slot % 64 → get_or vms.new.state i 0 ≡ get_or vms.old.state i 0 }
     ensures job { (job.new ≡ record job.old { target_owner = job.new.target_owner }) × (task.new.kind ≡ task.old.kind) × (task.new.plan ≡ task.old.plan) }
+    // As many processors are handed over as the machine has.
+    ensures count { result ≡ 0 → task.new.fork.count ≡ get_or vms.old.vcpus (task.old.source % 64) 0 }
     ensures why { task.new.why ≡ task.old.why }
     ensures enters { get_or vms.new.state (task.old.plan.slot % 64) 0 ≡ 2 → get_or vms.old.state (task.old.plan.slot % 64) 0 ≡ 2 }
 {
@@ -6012,6 +6021,7 @@ fn or_lost(disks: &Disks, why: u64) -> u64
 
 /// The checksum with `count` zeros more.
 fn crc_zeros(crc: u64, count: u64) -> u64
+    ensures { count % 64 ≡ 0 → (s : ℕ → ℕ) → (from : ℕ) → ((i : ℕ) → from ≤ i → i < from + count → s i ≡ 0) → result ≡ specs.crc_words (specs.words_from s from count) crc }
 {
     let nothing = [0u64; 64];
     let mut c = crc;
@@ -6083,7 +6093,8 @@ fn why_not(change: Change) -> u64
 fn save_first(hw: &Hw, config: &Config, trial: &mut Graph, vms: &Vms, job: &Job, task: &mut Task, disks: &mut Disks) -> u64
     requires { specs.Good vms.now × specs.Orderly disks.old }
     ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
-    ensures job { (task.new.kind ≡ task.old.kind) × (task.new.plan ≡ task.old.plan) }
+    ensures job { task.new ≡ record task.old { fork = task.new.fork; image = record task.old.image { id = task.new.image.id } } }
+    ensures ends { result ≢ 12 }
 {
     let vm = task.plan.slot % 64;
     let slot = vm as usize;
@@ -6139,6 +6150,7 @@ fn save_volumes(hw: &Hw, task: &mut Task, disks: &mut Disks) -> u64
         result ≡ 0 → task.old.step ≢ 0
           → specs.BuiltFrom disks.old.volumes disks.new.volumes 1 (get_or disks.old.of (task.old.plan.slot % 64) 0 - 1)
     }
+    ensures ends { result ≢ 12 }
 {
     let second = task.step != 0;
     let mark = disks.of[(task.plan.slot % 64) as usize];
@@ -6166,7 +6178,7 @@ fn save_part(hw: &mut Hw, config: &Config, layout: &Layout, graph: &Graph, task:
     }
     ensures { specs.Looked task.old.fork.from hw.old hw.new }
     ensures disks { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
-    ensures job { task.new ≡ record task.old { image = task.new.image } }
+    ensures job { task.new ≡ record task.old { image = record task.old.image { crcs = task.new.image.crcs; crc = task.new.image.crc; at = task.new.image.at } } }
     // What is counted as saved is what the machine had there when no processor could be in it, and the drive took all of it; and the checksum went on by just that.
     ensures copied {
         result ≡ 12 → specs.Quiet hw.new.share task.old.fork.from
@@ -6174,14 +6186,17 @@ fn save_part(hw: &mut Hw, config: &Config, layout: &Layout, graph: &Graph, task:
     }
     // What the header will say of the memory is the checksum of all that was written.
     ensures summed { result ≡ 0 → get_or task.new.image.crcs 3 0 ≡ specs.crc_end task.old.image.crc }
+    // **And so is each of the other three that of what the drive was given there.**
+    ensures sums {
+        (s : ℕ → ℕ) → (all : ℕ) → specs.Blank s task.old.fork.count → specs.Gave disks.new.volumes s task.old.image.at task.old.fork.count done task.old.fork.size
+          → specs.SumsTo s task.old.image done task.old.fork.size all → specs.SumsAfter s result task.new.image done task.old.fork.size all
+    }
 {
     let vm = task.fork.from;
     let at = task.image.at;
     if at == 0 {
         fork_wipe(&mut disks.volumes.work.words);
-        let Some((heard, _)) = disks.volumes.work.words.split_first_chunk_mut::<512>() else {
-            return NOT_MADE;
-        };
+        let heard: &mut [u64; 512] = chunk_at_mut(&mut disks.volumes.work.words, 0);
         profile(hw, config, heard);
         task.image.crcs[0] = crc_end(crc_more(CRC_START, heard));
         task.image.crc = CRC_START;
@@ -6196,12 +6211,9 @@ fn save_part(hw: &mut Hw, config: &Config, layout: &Layout, graph: &Graph, task:
         let k = at - 1;
         let there = k < task.fork.count;
         if there {
-            let Some((record, rest)) = disks.volumes.work.words.split_first_chunk_mut::<1024>() else {
-                return NOT_MADE;
-            };
-            let Some((heard, _)) = rest.split_first_chunk_mut::<512>() else {
-                return NOT_MADE;
-            };
+            let (front, rest) = disks.volumes.work.words.split_at_mut(1024);
+            let record: &mut [u64; 1024] = chunk_at_mut(front, 0);
+            let heard: &mut [u64; 512] = chunk_at_mut(rest, 0);
             profile(hw, config, heard);
             if !export(hw, heard, vm, k, task.fork.job, record) {
                 return IN_BETWEEN;
@@ -6221,12 +6233,9 @@ fn save_part(hw: &mut Hw, config: &Config, layout: &Layout, graph: &Graph, task:
         return GOES_ON;
     }
     if at == 65 {
-        let Some((devices, rest)) = disks.volumes.work.words.split_first_chunk_mut::<4224>() else {
-            return NOT_MADE;
-        };
-        let Some((who, _)) = rest.split_first_chunk_mut::<512>() else {
-            return NOT_MADE;
-        };
+        let (front, rest) = disks.volumes.work.words.split_at_mut(4224);
+        let devices: &mut [u64; 4224] = chunk_at_mut(front, 0);
+        let who: &mut [u64; 512] = chunk_at_mut(rest, 0);
         device_out(hw, turns, vm, devices);
         who_here(hw, graph, &disks.volumes.work.graph, vm, who);
         let used = crc_more(crc_more(CRC_START, devices), who);
@@ -6275,6 +6284,8 @@ fn save_end(hw: &Hw, vms: &Vms, task: &mut Task, disks: &mut Disks) -> u64
           ⊎ specs.ImageReady disks.old.volumes disks.new.volumes task.old.image.crcs
     }
     ensures has { result ≡ 0 → specs.SuspendedBy disks.new.volumes.work.old.graph (task.old.plan.slot % 64) task.old.image.id }
+    ensures why { (task.new.why ≡ task.old.why) ⊎ (task.new.why ≡ 0) }
+    ensures ends { result ≢ 12 }
 {
     if !disks.volumes.mounted {
         return LOST_DRIVE;
@@ -6356,6 +6367,7 @@ fn save_retire(hw: &mut Hw, layout: &Layout, vms: &mut Vms, wires: &mut Wires, j
     ensures enters { get_or vms.new.state (task.old.plan.slot % 64) 0 ≡ 2 → get_or vms.old.state (task.old.plan.slot % 64) 0 ≡ 2 }
     // **Nothing is taken from the machine unless the drive has it as suspended by this very image.**
     ensures has { (vms.new ≡ vms.old) ⊎ (disks.old.volumes.mounted ≡ true) × specs.SuspendedBy disks.old.volumes.work.old.graph (task.old.plan.slot % 64) task.old.image.id }
+    ensures ends { result ≢ 12 }
 {
     let vm = task.plan.slot % 64;
     let slot = vm as usize;
@@ -6401,11 +6413,12 @@ fn save_undo(hw: &mut Hw, vms: &Vms, task: &mut Task, disks: &mut Disks) -> u64
     requires { specs.Good vms.now × specs.Linked hw.old vms.now × specs.Orderly disks.old }
     ensures { specs.ShareOnly hw.old hw.new × specs.Linked hw.new vms.now }
     ensures disks { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
-    ensures job { (task.new.kind ≡ task.old.kind) × (task.new.plan ≡ task.old.plan) }
+    ensures job { task.new ≡ record task.old { step = task.new.step; since = task.new.since; back = task.new.back; fork = record task.old.fork { at = task.new.fork.at } } }
     // **One whose power was cut never goes on from where it was held.**
     ensures stays { get_or vms.now.state (task.old.plan.slot % 64) 0 ≢ 2 → hw.new ≡ hw.old }
     // And nothing is done to any other place: the machine next to it is none of this job's.
     ensures own { (hw.new ≡ hw.old) ⊎ specs.Freed (task.old.plan.slot % 64) hw.old hw.new }
+    ensures ends { result ≢ 12 }
 {
     if task.fork.job != 0 && task.step != TAKEN_BACK {
         if !task.back {
@@ -6452,7 +6465,7 @@ fn save_step(hw: &mut Hw, config: &Config, layout: &Layout, trial: &mut Graph, v
     ensures shut { ((specs.gate wires.new (task.old.plan.slot % 64)).stage ≡ 0) ⊎ ((specs.gate wires.new (task.old.plan.slot % 64)) ≡ (specs.gate wires.old (task.old.plan.slot % 64))) }
     ensures others { (i : ℕ) → i < 64 → i ≢ task.old.plan.slot % 64 → specs.gate wires.new i ≡ specs.gate wires.old i }
     // Before the drive has the image the machine is not stopped, whatever becomes of the job.
-    ensures early { phase ≢ 7 → vms.new ≡ vms.old }
+    ensures early { phase ≢ 7 → (vms.new ≡ vms.old) × (job.new ≡ job.old) }
     // And if the drive did not take it, the machine is not stopped later either.
     ensures enters { get_or vms.new.state (task.old.plan.slot % 64) 0 ≡ 2 → get_or vms.old.state (task.old.plan.slot % 64) 0 ≡ 2 }
     ensures refused { task.old.why ≢ 0 → vms.new ≡ vms.old }
@@ -6473,6 +6486,12 @@ fn save_step(hw: &mut Hw, config: &Config, layout: &Layout, trial: &mut Graph, v
             × (get_or disks.old.volumes.work.old.graph (64 + task.old.plan.slot % 64 * 64 + 7) 0 ≡ task.old.image.id))
           ⊎ specs.ImageReady disks.old.volumes disks.new.volumes task.old.image.crcs)
     }
+    // **All four checksums are those of what the drive was given** (`SumsAll`), from one step to the next; and nothing else of the job changes what they are of.
+    ensures sums {
+        phase ≡ 5 → (s : ℕ → ℕ) → (all : ℕ) → specs.Blank s task.old.fork.count → specs.Gave disks.new.volumes s task.old.image.at task.old.fork.count job.old.done task.old.fork.size
+          → specs.SumsTo s task.old.image job.old.done task.old.fork.size all → specs.SumsAfter s result task.new.image job.old.done task.old.fork.size all
+    }
+    ensures did { specs.SaveDid phase result job.old task.old task.new disks.old.volumes disks.new.volumes hw.old }
 {
     if phase == UNDOING || phase > PUBLISH && task.why != 0 {
         return save_undo(hw, vms, task, disks);
@@ -6710,6 +6729,8 @@ fn load_devices(hw: &Hw, trial: &mut Graph, graph: &Graph, task: &mut Task, disk
     }
     // `part` is the checksum of the words that it looked at, and the zeros behind them are read on from there.
     ensures read { result ≡ 0 → specs.SumRead disks.old.volumes task.old.image.id 1040 74 4736 task.new.image.part × (task.new.image.at ≡ 1114) × (task.new.image.crc ≡ task.new.image.part) }
+    // The very machine that was saved keeps its number.
+    ensures own { task.old.image.own ≡ true → task.new.plan.machine ≡ task.old.plan.machine }
     ensures ends { (result ≢ 10) × (result ≢ 11) × (result ≢ 12) }
 {
     let id = task.image.id;
@@ -6806,6 +6827,7 @@ fn load_place(hw: &mut Hw, config: &Config, layout: &Layout, vms: &mut Vms, job:
     ensures there { result ≡ 0 → hw.new.share.long (task.old.plan.slot % 64) ≡ task.new.fork.size }
     // And it has as much of it as the image has.
     ensures size { result ≡ 0 → (task.new.fork.size ≡ task.old.image.mib * 1048576) × (job.old.all ≡ task.new.fork.size) }
+    ensures count { result ≡ 0 → task.new.fork.count ≡ task.old.image.cpus }
     ensures why { task.new.why ≡ task.old.why }
     ensures image { task.new.image ≡ task.old.image }
     ensures enters { get_or vms.new.state (task.old.plan.slot % 64) 0 ≡ 2 → get_or vms.old.state (task.old.plan.slot % 64) 0 ≡ 2 }
@@ -7086,7 +7108,7 @@ fn load_end(hw: &Hw, trial: &mut Graph, task: &mut Task, disks: &mut Disks) -> u
     }
     ensures only { task.new ≡ record task.old { plan = task.new.plan } }
     ensures ends { (result ≢ 10) × (result ≢ 11) × (result ≢ 12) }
-    ensures task { specs.SameTask 0 task.old task.new }
+    ensures task { specs.SameTask 6 task.old task.new }
 {
     if !disks.volumes.mounted {
         return LOST_DRIVE;
@@ -7126,6 +7148,8 @@ fn load_open(hw: &mut Hw, wires: &mut Wires, vms: &mut Vms, job: &mut Job, task:
     ensures pool { specs.SamePool vms.old vms.new }
     ensures its { specs.Marked vms.old vms.new (task.old.plan.slot % 64) 2 }
     ensures job { (job.new ≡ record job.old { target_owner = job.new.target_owner }) × (task.new ≡ record task.old { asked = task.new.asked }) }
+    // Its guest is asked what it was not asked before: what it has in its memory is an answer to another question.
+    ensures asked { task.old.image.own ≡ false → task.new.asked ≢ task.old.asked }
     ensures graph { wires.new.graph ≡ wires.old.graph }
     // One that is another machine than the one that was saved may send nothing yet but what gets it an address.
     ensures gate { task.old.image.own ≡ false → ((specs.gate wires.new (task.old.plan.slot % 64)).stage ≢ 2) ⊎ ((specs.gate wires.new (task.old.plan.slot % 64)) ≡ (specs.gate wires.old (task.old.plan.slot % 64))) }
@@ -7350,6 +7374,8 @@ fn drop_step(hw: &Hw, trial: &mut Graph, task: &mut Task, disks: &mut Disks, pha
     ensures done { result ≡ 0 → disks.new.volumes.mounted ≡ true }
     // The inventory stays what it is until then.
     ensures only { phase ≡ 4 → disks.new.volumes.work.old.graph ≡ disks.old.volumes.work.old.graph }
+    // Nothing of a machine's memory stays behind when it was all read, or when it could not be.
+    ensures wiped { phase ≡ 4 → task.old.plan.vol < 128 → task.old.image.at ≢ 0 → result ≢ 10 → (result ≡ 1) ⊎ ((i : ℕ) → i < 16384 → get_or disks.new.volumes.work.old.words i 0 ≡ 0) }
     ensures read { phase ≡ 4 → result ≡ 0 → task.old.plan.vol < 128 → specs.AllRead task.new.image }
     ensures checked {
         phase ≡ 6 → result ≡ 0 → task.old.plan.vol < 128
@@ -7475,6 +7501,11 @@ fn any_step(hw: &mut Hw, config: &Config, layout: &Layout, trial: &mut Graph, vm
         phase ≡ 6 → result ≡ 0 → task.old.kind ≡ job.old.kind → job.old.kind ≡ 3 → task.old.why ≡ 0 → (a : ℕ) → specs.ImageAt disks.old.volumes.work.old.graph task.old.image.id a
           → specs.ImageAt disks.new.volumes.work.old.graph task.old.image.id a
     }
+    ensures sums {
+        job.old.kind ≡ 1 → phase ≡ 5 → (s : ℕ → ℕ) → (all : ℕ) → specs.Blank s task.old.fork.count → specs.Gave disks.new.volumes s task.old.image.at task.old.fork.count job.old.done task.old.fork.size
+          → specs.SumsTo s task.old.image job.old.done task.old.fork.size all → specs.SumsAfter s result task.new.image job.old.done task.old.fork.size all
+    }
+    ensures saves { job.old.kind ≡ 1 → specs.SaveDid phase result job.old task.old task.new disks.old.volumes disks.new.volumes hw.old × (phase ≢ 7 → (vms.new ≡ vms.old) × (job.new ≡ job.old)) }
     ensures copies { job.old.kind ≡ 4 → specs.CopyStep phase result task.old task.new hw.old hw.new turns.old turns.new vms.old vms.new disks.old.volumes }
     ensures up {
         job.old.kind ≡ 4 → phase ≡ 10 → task.old.why ≡ 0 → result ≡ 0
@@ -7554,6 +7585,14 @@ fn fork_work(hw: &mut Hw, config: &Config, layout: &Layout, shell: &mut Shell, d
     ensures why { shell.old.job.kind ≢ 1 → shell.new.task.why ≡ 0 → shell.old.task.why ≡ 0 }
     ensures mine { (shell.new.task.kind ≡ shell.new.job.kind) ⊎ (result ≡ 2) ⊎ (result ≡ 4) }
     // **What a clone is given, and what its guest said** (`CopyTurn`).
+    // **What a save knows of the state that it makes** (`Saves`), and what it did for that.
+    ensures saves {
+        (s : ℕ → ℕ) → shell.old.job.kind ≡ 1 → shell.old.job.cancel ≡ 0 → shell.old.job.generation ≢ 18446744073709551615
+          → (shell.old.job.phase ≡ 5 → specs.Gave disks.new.volumes s shell.old.task.image.at shell.old.task.fork.count shell.old.job.done shell.old.task.fork.size)
+          → specs.Saves s shell.old.job shell.old.task → specs.SavesBy s result shell.new.job shell.new.task
+    }
+    ensures saved { shell.old.job.kind ≡ 1 → specs.SaveWork result shell.old.job shell.old.task shell.new.job shell.new.task disks.old.volumes disks.new.volumes hw.old }
+    ensures stands { shell.old.job.kind ≡ 1 → shell.new.job.phase ≡ 5 → (shell.new.vms ≡ shell.old.vms) × (shell.new.job ≡ shell.old.job) }
     ensures copies { shell.old.job.kind ≡ 4 → specs.CopyTurn (specs.at_phase shell.old.job) (result ≡ 1) shell.old.task shell.new.task hw.old hw.new turns.old turns.new shell.new.vms disks.old.volumes }
     ensures up {
         shell.old.job.kind ≡ 4 → shell.old.job.phase ≡ 10 → result ≡ 1 → shell.new.task.why ≡ 0
@@ -7770,6 +7809,20 @@ fn cut_power(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &Disks)
     ensures over { (shell.new.job ≡ shell.old.job) ⊎ specs.Cancelled shell.old.job shell.new.job ⊎ specs.GivenUp shell.old.job shell.new.job shell.new.vms disks.now }
     // And no copy of it runs that no job would look after.
     ensures copy { shell.new.job.kind ≢ shell.old.job.kind → shell.old.job.kind ≡ 4 → get_or shell.new.vms.state (shell.old.task.plan.slot % 64) 0 ≢ 2 }
+    ensures left { specs.CutLeft shell.old shell.new }
+    // **If no request is open, then the machine is stopped, or the job is given up**: it does not wait to go on as if nobody had cut its power.
+    ensures gives {
+        (vm : ℕ) → vm < 64 → vm + 1 ≡ specs.whose_power shell.old.job → specs.Drained disks.now vm
+          → (shell.old.job.kind ≡ 4 → get_or shell.old.vms.state (shell.old.task.plan.slot % 64) 0 ≡ 1 → specs.Drained disks.now (shell.old.task.plan.slot % 64))
+          → get_or shell.old.vms.state vm 0 ≡ cond (eqb shell.old.job.kind 2 || eqb shell.old.job.kind 3) 1 2 → ((shell.old.job.kind ≡ 2) ⊎ (shell.old.job.kind ≡ 3) → disks.now.volumes.mounted ≡ false)
+          → (get_or shell.new.vms.state vm 0 ≡ 1) × ((shell.old.job.kind ≡ 2) ⊎ (shell.old.job.kind ≡ 3) → shell.new.job.kind ≡ 0)
+            ⊎ (shell.new.task.why ≢ 0) × (specs.Early shell.old.job → shell.old.job.generation < 18446744073709551615 → specs.Cancelled shell.old.job shell.new.job)
+    }
+    // An open request of a copy that did not run yet is as good a reason to say no as one of the machine, and changes as little.
+    ensures waits {
+        (i : ℕ) → i < 33 → get_or disks.now.slots.waits i 0 ≡ 1 → get_or disks.now.slots.vm i 0 % 64 ≡ shell.old.task.plan.slot % 64
+          → shell.old.job.kind ≡ 4 → get_or shell.old.vms.state (shell.old.task.plan.slot % 64) 0 ≡ 1 → shell.new ≡ shell.old
+    }
     // One that is refused because a request of the machine is open changes nothing: a copy that waits keeps its places.
     ensures asks {
         (i : ℕ) → i < 33 → get_or disks.now.slots.waits i 0 ≡ 1 → get_or disks.now.slots.vm i 0 % 64 ≡ (specs.whose_power shell.old.job - 1) % 64 → shell.new ≡ shell.old
@@ -7985,6 +8038,14 @@ fn job_does(hw: &mut Hw, config: &Config, layout: &Layout, shell: &mut Shell, di
     ensures at { specs.has_steps shell.old.job.kind ≡ true → shell.old.job.kind ≢ 1 → 1 ≤ specs.at_phase shell.new.job → specs.at_phase shell.new.job ≤ 10 → (specs.at_phase shell.new.job ≡ specs.at_phase shell.old.job) × (shell.new.job.phase < 11 → shell.new.job.phase ≡ shell.old.job.phase) }
     ensures mine { specs.has_steps shell.old.job.kind ≡ true → (shell.new.task.kind ≡ shell.new.job.kind) ⊎ (result ≡ 2) ⊎ (result ≡ 4) }
     // **What a clone is given, and what its guest said** (`CopyTurn`).
+    // **What a save knows of the state that it makes** (`Saves`), and what it did for that.
+    ensures saves {
+        (s : ℕ → ℕ) → shell.old.job.kind ≡ 1 → shell.old.job.cancel ≡ 0 → shell.old.job.generation ≢ 18446744073709551615
+          → (shell.old.job.phase ≡ 5 → specs.Gave disks.new.volumes s shell.old.task.image.at shell.old.task.fork.count shell.old.job.done shell.old.task.fork.size)
+          → specs.Saves s shell.old.job shell.old.task → specs.SavesBy s result shell.new.job shell.new.task
+    }
+    ensures saved { shell.old.job.kind ≡ 1 → specs.SaveWork result shell.old.job shell.old.task shell.new.job shell.new.task disks.old.volumes disks.new.volumes hw.old }
+    ensures held { shell.old.job.kind ≡ 1 → shell.new.job.phase ≡ 5 → specs.OwnersAre shell.new.vms shell.new.job }
     ensures copies { shell.old.job.kind ≡ 4 → specs.CopyTurn (specs.at_phase shell.old.job) (result ≡ 1) shell.old.task shell.new.task hw.old hw.new turns.old turns.new shell.new.vms disks.old.volumes }
     ensures up {
         shell.old.job.kind ≡ 4 → shell.old.job.phase ≡ 10 → result ≡ 1 → shell.new.task.why ≡ 0
@@ -8114,6 +8175,7 @@ pub fn job_step(hw: &mut Hw, config: &Config, layout: &Layout, shell: &mut Shell
     // All that is said here of one turn (`Turn`), of which any number come one after another until the machine is entered (`entered_whole` in `proofs/Turns.antt`).
     ensures turn { (shell.old.job.kind ≡ 2) ⊎ (shell.old.job.kind ≡ 3) → specs.Turn shell.old disks.old.volumes shell.new disks.new.volumes }
     // And all that is said of one turn of a clone (`CloneTurn`): `copied_whole` in `proofs/Clones.antt` says it of any number of them.
+    ensures save { shell.old.job.kind ≡ 1 → specs.SaveTurn shell.old disks.old.volumes shell.new disks.new.volumes hw.old }
     ensures clone { shell.old.job.kind ≡ 4 → specs.CloneTurn shell.old disks.old.volumes shell.new disks.new.volumes hw.old turns.old turns.new }
 {
     if shell.job.kind == 0 {
@@ -10033,6 +10095,8 @@ fn obey(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, four
             × specs.ShellKept shell.old shell.new × (disks.new ≡ disks.old)
     }
     ensures cleared { result ≡ 1 → (i : ℕ) → i < 64 → hw.new.share.long i ≡ 0 }
+    // The task of a job is none of its business, and the job is only taken back, by `vm cancel`.
+    ensures left { (shell.new.task ≡ shell.old.task) × ((shell.new.job ≡ shell.old.job) ⊎ (shell.new.told ≢ 4) × specs.Cancelled shell.old.job shell.new.job) }
     ensures answers { result ≤ 4 }
     ensures screen { shell.new.screen ≡ shell.old.screen }
     ensures gone { specs.Disconnected shell.old.vms shell.new.vms fours.new sixes.new }
@@ -11010,6 +11074,7 @@ pub fn take_key(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Dis
               ⊎ (specs.Held shell.old shell.new disks.old disks.new ⊎ specs.OnDrive shell.old shell.new disks.old disks.new)
     }
     ensures frozen { shell.old.job.kind ≢ 0 → specs.Frozen shell.old shell.new disks.old disks.new }
+    ensures left { shell.old.job.kind ≢ 0 → specs.TaskLeft shell.old shell.new }
     ensures closes { (result ≡ 1) ⊎ (result ≡ 2) → shell.old.job.kind ≡ 0 }
     ensures cleared { result ≡ 1 → (i : ℕ) → i < 64 → hw.new.share.long i ≡ 0 }
     ensures screen {

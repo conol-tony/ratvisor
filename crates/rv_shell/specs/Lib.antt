@@ -14,7 +14,7 @@ from Rattle.rv_switch.specs use turned as card_turned
 from Rattle.rv_switch.types use Graph
 pub from Rattle.rv_serial.specs use WholeLine
 pub from Rattle.rv_area.specs use BuiltFrom, ImageAt, ImageRow, InSight, SaveOver, at_word, StateRead, Stated, tied, Drafted, Lent, bit_of, bound, Holds, Orderly, Others, Same, UnchangedOrFailed, Untouched, Unwritten, content, counts, disk_of, free_below, size_of, there
-from Rattle.rv_area.specs use Medium, Token
+from Rattle.rv_area.specs use Medium, Token, refers
 from Rattle.rv_area.types use Disks, Volumes
 from Rattle.rv_volumes.types use Change
 pub from Rattle.rv_volumes.specs use AllUsedBelow, Image, LowestFree, LowestNamed, Name, NameFree, NameOk, NameUsed, Valid, Written, make_name, name_of, no_name, same_name, valid_name
@@ -1344,7 +1344,7 @@ store_state_of has_area driven on_usb usb_other usb_present usb_ready usable =
 
 -- The job, what the shared words say of it, and whether the drive's records are settled.
 abbrev pub SameJob : Shell → Shell → Type 0
-SameJob old new = (new.job ≡ old.job) × (new.posted ≡ old.posted) × (new.pending ≡ old.pending)
+SameJob old new = (new.job ≡ old.job) × (new.posted ≡ old.posted) × (new.pending ≡ old.pending) × (new.task ≡ old.task)
 
 -- What a look at the inventory leaves of the shell: all but the machines, the ways in, the switches, and whether something is pending.
 abbrev pub Attended : Shell → Shell → Type 0
@@ -1929,10 +1929,11 @@ GoesOn bank task = let at = 64 + task.plan.slot % 64 * 64 in
     × (task.kind ≡ 2 → (get_or bank at 0 ≡ task.plan.machine) × (get_or bank (at + 9) 0 ≡ task.plan.id) × (task.image.id ≢ 0 → (a : ℕ) → ImageRow a → get_or bank a 0 ≢ task.image.id))
     × (task.kind ≢ 2 → (task.image.own ≡ false → get_or bank at 0 ≡ task.plan.machine) × (task.plan.from < 128 → get_or bank (at + 9) 0 ≡ task.plan.id))
 
--- The task of a resume or a restore goes on as that of the same image, place and root; and after the first phase the ID of its machine's disk is settled.
+-- The task of a resume or a restore goes on as that of the same image, place and root; and after the first phase the ID of its machine's disk is settled. So is the machine's
+-- own but for its publication, which gives a restore's machine its number; and one that is the very machine that was saved never gets another before.
 abbrev pub SameTask : ℕ → Task → Task → Type 0
 SameTask phase old new = (new.kind ≡ old.kind) × (new.image.id ≡ old.image.id) × (new.plan.slot ≡ old.plan.slot) × (new.plan.from ≡ old.plan.from)
-  × (phase ≢ 1 → new.plan.id ≡ old.plan.id)
+  × (phase ≢ 1 → new.plan.id ≡ old.plan.id) × (new.image.own ≡ old.image.own) × ((phase ≢ 1) × (phase ≢ 6) ⊎ (phase ≢ 6) × (old.image.own ≡ true) ⊎ (old.kind ≡ 2) × (old.image.own ≡ true) → new.plan.machine ≡ old.plan.machine)
 
 -- What the first phase of a restore made, if the image has a volume: one that nothing referred to, which the draft has as its own (words 12 and 24) with the ID that the
 -- machine's disk is to have (word 27).
@@ -2051,6 +2052,87 @@ at_phase j = cond (eqb j.phase 12) j.stuck j.phase
 abbrev pub StaysIn : Job → Job → Type 0
 StaysIn old new = (new.phase ≡ old.phase) × (new.stuck ≡ old.stuck) ⊎ (new.phase ≡ 11) ⊎ (new.phase ≡ 12) × (new.stuck ≡ 11)
 
+-- ---- What is known of a state that is saved, from one turn of the job to the next ----
+--
+-- `s` is again what the state has, word by word. That the drive has there what a step gave it is said by `Gave` at each turn; and what the job then knows of it is
+-- in its own words, the four checksums that the header is to have (`Image.crcs`) and the one that is being made.
+
+-- The volume of the state that the pending BUILD makes has `s` from word `from` on, `count` words of it.
+unfoldable pub HasMade : Volumes Token Medium → (ℕ → ℕ) → ℕ → ℕ → Type 0
+HasMade v s from count = (vol : ℕ) → vol < 128 → refers v.work.old.graph 384 ≡ vol + 1 → (i : ℕ) → i < count → content (disk_of v).now vol (from + i) ≡ s (from + i)
+
+-- What the step wrote that found the state made as far as `at` says, and `done` bytes of the memory: the profile, the record of one of the `count` processors, the devices
+-- with who the machine is, or 128 KiB of the memory.
+abbrev pub Gave : Volumes Token Medium → (ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ → Type 0
+Gave v s at count done size = (at ≡ 0 → HasMade v s 512 512) × (1 ≤ at → at ≤ 64 → at ≤ count → HasMade v s ((at - 1) * 1024 + 1024) 1024)
+  × (at ≡ 65 → HasMade v s 66560 4736) × (65 < at → done < size → HasMade v s (131072 + done / 8) 16384)
+
+-- And where no step writes there are the zeros that the volume was made with: for the processors that the machine has not, and behind the devices' words.
+unfoldable pub Blank : (ℕ → ℕ) → ℕ → Type 0
+Blank s count = ((i : ℕ) → count * 1024 + 1024 ≤ i → i < 66560 → s i ≡ 0) × ((i : ℕ) → 71296 ≤ i → i < 131072 → s i ≡ 0)
+
+-- **The four checksums are those of the four parts**: the profile, the 64 records, the devices with the zeros behind them, and `size` bytes of memory.
+unfoldable pub SumsAll : (ℕ → ℕ) → List ℕ → ℕ → Type 0
+SumsAll s crcs size = Right s crcs 8 16 0 × Right s crcs 16 1040 1 × Right s crcs 1040 2048 2 × (crc_end (run_from s 131072 (size / 8)) ≡ get_or crcs 3 0)
+
+-- It was made as far as `image.at`, and then `done` bytes of the memory: every checksum that is over is right, and the one that is being made is that of what there is. If the
+-- job does not count as much as the machine has, then it never comes to the end of it.
+unfoldable pub SumsTo : (ℕ → ℕ) → JobImage → ℕ → ℕ → ℕ → Type 0
+SumsTo s image done size all = (image.at ≤ 66) × (image.at < 66 → done ≡ 0) × (done ≤ size)
+  × (1 ≤ image.at → Right s image.crcs 8 16 0)
+  × (1 ≤ image.at → image.at ≤ 64 → image.crc ≡ run_from s 1024 ((image.at - 1) * 1024))
+  × (65 ≤ image.at → Right s image.crcs 16 1040 1) × (66 ≤ image.at → Right s image.crcs 1040 2048 2)
+  × (65 ≤ image.at → size ≤ all → image.crc ≡ run_from s 131072 (done / 8))
+
+-- After a step with that result.
+unfoldable pub SumsAfter : (ℕ → ℕ) → ℕ → JobImage → ℕ → ℕ → ℕ → Type 0
+SumsAfter s result image done size all = ((result ≡ 10) ⊎ (result ≡ 11) → SumsTo s image done size all) × (result ≡ 12 → SumsTo s image (done + 131072) size all)
+  × (result ≡ 0 → SumsTo s image done size all × (done ≡ size) × (size ≤ all → SumsAll s image.crcs size))
+
+-- **What the job of a save knows of its state `s` between two of its steps**, whatever was refused: before its publication one that is refused anything is taken back.
+unfoldable pub Saves : (ℕ → ℕ) → Job → Task → Type 0
+Saves s job task = job.kind ≡ 1 → (1 ≤ at_phase job → at_phase job < 5 → (task.image.at ≡ 0) × (job.done ≡ 0))
+  × (Blank s task.fork.count → (job.phase ≡ 5 → SumsTo s task.image job.done task.fork.size job.all)
+    × (6 ≤ at_phase job → at_phase job ≤ 10 → SumsAll s task.image.crcs task.fork.size))
+
+-- What it knows when a step is over, and before that is counted: `what` is what the step says of it.
+unfoldable pub SavesBy : (ℕ → ℕ) → ℕ → Job → Task → Type 0
+SavesBy s what job task = job.kind ≡ 1 → (1 ≤ at_phase job → at_phase job < 5 → (task.image.at ≡ 0) × (job.done ≡ 0))
+  × (what ≡ 3 → job.phase ≡ 12 → job.stuck ≢ 5)
+  × (Blank s task.fork.count → (job.phase ≡ 5 → (what ≡ 0 → SumsTo s task.image (job.done + 131072) task.fork.size job.all)
+        × (what ≡ 1 → SumsTo s task.image job.done task.fork.size job.all × (job.done ≡ task.fork.size) × (task.fork.size ≤ job.all → SumsAll s task.image.crcs task.fork.size))
+        × (what ≢ 0 → what ≢ 1 → what ≢ 2 → SumsTo s task.image job.done task.fork.size job.all))
+    × (6 ≤ at_phase job → at_phase job ≤ 10 → SumsAll s task.image.crcs task.fork.size))
+
+-- The save goes on as that of the same machine, and after its first phase of the same image and the same cut of it.
+abbrev pub SameSave : ℕ → Task → Task → Type 0
+SameSave phase old new = (new.plan ≡ old.plan) × (phase ≢ 1 → (new.image.id ≡ old.image.id) × (new.fork ≡ record old.fork { at = new.fork.at }))
+
+-- What of the machine's memory was counted as saved: 128 KiB of it from byte `job.done` on, as they were while no processor could be in it.
+abbrev pub CutSaved : Machine → Job → Task → Task → Volumes Token Medium → Volumes Token Medium → Type 0
+CutSaved was job old new d e = (now : Machine) × JobMoves was now × Quiet now.share old.fork.from
+  × WindowSaved now old.fork d e job.done old.image.crc new.image.crc
+
+-- The drive has the machine as suspended by this image, from before or from this very generation; and that has the image, with a header that `head_check` lets through and
+-- that has these four checksums.
+abbrev pub SaveTaken : Volumes Token Medium → Volumes Token Medium → Task → Type 0
+SaveTaken d e task = ((get_or d.work.old.graph (64 + task.plan.slot % 64 * 64 + 6) 0 ≡ 1) × (get_or d.work.old.graph (64 + task.plan.slot % 64 * 64 + 7) 0 ≡ task.image.id))
+  ⊎ ImageReady d e task.image.crcs
+
+-- One step of a save, from the task `old` to `new`, that ends with that result.
+unfoldable pub SaveDid : ℕ → ℕ → Job → Task → Task → Volumes Token Medium → Volumes Token Medium → Machine → Type 0
+SaveDid phase result job old new d e was = SameSave phase old new × (1 ≤ phase → phase ≢ 5 → (new.image ≡ record old.image { id = new.image.id }) × (result ≢ 12))
+  × (old.why ≡ 0 → new.why ≡ 0) × (phase ≢ 6 → new.why ≡ old.why) × (phase ≡ 5 → result ≡ 12 → CutSaved was job old new d e)
+  × (phase ≡ 6 → result ≡ 0 → SuspendedBy e.work.old.graph (old.plan.slot % 64) old.image.id × SaveTaken d e old)
+
+-- And of its job, before what came of it is counted.
+unfoldable pub SaveWork : ℕ → Job → Task → Job → Task → Volumes Token Medium → Volumes Token Medium → Machine → Type 0
+SaveWork what old was new now d e m = SameSave (at_phase old) was now
+  × (1 ≤ at_phase new → at_phase new ≤ 10 → (new.cancel ≡ old.cancel) × (new.generation ≡ old.generation) × (at_phase new ≡ at_phase old) × (new.phase < 11 → new.phase ≡ old.phase)
+      × (new.done ≡ old.done) × (new.all ≡ old.all))
+  × (what ≡ 0 → (new.phase ≡ 5) ⊎ (new.phase ≡ 11) ⊎ (new.phase ≡ 12) ⊎ (new.phase ≡ 0)) × (what ≡ 0 → new.phase ≡ 5 → (old.phase ≡ 5) × CutSaved m old was now d e)
+  × (old.phase ≡ 6 → what ≡ 1 → now.why ≡ 0 → SuspendedBy e.work.old.graph (was.plan.slot % 64) was.image.id × SaveTaken d e was)
+
 -- **What the job of a resume or a restore knows of its state `s` between two of its steps**, as long as nothing was refused and it is not taken back. One that was blocked
 -- before its publication is taken back.
 unfoldable pub Ready : (ℕ → ℕ) → Job → Task → Type 0
@@ -2104,6 +2186,19 @@ Turn a d b e = ((s : ℕ → ℕ) → HasState d a.task.image.id s → JobKnows 
   × (a.job.phase ≡ 1 → b.job.phase ≡ 4 → a.job.kind ≡ 3 → b.task.why ≡ 0 → Branched d.work.old.graph e.work.old.graph b.task)
   × (get_or b.vms.state (a.task.plan.slot % 64) 0 ≡ 2 → (get_or a.vms.state (a.task.plan.slot % 64) 0 ≡ 2)
       ⊎ (d.mounted ≡ true) × (a.task.why ≡ 0) × (at_phase a.job ≡ 9) × (owner_of a.vms a.job.target ≡ a.job.target_owner) × Entered a.job.kind d.work.old.graph a.task)
+
+-- **One turn of the job of a save**, from the shell `a` and the inventory `d` to `b` and `e`, on the processor `was`: whatever its state is, it knows after it that every
+-- checksum is right that it has, if it did before and the drive has there what this turn gave it; it is the save of the same machine, image and cut; one that is refused is
+-- taken back; each 128 KiB that were counted are what the machine had while it stood still; and the machine is published as suspended only with those checksums.
+unfoldable pub SaveTurn : Shell → Volumes Token Medium → Shell → Volumes Token Medium → Machine → Type 0
+SaveTurn a d b e was = ((s : ℕ → ℕ) → a.job.cancel ≡ 0 → a.job.generation ≢ 18446744073709551615
+      → (a.job.phase ≡ 5 → Gave e s a.task.image.at a.task.fork.count a.job.done a.task.fork.size) → Saves s a.job a.task → Saves s b.job b.task)
+  × ((b.job.kind ≡ 1) ⊎ (b.job.kind ≡ 0) × (b.job.phase ≡ 0)) × SameSave (at_phase a.job) a.task b.task
+  × (1 ≤ at_phase b.job → at_phase b.job ≤ 10 → (b.job.cancel ≡ a.job.cancel) × (b.job.generation ≡ a.job.generation)
+      × ((at_phase b.job ≡ at_phase a.job) ⊎ (1 ≤ a.job.phase) × (a.job.phase < 11) × (b.job.phase ≡ next_phase 1 a.job.phase)))
+  × (1 ≤ at_phase b.job → at_phase b.job ≤ 6 → (b.job.done ≡ a.job.done)
+      ⊎ (a.job.phase ≡ 5) × (b.job.done ≡ a.job.done + 131072) × CutSaved was a.job a.task b.task d e)
+  × (a.job.phase ≡ 6 → b.job.phase ≡ 7 → b.task.why ≡ 0 → SuspendedBy e.work.old.graph (a.task.plan.slot % 64) a.task.image.id × SaveTaken d e a.task)
 
 abbrev pub Admitted : Job → Job → Vms → ℕ → ℕ → ℕ → ℕ → Type 0
 Admitted old new v kind source target all =
@@ -2186,6 +2281,24 @@ GivenUp old new v has = (old.phase ≡ 12) × (1 ≤ old.kind) × (old.kind ≤ 
 unfoldable pub Held : Shell → Shell → Disks Token Medium → Disks Token Medium → Type 0
 Held old new had has = ((old.job.kind ≢ 0) ⊎ (old.pending ≡ true)) × (new.told ≡ 4) × (has ≡ had) × (new.ways ≡ old.ways)
   × (64 ≤ new.attached) × ((i : ℕ) → i < 64 → SameOrStopped old.vms new.vms i) × ((new.job ≡ old.job) ⊎ Cancelled old.job new.job ⊎ GivenUp old.job new.job new.vms has)
+
+-- What the end of a blocked job's machine leaves of the job and its task: the task is the same but for when its drive was looked for last, and why it was refused; and that is
+-- another reason only when a processor did not answer: then the job is taken back, if it still can be.
+abbrev pub CutLeft : Shell → Shell → Type 0
+CutLeft old new = (new.job.kind ≡ 0)
+  ⊎ (new.task ≡ record old.task { looked = new.task.looked; why = new.task.why })
+      × ((new.job ≡ old.job) × (new.task.why ≡ old.task.why)
+          ⊎ (old.job.phase ≡ 12) × (new.task.why ≢ 0)
+              × (Cancelled old.job new.job ⊎ (new.job ≡ old.job) × (Early old.job → old.job.generation < 18446744073709551615 → No)))
+
+-- **What a key leaves of a job and its task while there is one**: that; or the job is taken back by `vm cancel`, which nothing had to wait for, and which leaves all of the
+-- task. So nothing else changes what the task is of, or forgets why it was refused.
+abbrev pub TaskLeft : Shell → Shell → Type 0
+TaskLeft old new = CutLeft old new ⊎ (new.told ≢ 4) × Cancelled old.job new.job × (new.task ≡ record old.task { looked = new.task.looked })
+
+-- No request of the machine in place `vm` is still open, by which a drive may write to its memory.
+abbrev pub Drained : Disks Token Medium → ℕ → Type 0
+Drained d vm = (i : ℕ) → i < 33 → get_or d.slots.waits i 0 ≡ 1 → get_or d.slots.vm i 0 % 64 ≢ vm % 64
 
 -- While there is a job no key changes a disk, a volume or a way in, and no machine but one that ends by itself.
 abbrev pub Frozen : Shell → Shell → Disks Token Medium → Disks Token Medium → Type 0

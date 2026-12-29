@@ -1,0 +1,278 @@
+-- One step that makes the state of a save: what it gives the drive is what the checksum goes on by, whichever of the four parts it is of.
+
+from RattleGenerated.Prelude use Some, ThisTarget, false, true, ◌≢◌
+mod Summing ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌/◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.rv_shell.crate.needs use crc_zeros-loop-left-init-goal, crc_zeros-loop-left-preserved-goal, save_part-returns-then-at-eq0-clause-sums-goal, save_part-returns-then-at-eq65-clause-sums-goal, save_part-returns-then-at-le64-clause-sums-goal, save_part-returns-then-done-size-clause-sums-goal, save_part-returns-then-not-export-clause-sums-goal, save_part-returns-then-not-parked-clause-sums-goal, save_part-returns-then-not-put_state-2-clause-sums-goal, save_part-returns-then-not-put_state-3-clause-sums-goal, save_part-returns-then-not-put_state-4-clause-sums-goal, save_part-returns-then-not-put_state-clause-sums-goal, save_part-returns-clause-sums-goal
+from Rattle.rv_area.types use Disks
+from Rattle.rv_area.specs use Medium, Token
+from Rattle.rv_shell.crate.proofs.Saving use gave_words, pieces, saved_all, saved_devices, saved_profile, saved_record, saved_window, zeros_are
+from Rattle.rv_shell.crate.proofs.Sums use crc_on
+from Rattle.rv_shell.specs use Blank, Gave, HasMade, SumsAfter, SumsAll, SumsTo, crc_end, run_from, words_from
+from Rattle.rv_shell.types use Image as JobImage, Task
+from Rattle.rv_state.specs use crc_words
+from native.List use drop, get_or, get_or-replicate, get_or-set-ne, get_or-set_same, length, length-append, length-replicate, length-take_of_le, replicate, set, take, take-append_of_le, take-length, take_left
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- What begins a list, by how long it is.
+begins : (part rest : List ℕ) (n : ℕ) → length part ≡ n → take n (part ++ rest) ≡ part
+begins part rest n long = ap (λ k. take k (part ++ rest)) (sym long) ∙ take_left part rest
+
+none_before : (l : List ℕ) → [] ++ l ≡ l
+none_before l = refl
+
+-- And the piece after it.
+begins_two : (one two rest : List ℕ) (n m : ℕ) → length one ≡ n → length two ≡ m → take (n + m) (one ++ (two ++ rest)) ≡ one ++ two
+begins_two [] two rest zero m none long =
+    let same : 0 + m ≡ m = omega in
+    ap (λ k. take k ([] ++ (two ++ rest))) same ∙ ap (λ l. take m l) (none_before (two ++ rest)) ∙ begins two rest m long ∙ sym (none_before two)
+begins_two [] two rest (suc n) m none long = absurd (omega (none))
+begins_two (x ∷ one) two rest zero m none long = absurd (omega (none))
+begins_two (x ∷ one) two rest (suc n) m some long =
+    let next : suc n + m ≡ suc (n + m) = omega in
+    ap (λ k. take k (x ∷ (one ++ (two ++ rest)))) next ∙ ap (λ l. x ∷ l) (begins_two one two rest n m (omega (some)) long)
+
+-- What was lent of the words, and what was lent of that, is there when it is back.
+first_of : (all front rest part more : List ℕ) (n : ℕ) → all ≡ front ++ rest → front ≡ part ++ more → length part ≡ n → take n all ≡ part
+first_of all front rest part more n is its long =
+    let room : n ≤ length (part ++ more) = omega (length-append part more, long) in
+    ap (λ l. take n l) (is ∙ ap (λ l. l ++ rest) its) ∙ take-append_of_le n (part ++ more) rest room ∙ begins part more n long
+
+both_of : (all front rest one more two last : List ℕ) (n m : ℕ) → all ≡ front ++ rest → front ≡ one ++ more → rest ≡ two ++ last → length front ≡ n → length one ≡ n
+    → length two ≡ m → take (n + m) all ≡ one ++ two
+both_of all front rest one more two last n m is first second whole long wide =
+    let only : front ≡ one = sym (take-length front) ∙ ap (λ k. take k front) whole ∙ ap (λ l. take n l) first ∙ begins one more n long in
+    ap (λ l. take (n + m) l) (is ∙ ap (λ l. l ++ rest) only ∙ ap (λ l. one ++ l) second) ∙ begins_two one two last n m long wide
+
+crc_two : (one two : List ℕ) (c : ℕ) → crc_words (one ++ two) c ≡ crc_words two (crc_words one c)
+unfolding crc_words
+crc_two [] two c = refl
+crc_two (x ∷ one) two c = crc_two one two _
+
+-- No result that says that the step went on.
+fails : (s : ℕ → ℕ) (result : ℕ) (image : JobImage) (done size all : ℕ) → result ≢ 10 → result ≢ 11 → result ≢ 12 → result ≢ 0 → SumsAfter s result image done size all
+unfolding SumsAfter
+fails s result image done size all a b c d = ((λ w. elim w [ | inl x ↦ absurd (a x) | inr x ↦ absurd (b x) ]), (λ x. absurd (c x)), (λ x. absurd (d x)))
+
+goes_on : (s : ℕ → ℕ) (result : ℕ) (image : JobImage) (done size all : ℕ) → (result ≡ 10) ⊎ (result ≡ 11) → SumsTo s image done size all → SumsAfter s result image done size all
+unfolding SumsAfter
+goes_on s result image done size all is sums =
+    ((λ _. sums), (λ x. elim is [ | inl y ↦ absurd (omega (x, y)) | inr y ↦ absurd (omega (x, y)) ]), (λ x. elim is [ | inl y ↦ absurd (omega (x, y)) | inr y ↦ absurd (omega (x, y)) ]))
+
+copied : (s : ℕ → ℕ) (image : JobImage) (done size all : ℕ) → SumsTo s image (done + 131072) size all → SumsAfter s 12 image done size all
+unfolding SumsAfter
+copied s image done size all sums = ((λ w. elim w [ | inl x ↦ absurd (omega (x)) | inr x ↦ absurd (omega (x)) ]), (λ _. sums), (λ x. absurd (omega (x))))
+
+over : (s : ℕ → ℕ) (result : ℕ) (image : JobImage) (done size all : ℕ) → (result ≡ 0) ⊎ (result ≡ 1) → SumsTo s image done size all × (done ≡ size) × (size ≤ all → SumsAll s image.crcs size)
+    → SumsAfter s result image done size all
+unfolding SumsAfter
+over s result image done size all is sums =
+    ( (λ w. elim is [ | inl y ↦ absurd (elim w [ | inl x ↦ omega (x, y) | inr x ↦ omega (x, y) ]) | inr y ↦ absurd (elim w [ | inl x ↦ omega (x, y) | inr x ↦ omega (x, y) ]) ]),
+      (λ x. elim is [ | inl y ↦ absurd (omega (x, y)) | inr y ↦ absurd (omega (x, y)) ]), (λ _. sums) )
+
+pub crc_zeros-loop-left-init {𝓁} : crc_zeros-loop-left-init-goal {𝓁}
+unfolding words_from crc_words
+crc_zeros-loop-left-init known =
+    let count = known.args.count in
+    ( omega, (λ whole. (whole, (λ s from_ none.
+        let zero_ : count - count ≡ 0 = omega in
+        ap (λ n. crc_words (words_from s from_ n) known.args.crc) (sym zero_)))) )
+
+pub crc_zeros-loop-left-preserved {𝓁} : crc_zeros-loop-left-preserved-goal {𝓁}
+crc_zeros-loop-left-preserved known =
+    let count = known.args.count in
+    let left = known.loop-left.left in
+    let had = known.loop-left.invariant in
+    let some : 64 ≤ left = known.loop-left-test.is in
+    let next : known.left.result ≡ left - 64 = known.left.is in
+    ( omega (had.0, next), (λ whole. ( omega ((had.1 whole).0, next, some), (λ s from_ none.
+        let gone = count - left in
+        let long : length (replicate 64 0) ≡ 64 = length-replicate 64 0 in
+        let its : take 64 (replicate 64 0) ≡ words_from s (from_ + gone) 64 =
+            zeros_are s (from_ + gone) 64 (replicate 64 0) (omega (long)) (λ i lt. get_or-replicate 0 0 64 lt)
+              (λ i ge lt. none i (omega (ge)) (omega (lt, had.0, some))) in
+        let nothing : List ℕ = replicate 64 0 in
+        let all : take 64 nothing ≡ nothing = ap (λ k. take k nothing) (sym long) ∙ take-length nothing in
+        let more : count - known.left.result ≡ gone + 64 = omega (next, some, had.0) in
+        known.crc_more-c.ensures.value ∙ ap (λ l. crc_words l known.loop-left.c) (sym all ∙ its)
+          ∙ ap (λ c. crc_words (words_from s (from_ + gone) 64) c) ((had.1 whole).1 s from_ none)
+          ∙ crc_on s from_ gone 64 known.args.crc ∙ ap (λ n. crc_words (words_from s from_ n) known.args.crc) (sym more)) )) )
+
+pub save_part-returns-then-not-put_state-clause-sums {𝓁} : save_part-returns-then-not-put_state-clause-sums-goal {𝓁}
+save_part-returns-then-not-put_state-clause-sums known s all blank gave had =
+    fails s _ _ _ _ _ (omega (known.or_lost.ensures.value)) (omega (known.or_lost.ensures.value)) (omega (known.or_lost.ensures.value)) (omega (known.or_lost.ensures.value))
+
+pub save_part-returns-then-not-export-clause-sums {𝓁} : save_part-returns-then-not-export-clause-sums-goal {𝓁}
+save_part-returns-then-not-export-clause-sums known s all blank gave had = fails s _ _ _ _ _ omega omega omega omega
+
+pub save_part-returns-then-not-put_state-2-clause-sums {𝓁} : save_part-returns-then-not-put_state-2-clause-sums-goal {𝓁}
+save_part-returns-then-not-put_state-2-clause-sums known s all blank gave had =
+    fails s _ _ _ _ _ (omega (known.or_lost-then-not-put_state.ensures.value)) (omega (known.or_lost-then-not-put_state.ensures.value)) (omega (known.or_lost-then-not-put_state.ensures.value)) (omega (known.or_lost-then-not-put_state.ensures.value))
+
+pub save_part-returns-then-not-put_state-3-clause-sums {𝓁} : save_part-returns-then-not-put_state-3-clause-sums-goal {𝓁}
+save_part-returns-then-not-put_state-3-clause-sums known s all blank gave had =
+    fails s _ _ _ _ _ (omega (known.or_lost-then-not-put_state-2.ensures.value)) (omega (known.or_lost-then-not-put_state-2.ensures.value)) (omega (known.or_lost-then-not-put_state-2.ensures.value)) (omega (known.or_lost-then-not-put_state-2.ensures.value))
+
+pub save_part-returns-then-not-put_state-4-clause-sums {𝓁} : save_part-returns-then-not-put_state-4-clause-sums-goal {𝓁}
+save_part-returns-then-not-put_state-4-clause-sums known s all blank gave had =
+    fails s _ _ _ _ _ (omega (known.or_lost-then-not-put_state-3.ensures.value)) (omega (known.or_lost-then-not-put_state-3.ensures.value)) (omega (known.or_lost-then-not-put_state-3.ensures.value)) (omega (known.or_lost-then-not-put_state-3.ensures.value))
+
+pub save_part-returns-then-not-parked-clause-sums {𝓁} : save_part-returns-then-not-parked-clause-sums-goal {𝓁}
+save_part-returns-then-not-parked-clause-sums known s all blank gave had =
+    goes_on s 11 known.args.task.new.image known.args.done known.args.task.old.fork.size all (inr refl)
+      (subst (λ (t : Task). SumsTo s t.image known.args.done known.args.task.old.fork.size all) (sym known.end-task) had)
+
+-- The profile.
+pub save_part-returns-then-at-eq0-clause-sums {𝓁} : save_part-returns-then-at-eq0-clause-sums-goal {𝓁}
+save_part-returns-then-at-eq0-clause-sums known s all blank gave had =
+    let heard = known.borrow-profile.new in
+    let long : length heard ≡ 512 = known.ranges-returned-heard.heard-length in
+    let whole : known.borrow-chunk_at_mut.new ≡ heard ++ drop 512 known.borrow-fork_wipe.new =
+        known.chunk_at_mut-heard.ensures.after (ap length known.end-heard ∙ long) ∙ ap (λ l. l ++ drop 512 known.borrow-fork_wipe.new) known.end-heard in
+    let put = known.put_state.ensures.done known.if-not-put_state.is in
+    let made : HasMade known.borrow-put_state.new.volumes s 512 512 =
+        subst (λ (d : Disks Token Medium). HasMade d.volumes s 512 512) known.end-disks (gave.0 known.if-at-eq0.is) in
+    let words : take 512 known.borrow-chunk_at_mut.new ≡ words_from s 512 512 =
+        gave_words s _ known.borrow-put_state.new.volumes 8 8 512 put.3 known.put_state.ensures.graph.0 made
+          known.ranges-returned-disks-volumes-work-words-2.disks-volumes-work-words-length omega omega put.2 in
+    let its : heard ≡ words_from s 512 512 = sym (begins heard (drop 512 known.borrow-fork_wipe.new) 512 long) ∙ ap (λ l. take 512 l) (sym whole) ∙ words in
+    let sum : get_or known.args.task.new.image.crcs 0 0 ≡ crc_end known.crc_more.result =
+        ap (λ (t : Task). get_or t.image.crcs 0 0) known.end-task
+          ∙ get_or-set_same known.args.task.old.image.crcs 0 known.crc_end-crcs.result 0 (omega (known.ranges.task-image-crcs-length)) ∙ known.crc_end-crcs.ensures.value in
+    goes_on s 10 known.args.task.new.image known.args.done known.args.task.old.fork.size all (inl refl)
+      (saved_profile s known.args.task.old.image known.args.task.new.image known.args.done known.args.task.old.fork.size all known.crc_more.result had known.if-at-eq0.is
+        (ap (λ (t : Task). t.image.at) known.end-task) (ap (λ (t : Task). t.image.crc) known.end-task) sum (known.crc_more.ensures.value ∙ ap (λ l. crc_words l 4294967295) its))
+
+-- The record of a processor, or the zeros of one that the machine has not.
+pub save_part-returns-then-at-le64-clause-sums {𝓁} : save_part-returns-then-at-le64-clause-sums-goal {𝓁}
+unfolding Blank
+save_part-returns-then-at-le64-clause-sums known s all blank gave had =
+    let old = known.args.task.old.image in
+    let at = known.args.task.old.image.at in
+    let some : 1 ≤ at = omega (known.if-at-eq0.is) in
+    let most : at ≤ 64 = known.if-at-le64.is in
+    let k : known.k.result ≡ at - 1 = known.k.is in
+    let sums : known.if-there.task-image-crc ≡ crc_words (words_from s ((at - 1) * 1024 + 1024) 1024) old.crc =
+        elim known.if-there.branch [
+          | inl w ↦
+              let record_ = w.borrow-export.new in
+              let long : length record_ ≡ 1024 = w.ranges-returned-record.record-length in
+              let part : w.borrow-chunk_at_mut-then-there.new ≡ record_ ++ drop 1024 w.split_at_mut-front.result.0.old =
+                  w.chunk_at_mut-record.ensures.after (ap length w.end-record ∙ long) ∙ ap (λ l. l ++ drop 1024 w.split_at_mut-front.result.0.old) w.end-record in
+              let its : take 1024 w.borrow-split_at_mut.new ≡ record_ =
+                  first_of w.borrow-split_at_mut.new w.split_at_mut-front.result.0.new w.split_at_mut-front.result.1.new record_ (drop 1024 w.split_at_mut-front.result.0.old) 1024
+                    w.split_at_mut-front.ensures.writes_back (w.end-front ∙ part) long in
+              let put = w.put_state-then-there.ensures.done w.if-not-put_state-then-there.is in
+              let there : at ≤ known.args.task.old.fork.count =
+                  (let lt : known.k.result < known.args.task.old.fork.count = grind only (known.there.is, w.if-there.is) in omega (k, some, lt)) in
+              let made : HasMade w.borrow-put_state-then-there.new.volumes s ((at - 1) * 1024 + 1024) 1024 =
+                  subst (λ (d : Disks Token Medium). HasMade d.volumes s ((at - 1) * 1024 + 1024) 1024) (known.end-disks ∙ w.disks-is) (gave.1 some most there) in
+              let sector : (16 + known.k.result * 16) * 64 ≡ (at - 1) * 1024 + 1024 = omega (k) in
+              let words : take 1024 w.borrow-split_at_mut.new ≡ words_from s ((16 + known.k.result * 16) * 64) 1024 =
+                  gave_words s _ w.borrow-put_state-then-there.new.volumes (16 + known.k.result * 16) 16 1024 put.3 w.put_state-then-there.ensures.graph.0
+                    (subst (λ m. HasMade w.borrow-put_state-then-there.new.volumes s m 1024) (sym sector) made)
+                    w.ranges-returned-disks-volumes-work-words.disks-volumes-work-words-length omega omega put.2 in
+              w.task-image-crc-is ∙ w.crc_more-crc.ensures.value ∙ ap (λ l. crc_words l old.crc) (sym its ∙ words) ∙ ap (λ m. crc_words (words_from s m 1024) old.crc) sector
+          | inr w ↦
+              let none : known.args.task.old.fork.count ≤ at - 1 =
+                  (let ge : known.args.task.old.fork.count ≤ known.k.result = grind only (known.there.is, w.if-there.is) in omega (k, ge)) in
+              w.task-image-crc-is ∙ w.crc_zeros-crc.ensures.value omega s ((at - 1) * 1024 + 1024) (λ i ge lt. blank.0 i (omega (ge, none)) (omega (lt, most, some))) ] in
+    let next : known.args.task.new.image.at ≡ at + 1 = ap (λ (t : Task). t.image.at) known.end-task in
+    let crcs : known.args.task.new.image.crcs ≡ known.if-k-eq63.task-image-crcs = ap (λ (t : Task). t.image.crcs) known.end-task in
+    let crc : known.args.task.new.image.crc ≡ known.if-k-eq63.task-image-crc = ap (λ (t : Task). t.image.crc) known.end-task in
+    let first : get_or known.args.task.new.image.crcs 0 0 ≡ get_or old.crcs 0 0 =
+        ap (λ l. get_or l 0 0) crcs ∙ elim known.if-k-eq63.branch [
+          | inl w ↦ ap (λ l. get_or l 0 0) w.task-image-crcs-is ∙ get_or-set-ne old.crcs 1 0 w.crc_end-crcs-then-k-eq63.result 0 (omega)
+          | inr w ↦ ap (λ l. get_or l 0 0) w.task-image-crcs-is ] in
+    let ends : (at ≡ 64) × (get_or known.args.task.new.image.crcs 1 0 ≡ crc_end known.if-there.task-image-crc) × (known.args.task.new.image.crc ≡ 4294967295)
+          ⊎ (at ≢ 64) × (known.args.task.new.image.crc ≡ known.if-there.task-image-crc) =
+        elim known.if-k-eq63.branch [
+          | inl w ↦ inl (omega (k, some, w.if-k-eq63.is),
+              ap (λ l. get_or l 1 0) (crcs ∙ w.task-image-crcs-is) ∙ get_or-set_same old.crcs 1 w.crc_end-crcs-then-k-eq63.result 0 (omega (known.ranges.task-image-crcs-length))
+                ∙ w.crc_end-crcs-then-k-eq63.ensures.value,
+              crc ∙ w.task-image-crc-is)
+          | inr w ↦ inr (omega (k, some, w.if-k-eq63.is), crc ∙ w.task-image-crc-is) ] in
+    goes_on s 10 known.args.task.new.image known.args.done known.args.task.old.fork.size all (inl refl)
+      (saved_record s old known.args.task.new.image known.args.done known.args.task.old.fork.size all known.if-there.task-image-crc had some most next first sums ends)
+
+-- The devices, and who the machine is.
+pub save_part-returns-then-at-eq65-clause-sums {𝓁} : save_part-returns-then-at-eq65-clause-sums-goal {𝓁}
+unfolding Blank
+save_part-returns-then-at-eq65-clause-sums known s all blank gave had =
+    let old = known.args.task.old.image in
+    let split = known.split_at_mut-front-then-at-eq65 in
+    let devices = known.borrow-device_out.new in
+    let who = known.borrow-who_here.new in
+    let long : length devices ≡ 4224 = known.ranges-returned-devices.devices-length in
+    let wide : length who ≡ 512 = known.ranges-returned-who.who-length in
+    let one : known.borrow-chunk_at_mut-then-at-eq65.new ≡ devices ++ drop 4224 split.result.0.old =
+        known.chunk_at_mut-devices.ensures.after (ap length known.end-devices ∙ long) ∙ ap (λ l. l ++ drop 4224 split.result.0.old) known.end-devices in
+    let two : known.borrow-chunk_at_mut-then-at-eq65-2.new ≡ who ++ drop 512 split.result.1.old =
+        known.chunk_at_mut-who.ensures.after (ap length known.end-who ∙ wide) ∙ ap (λ l. l ++ drop 512 split.result.1.old) known.end-who in
+    let front : length split.result.0.new ≡ 4224 =
+        ap length known.end-front ∙ known.borrow-chunk_at_mut-then-at-eq65.length ∙ ap length split.ensures.front
+          ∙ length-take_of_le 4224 known.args.disks.old.volumes.work.old.words (omega (known.ranges.disks-volumes-work-words-length)) in
+    let its : take 4736 known.borrow-split_at_mut-then-at-eq65.new ≡ devices ++ who =
+        both_of known.borrow-split_at_mut-then-at-eq65.new split.result.0.new split.result.1.new devices (drop 4224 split.result.0.old) who (drop 512 split.result.1.old) 4224 512
+          split.ensures.writes_back (known.end-front ∙ one) (known.end-rest ∙ two) front long wide in
+    let put = known.put_state-then-at-eq65.ensures.done known.if-not-put_state-then-at-eq65.is in
+    let made : HasMade known.borrow-put_state-then-at-eq65.new.volumes s 66560 4736 =
+        subst (λ (d : Disks Token Medium). HasMade d.volumes s 66560 4736) known.end-disks (gave.2 known.if-at-eq65.is) in
+    let words : take 4736 known.borrow-split_at_mut-then-at-eq65.new ≡ words_from s 66560 4736 =
+        gave_words s _ known.borrow-put_state-then-at-eq65.new.volumes 1040 74 4736 put.3 known.put_state-then-at-eq65.ensures.graph.0 made
+          known.ranges-returned-disks-volumes-work-words.disks-volumes-work-words-length omega omega put.2 in
+    let used : known.crc_more-used.result ≡ run_from s 66560 4736 =
+        known.crc_more-used.ensures.value ∙ ap (λ c. crc_words who c) known.crc_more-then-at-eq65.ensures.value ∙ sym (crc_two devices who 4294967295)
+          ∙ ap (λ l. crc_words l 4294967295) (sym its ∙ words) in
+    let sum : known.crc_zeros.result ≡ run_from s 66560 64512 =
+        known.crc_zeros.ensures.value omega s 71296 (λ i ge lt. blank.1 i ge (omega (lt))) ∙ pieces s 66560 4736 59776 known.crc_more-used.result 64512 used omega in
+    let crcs : known.args.task.new.image.crcs ≡ set old.crcs 2 known.crc_end-crcs-then-at-eq65.result = ap (λ (t : Task). t.image.crcs) known.end-task in
+    goes_on s 10 known.args.task.new.image known.args.done known.args.task.old.fork.size all (inl refl)
+      (saved_devices s old known.args.task.new.image known.args.done known.args.task.old.fork.size all known.crc_zeros.result had known.if-at-eq65.is
+        (ap (λ (t : Task). t.image.at) known.end-task) (ap (λ (t : Task). t.image.crc) known.end-task)
+        (ap (λ l. get_or l 0 0) crcs ∙ get_or-set-ne old.crcs 2 0 known.crc_end-crcs-then-at-eq65.result 0 (omega))
+        (ap (λ l. get_or l 1 0) crcs ∙ get_or-set-ne old.crcs 2 1 known.crc_end-crcs-then-at-eq65.result 0 (omega))
+        (ap (λ l. get_or l 2 0) crcs ∙ get_or-set_same old.crcs 2 known.crc_end-crcs-then-at-eq65.result 0 (omega (known.ranges.task-image-crcs-length))
+          ∙ known.crc_end-crcs-then-at-eq65.ensures.value) sum)
+
+-- 128 KiB of the memory.
+pub save_part-returns-then-done-size-clause-sums {𝓁} : save_part-returns-then-done-size-clause-sums-goal {𝓁}
+save_part-returns-then-done-size-clause-sums known s all blank gave had =
+    let old = known.args.task.old.image in
+    let done = known.args.done in
+    let past : 65 < old.at = omega (known.if-at-le64.is, known.if-at-eq65.is) in
+    let whole : done % 131072 ≡ 0 = known.if-done-ne0.is in
+    let put = known.put_state-then-done-size.ensures.done known.if-not-put_state-then-done-size.is in
+    let sector : (2048 + done / 512) * 64 ≡ 131072 + done / 8 = omega (whole) in
+    let made : HasMade known.borrow-put_state-then-done-size.new.volumes s (131072 + done / 8) 16384 =
+        subst (λ (d : Disks Token Medium). HasMade d.volumes s (131072 + done / 8) 16384) known.end-disks (gave.3 past known.if-done-size.is) in
+    let moved = known.borrow-move_window.new in
+    let long : length moved ≡ 16384 = known.ranges-returned-disks-volumes-work-words.disks-volumes-work-words-length in
+    let words : take 16384 moved ≡ words_from s ((2048 + done / 512) * 64) 16384 =
+        gave_words s _ known.borrow-put_state-then-done-size.new.volumes (2048 + done / 512) 256 16384 put.3 known.put_state-then-done-size.ensures.graph.0
+          (subst (λ m. HasMade known.borrow-put_state-then-done-size.new.volumes s m 16384) (sym sector) made) long omega omega put.2 in
+    let its : moved ≡ words_from s (131072 + done / 8) 16384 =
+        sym (take-length moved) ∙ ap (λ k. take k moved) long ∙ words ∙ ap (λ m. words_from s m 16384) sector in
+    copied s known.args.task.new.image done known.args.task.old.fork.size all
+      (saved_window s old known.args.task.new.image done known.args.task.old.fork.size all had past
+        (ap (λ (t : Task). t.image) known.end-task ∙ ap (λ c. record old { crc = c }) (sym (ap (λ (t : Task). t.image.crc) known.end-task)))
+        whole known.if-done-size.is known.if-size-lt131072.is
+        (ap (λ (t : Task). t.image.crc) known.end-task ∙ known.crc_more-crc-then-done-size.ensures.value ∙ ap (λ l. crc_words l old.crc) its))
+
+-- And all of it.
+pub save_part-returns-clause-sums {𝓁} : save_part-returns-clause-sums-goal {𝓁}
+save_part-returns-clause-sums known s all blank gave had =
+    let old = known.args.task.old.image in
+    let done = known.args.done in
+    let r = known.crc_end-crcs-2.result in
+    let crcs : known.args.task.new.image.crcs ≡ set old.crcs 3 r = ap (λ (t : Task). t.image.crcs) known.end-task in
+    over s known.match-sync_all.value known.args.task.new.image done known.args.task.old.fork.size all
+      (elim known.match-sync_all.branch [ | inl w ↦ inl w.value-is | inr w ↦ inr w.value-is ])
+      (saved_all s old known.args.task.new.image done known.args.task.old.fork.size all had (omega (known.if-at-le64.is, known.if-at-eq65.is)) known.if-done-size.is
+        (ap (λ l. get_or l 0 0) crcs ∙ get_or-set-ne old.crcs 3 0 r 0 (omega)) (ap (λ l. get_or l 1 0) crcs ∙ get_or-set-ne old.crcs 3 1 r 0 (omega))
+        (ap (λ l. get_or l 2 0) crcs ∙ get_or-set-ne old.crcs 3 2 r 0 (omega))
+        (ap (λ l. get_or l 3 0) crcs ∙ get_or-set_same old.crcs 3 r 0 (omega (known.ranges.task-image-crcs-length)) ∙ known.crc_end-crcs-2.ensures.value)
+        (ap (λ (t : Task). t.image.at) known.end-task) (ap (λ (t : Task). t.image.crc) known.end-task))

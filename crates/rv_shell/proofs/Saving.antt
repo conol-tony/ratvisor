@@ -1,0 +1,118 @@
+-- What a save knows of the state that it makes, piece by piece, over many turns of its job: the checksums of its four parts.
+
+from RattleGenerated.Prelude use Some, ThisTarget, false, true, ◌≢◌
+mod Saving ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌/◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.rv_area.specs use Medium, Stated, Token, content, disk_of, refers
+from Rattle.rv_area.types use Volumes
+from Rattle.rv_state.specs use crc_words
+from Rattle.rv_volumes.specs use put
+from Rattle.rv_shell.crate.proofs.Sums use run_on, take_from
+from Rattle.rv_shell.specs use Blank, HasMade, Right, SumsAll, SumsTo, crc_end, run_from, words_from
+from Rattle.rv_shell.types use Image as JobImage
+from native.Decide use dec_lt
+from native.List use get_or, get_or-take, length, length-take, take
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- What was put there is what the state has there: `n` words from word `sector * 64` on.
+pub gave_words : (s : ℕ → ℕ) (mid new : Volumes Token Medium) (sector count n : ℕ) → Stated mid new sector count → new.work.old.graph ≡ mid.work.old.graph
+    → HasMade new s (sector * 64) n → length mid.work.old.words ≡ 16384 → count ≤ 256 → n ≤ count * 64 → sector + count ≤ 33554432
+    → take n mid.work.old.words ≡ words_from s (sector * 64) n
+unfolding Stated HasMade put
+gave_words s mid new sector count n (vol, low, target, one, two, room, written) graph made long most le end =
+    let words = mid.work.old.words in
+    take_from words s (sector * 64) n (omega (long, most, le))
+      (λ i lt.
+        let its : content (disk_of new).now vol (sector * 64 + i) ≡ put (content (disk_of mid).now vol) sector (take (count * 64) words) (sector * 64 + i) =
+            written.4 (sector * 64 + i) (omega (lt, le, end)) in
+        let len : length (take (count * 64) words) ≡ count * 64 = grind (length-take, long, most) in
+        let back : (sector * 64 + i) - sector * 64 ≡ i = omega in
+        let there : put (content (disk_of mid).now vol) sector (take (count * 64) words) (sector * 64 + i) ≡ get_or (take (count * 64) words) i 0 =
+            grind (back, len, lt, le) in
+        sym (get_or-take (count * 64) words i 0 (omega (lt, le))) ∙ sym there ∙ sym its
+          ∙ made vol low (ap (λ g. refers g 384) graph ∙ target) i lt)
+
+-- Zeros have the checksum of what the state has where there are only zeros.
+pub zeros_are : (s : ℕ → ℕ) (from n : ℕ) (l : List ℕ) → n ≤ length l → ((i : ℕ) → i < n → get_or l i 0 ≡ 0) → ((i : ℕ) → from ≤ i → i < from + n → s i ≡ 0) → take n l ≡ words_from s from n
+zeros_are s from n l long none blank = take_from l s from n long (λ i lt. none i lt ∙ sym (blank (from + i) omega (omega (lt))))
+
+-- Two pieces, one after the other.
+pub pieces : (s : ℕ → ℕ) (from a b c n : ℕ) → c ≡ run_from s from a → n ≡ a + b → crc_words (words_from s (from + a) b) c ≡ run_from s from n
+pieces s from a b c n is all = ap (λ x. crc_words (words_from s (from + a) b) x) is ∙ run_on s from a b ∙ ap (λ k. run_from s from k) (sym all)
+
+pub right_of : (s : ℕ → ℕ) (crcs : List ℕ) (a b k sum : ℕ) → get_or crcs k 0 ≡ crc_end sum → sum ≡ run_from s (a * 64) ((b - a) * 64) → Right s crcs a b k
+unfolding Right
+right_of s crcs a b k sum end is = ap crc_end (sym is) ∙ sym end
+
+right_kept : (s : ℕ → ℕ) (old new : List ℕ) (a b k : ℕ) → get_or new k 0 ≡ get_or old k 0 → Right s old a b k → Right s new a b k
+unfolding Right
+right_kept s old new a b k same is = is ∙ sym same
+
+-- Nothing has the checksum that each part begins with.
+none_yet : (s : ℕ → ℕ) (from n c : ℕ) → n ≡ 0 → c ≡ 4294967295 → c ≡ run_from s from n
+unfolding words_from crc_words
+none_yet s from n c zero_ is = is ∙ ap (λ k. run_from s from k) (sym zero_)
+
+-- The profile was put there (`at` 0).
+pub saved_profile : (s : ℕ → ℕ) (old new : JobImage) (done size all sum : ℕ) → SumsTo s old done size all → old.at ≡ 0 → new.at ≡ 1 → new.crc ≡ 4294967295
+    → get_or new.crcs 0 0 ≡ crc_end sum → sum ≡ run_from s 512 512 → SumsTo s new done size all
+unfolding SumsTo
+saved_profile s old new done size all sum had was at crc end is =
+    ( omega (at), (λ _. had.1 (omega (was))), had.2, (λ _. right_of s new.crcs 8 16 0 sum end is),
+      (λ _ _. none_yet s 1024 ((new.at - 1) * 1024) new.crc (omega (at)) crc), (λ ge. absurd (omega (ge, at))), (λ ge. absurd (omega (ge, at))), (λ ge. absurd (omega (ge, at))) )
+
+-- One record more, or its zeros; and with the last one all of them have their checksum, and that of the memory begins.
+pub saved_record : (s : ℕ → ℕ) (old new : JobImage) (done size all sum : ℕ) → SumsTo s old done size all → 1 ≤ old.at → old.at ≤ 64 → new.at ≡ old.at + 1
+    → get_or new.crcs 0 0 ≡ get_or old.crcs 0 0 → sum ≡ crc_words (words_from s ((old.at - 1) * 1024 + 1024) 1024) old.crc
+    → (old.at ≡ 64) × (get_or new.crcs 1 0 ≡ crc_end sum) × (new.crc ≡ 4294967295) ⊎ (old.at ≢ 64) × (new.crc ≡ sum) → SumsTo s new done size all
+unfolding SumsTo
+saved_record s old new done size all sum had some most at first is ends =
+    let zero_ : done ≡ 0 = had.1 (omega (most)) in
+    let place : 1024 + (old.at - 1) * 1024 ≡ (old.at - 1) * 1024 + 1024 = omega in
+    let sums : sum ≡ run_from s 1024 (old.at * 1024) =
+        is ∙ ap (λ k. crc_words (words_from s k 1024) old.crc) (sym place)
+          ∙ pieces s 1024 ((old.at - 1) * 1024) 1024 old.crc (old.at * 1024) (had.4 some most) (omega (some)) in
+    ( omega (at, most), (λ _. zero_), had.2, (λ _. right_kept s old.crcs new.crcs 8 16 0 first (had.3 some)),
+      (λ _ le. elim ends [ | inl last ↦ absurd (omega (last.0, at, le)) | inr on ↦ on.1 ∙ sums ∙ (let n : old.at * 1024 ≡ (new.at - 1) * 1024 = omega (at) in ap (λ k. run_from s 1024 k) n) ]),
+      (λ ge. elim ends [ | inl last ↦ right_of s new.crcs 16 1040 1 sum last.1 (sums ∙ (let n : old.at * 1024 ≡ (1040 - 16) * 64 = omega (last.0) in ap (λ k. run_from s 1024 k) n)) | inr on ↦ absurd (omega (on.0, at, ge, most)) ]),
+      (λ ge. absurd (omega (ge, at, most))),
+      (λ ge _. elim ends [ | inl last ↦ none_yet s 131072 (done / 8) new.crc (omega (zero_)) last.2 | inr on ↦ absurd (omega (on.0, at, ge, most)) ]) )
+
+-- The devices were put there, with who the machine is, and behind them are zeros.
+pub saved_devices : (s : ℕ → ℕ) (old new : JobImage) (done size all sum : ℕ) → SumsTo s old done size all → old.at ≡ 65 → new.at ≡ 66 → new.crc ≡ old.crc
+    → get_or new.crcs 0 0 ≡ get_or old.crcs 0 0 → get_or new.crcs 1 0 ≡ get_or old.crcs 1 0 → get_or new.crcs 2 0 ≡ crc_end sum → sum ≡ run_from s 66560 64512 → SumsTo s new done size all
+unfolding SumsTo
+saved_devices s old new done size all sum had was at crc zeroth first end is =
+    ( omega (at), (λ lt. absurd (omega (lt, at))), had.2, (λ _. right_kept s old.crcs new.crcs 8 16 0 zeroth (had.3 (omega (was)))),
+      (λ _ le. absurd (omega (le, at))), (λ _. right_kept s old.crcs new.crcs 16 1040 1 first (had.5 (omega (was)))),
+      (λ _. right_of s new.crcs 1040 2048 2 sum end is), (λ _ fits. crc ∙ had.7 (omega (was)) fits) )
+
+-- 128 KiB more of the memory.
+pub saved_window : (s : ℕ → ℕ) (old new : JobImage) (done size all : ℕ) → SumsTo s old done size all → 65 < old.at → new ≡ record old { crc = new.crc }
+    → done % 131072 ≡ 0 → done < size → 131072 ≤ size - done → new.crc ≡ crc_words (words_from s (131072 + done / 8) 16384) old.crc → SumsTo s new (done + 131072) size all
+unfolding SumsTo
+saved_window s old new done size all had past same whole lt room crc =
+    let at : new.at ≡ old.at = ap (λ (i : JobImage). i.at) same in
+    let crcs : new.crcs ≡ old.crcs = ap (λ (i : JobImage). i.crcs) same in
+    let is : (k : ℕ) → get_or new.crcs k 0 ≡ get_or old.crcs k 0 = λ k. ap (λ l. get_or l k 0) crcs in
+    ( omega (at, had.0), (λ lt_. absurd (omega (lt_, at, past))), omega (lt, room), (λ _. right_kept s old.crcs new.crcs 8 16 0 (is 0) (had.3 (omega (past)))),
+      (λ _ le. absurd (omega (le, at, past))), (λ _. right_kept s old.crcs new.crcs 16 1040 1 (is 1) (had.5 (omega (past)))),
+      (λ _. right_kept s old.crcs new.crcs 1040 2048 2 (is 2) (had.6 past)),
+      (λ _ fits. crc ∙ pieces s 131072 (done / 8) 16384 old.crc ((done + 131072) / 8) (had.7 (omega (past)) fits) (omega (whole))) )
+
+-- All of it was put there.
+pub saved_all : (s : ℕ → ℕ) (old new : JobImage) (done size all : ℕ) → SumsTo s old done size all → 65 < old.at → size ≤ done
+    → get_or new.crcs 0 0 ≡ get_or old.crcs 0 0 → get_or new.crcs 1 0 ≡ get_or old.crcs 1 0 → get_or new.crcs 2 0 ≡ get_or old.crcs 2 0 → get_or new.crcs 3 0 ≡ crc_end old.crc
+    → new.at ≡ old.at → new.crc ≡ old.crc → SumsTo s new done size all × (done ≡ size) × (size ≤ all → SumsAll s new.crcs size)
+unfolding SumsTo SumsAll
+saved_all s old new done size all had past over zeroth first second third at crc =
+    let whole : done ≡ size = omega (had.2, over) in
+    ( ( omega (at, had.0), (λ lt. absurd (omega (lt, at, past))), had.2, (λ _. right_kept s old.crcs new.crcs 8 16 0 zeroth (had.3 (omega (past)))),
+        (λ _ le. absurd (omega (le, at, past))), (λ _. right_kept s old.crcs new.crcs 16 1040 1 first (had.5 (omega (past)))),
+        (λ _. right_kept s old.crcs new.crcs 1040 2048 2 second (had.6 past)), (λ _ fits. crc ∙ had.7 (omega (past)) fits) ),
+      whole, (λ fits. ( right_kept s old.crcs new.crcs 8 16 0 zeroth (had.3 (omega (past))), right_kept s old.crcs new.crcs 16 1040 1 first (had.5 (omega (past))),
+        right_kept s old.crcs new.crcs 1040 2048 2 second (had.6 past),
+        ap crc_end (ap (λ n. run_from s 131072 (n / 8)) (sym whole) ∙ sym (had.7 (omega (past)) fits)) ∙ sym third )) )
