@@ -1,0 +1,277 @@
+from Prim.Native.Nat use ℕ, suc, zero, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use cond, false, length, refl, true, eqb, ◌&&◌, ◌||◌, ◌≡◌, ◌≢◌, ◌⊎◌, inl, inr
+from Rattle.rv_microcode.specs use Chosen, Damaged, Inside, Newest, body, broken, entry, good, headed, listed, meant, named, others, place, rank, size, sum, tabled, three, whole, word
+from Rattle.rv_microcode.types use Found
+from native.Bool use leb, ltb
+from native.Decide use ℕ_discrete
+from std.Bool use Bool
+from std.List use List
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- Of the updates before `m`: the newest good one is what was found, and its header is at `best`; or there is none.
+abbrev pub Sofar : List ℕ → ℕ → ℕ → ℕ → Found → ℕ → Type 0
+Sofar file s p m found best =
+  ((found.any ≡ 0) × (found.revision ≡ 0) × (found.date ≡ 0) × ((k : ℕ) → k < m → good file (place file k) s p ≡ false))
+    ⊎ ((found.any ≡ 1)
+        × ((b : ℕ) × (best ≡ place file b) × (good file (place file b) s p ≡ true) × (found.revision ≡ word file (place file b + 1)) × (found.date ≡ word file (place file b + 2)))
+        × ((k : ℕ) → k < m → good file (place file k) s p ≡ true → rank (word file (place file k + 1)) ≤ rank found.revision))
+
+-- And whether anything of them is damaged.
+abbrev pub Hurt : List ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Hurt file s p m damaged =
+  ((damaged ≡ 0) × ((k : ℕ) → k < m → broken file (place file k) s p ≡ false))
+    ⊎ ((damaged ≡ 1) × ((b : ℕ) × (broken file (place file b) s p ≡ true)))
+
+-- What a good header says of where its update is, and its parts.
+pub inside : (file : List ℕ) (at : ℕ) → headed file at ≡ true → Inside file at
+unfolding headed
+inside file at good_ = grind
+
+pub blocks : (file : List ℕ) (at : ℕ) → headed file at ≡ true → size file at % 256 ≡ 0
+unfolding headed
+blocks file at good_ = grind
+
+pub none_at_end : (file : List ℕ) (at : ℕ) → length file ≤ at → headed file at ≡ false
+unfolding headed
+none_at_end file at end = grind
+
+-- One step of the walk.
+pub next : (file : List ℕ) (m : ℕ) → headed file (place file m) ≡ true → place file (suc m) ≡ place file m + size file (place file m)
+unfolding place
+next file m is = rw is refl
+
+pub last : (file : List ℕ) (m : ℕ) → headed file (place file m) ≡ false → place file (suc m) ≡ length file
+unfolding place
+last file m is = rw is refl
+
+-- After the walk's end each place is the end of the file.
+pub after : (file : List ℕ) (m d : ℕ) → headed file (place file m) ≡ false → place file (suc (m + d)) ≡ length file
+after file m zero is = ap (λ n. place file (suc n)) omega ∙ last file m is
+after file m (suc d) is =
+  let before = after file m d is in
+  ap (λ n. place file (suc n)) omega ∙ last file (suc (m + d)) (none_at_end file (place file (suc (m + d))) (omega before))
+
+pub ended : (file : List ℕ) (m k : ℕ) → headed file (place file m) ≡ false → m < k → place file k ≡ length file
+ended file m k is lt = ap (place file) omega ∙ after file m (k - m - 1) is
+
+apart : true ≡ false → ⊥
+apart wrong = grind only (wrong)
+
+-- A good header is at a multiple of 256 words, so its data are at a multiple of 16 bytes.
+pub aligned : (file : List ℕ) (m : ℕ) → headed file (place file m) ≡ true → place file m % 256 ≡ 0
+unfolding place
+aligned file zero is = refl
+aligned file (suc m) is = go (headed file (place file m)) refl (aligned file m)
+  where
+    go : (b : Bool) → headed file (place file m) ≡ b → (headed file (place file m) ≡ true → place file m % 256 ≡ 0)
+        → place file (suc m) % 256 ≡ 0
+    go true was before =
+      let here = before was in
+      let one = blocks file (place file m) was in
+      let step = next file m was in
+      omega only (here, one, step)
+    go false was before =
+      let end = last file m was in
+      absurd (apart (sym is ∙ none_at_end file (place file (suc m)) (omega end)))
+
+-- The recursions, one step at a time, as the code goes.
+pub listed_none : (file : List ℕ) (first s p own : ℕ) → listed file first 0 s p own ≡ false
+unfolding listed
+listed_none file first s p own = refl
+
+pub listed_next : (file : List ℕ) (first n s p own : ℕ)
+    → listed file first (n + 1) s p own ≡ listed file first n s p own || entry file first n s p own
+unfolding listed
+listed_next file first n s p own = step (n + 1) omega
+  where
+    step : (k : ℕ) → k ≡ suc n → listed file first k s p own ≡ listed file first n s p own || entry file first n s p own
+    step k is = ap (λ x. listed file first x s p own) is
+
+pub sum_none : (file : List ℕ) (from : ℕ) → sum file from 0 ≡ 0
+unfolding sum
+sum_none file from = refl
+
+pub sum_next : (file : List ℕ) (from n : ℕ) → sum file from (n + 1) ≡ (sum file from n + word file (from + n)) % 0x100000000
+unfolding sum
+sum_next file from n = step (n + 1) omega
+  where
+    step : (k : ℕ) → k ≡ suc n → sum file from k ≡ (sum file from n + word file (from + n)) % 0x100000000
+    step k is = ap (sum file from) is
+
+pub others_none : (revisions : List ℕ) (own : ℕ) → others revisions own 0 ≡ 0
+unfolding others
+others_none revisions own = refl
+
+pub others_next : (revisions : List ℕ) (own n : ℕ) → others revisions own (n + 1) ≡ others revisions own n + cond (eqb (word revisions n) own) 0 1
+unfolding others
+others_next revisions own n = step (n + 1) omega
+  where
+    step : (k : ℕ) → k ≡ suc n → others revisions own k ≡ others revisions own n + cond (eqb (word revisions n) own) 0 1
+    step k is = ap (others revisions own) is
+
+-- An entry that is the processor's makes the whole table say so.
+pub listed_some : (file : List ℕ) (first n count s p own : ℕ) → entry file first n s p own ≡ true → n < count
+    → listed file first count s p own ≡ true
+unfolding listed
+listed_some file first n zero s p own its lt = absurd omega
+listed_some file first n (suc count) s p own its lt = elim (ℕ_discrete n count) [
+  | yes same ↦
+      let here : entry file first count s p own ≡ true = ap (λ k. entry file first k s p own) (sym same) ∙ its in
+      grind only (here)
+  | no other ↦
+      let before = listed_some file first n count s p own its (grind only (lt, other)) in
+      grind only (before) ]
+
+-- What holds of the updates before `m`, and of `m`, holds of those before the next.
+pub extend : (P : ℕ → Type 0) (m : ℕ) → ((k : ℕ) → k < m → P k) → P m → (k : ℕ) → k < suc m → P k
+extend P m before here k lt = elim (ℕ_discrete k m) [
+  | yes same ↦ subst P (sym same) here
+  | no other ↦ before k (grind only (lt, other)) ]
+
+-- The same finding, by its parts.
+pub same_finding : (file : List ℕ) (s p m : ℕ) (a b : Found) (best best' : ℕ) → b.any ≡ a.any → b.revision ≡ a.revision
+    → b.date ≡ a.date → best' ≡ best → Sofar file s p m a best → Sofar file s p m b best'
+same_finding file s p m a b best best' any revision date place_ sofar = elim sofar [
+  | inl none ↦ inl (any ∙ none.0, revision ∙ none.1, date ∙ none.2, none.3)
+  | inr some_ ↦
+      inr
+        ( any ∙ some_.0,
+          (some_.1.0, place_ ∙ some_.1.1, some_.1.2, revision ∙ some_.1.3, date ∙ some_.1.4),
+          λ k lt good_. subst (λ r. rank (word file (place file k + 1)) ≤ rank r) (sym revision) (some_.2 k lt good_) ) ]
+
+-- Update `m` is not one that the processor may load.
+pub pass_bad : (file : List ℕ) (s p m : ℕ) (a : Found) (best : ℕ) → good file (place file m) s p ≡ false
+    → Sofar file s p m a best → Sofar file s p (suc m) a best
+pass_bad file s p m a best bad sofar = elim sofar [
+  | inl none ↦ inl (none.0, none.1, none.2, extend (λ k. good file (place file k) s p ≡ false) m none.3 bad)
+  | inr some_ ↦
+      inr
+        ( some_.0,
+          some_.1,
+          extend (λ k. good file (place file k) s p ≡ true → rank (word file (place file k + 1)) ≤ rank a.revision) m some_.2
+            (λ good_. absurd (apart (sym good_ ∙ bad))) ) ]
+
+-- It is no newer than what was found.
+pub pass_old : (file : List ℕ) (s p m : ℕ) (a : Found) (best : ℕ) → (a.any ≡ 0 → ⊥)
+    → rank (word file (place file m + 1)) ≤ rank a.revision → Sofar file s p m a best → Sofar file s p (suc m) a best
+pass_old file s p m a best any old sofar = elim sofar [
+  | inl none ↦ absurd (any none.0)
+  | inr some_ ↦
+      inr
+        ( some_.0,
+          some_.1,
+          extend (λ k. good file (place file k) s p ≡ true → rank (word file (place file k + 1)) ≤ rank a.revision) m some_.2
+            (λ _. old) ) ]
+
+-- It is the newest yet, or the first.
+pub take_it : (file : List ℕ) (s p m : ℕ) (a b : Found) (best : ℕ) → good file (place file m) s p ≡ true
+    → ((a.any ≡ 0) ⊎ (rank a.revision < rank (word file (place file m + 1))))
+    → b.any ≡ 1 → b.revision ≡ word file (place file m + 1) → b.date ≡ word file (place file m + 2)
+    → Sofar file s p m a best → Sofar file s p (suc m) b (place file m)
+take_it file s p m a b best good_ new any revision date sofar =
+  inr
+    ( any,
+      (m, refl, good_, revision, date),
+      λ k lt its.
+        subst (λ r. rank (word file (place file k + 1)) ≤ rank r) (sym revision)
+          (extend (λ k. good file (place file k) s p ≡ true → rank (word file (place file k + 1)) ≤ rank (word file (place file m + 1))) m
+            before (λ _. omega) k lt its) )
+  where
+    before : (k : ℕ) → k < m → good file (place file k) s p ≡ true → rank (word file (place file k + 1)) ≤ rank (word file (place file m + 1))
+    before k lt its = elim sofar [
+      | inl none ↦ absurd (apart (sym its ∙ none.3 k lt))
+      | inr some_ ↦ elim new [
+          | inl zero_ ↦ absurd (omega (zero_, some_.0))
+          | inr newer ↦ omega (some_.2 k lt its, newer) ] ]
+
+-- Whether update `m` is damaged.
+pub pass_whole : (file : List ℕ) (s p m d e : ℕ) → broken file (place file m) s p ≡ false → e ≡ d → Hurt file s p m d → Hurt file s p (suc m) e
+pass_whole file s p m d e fine same hurt = elim hurt [
+  | inl none ↦ inl (same ∙ none.0, extend (λ k. broken file (place file k) s p ≡ false) m none.1 fine)
+  | inr some_ ↦ inr (same ∙ some_.0, some_.1) ]
+
+pub find_broken : (file : List ℕ) (s p m n e : ℕ) → broken file (place file m) s p ≡ true → e ≡ 1 → Hurt file s p n e
+find_broken file s p m n e its is = inr (is, (m, its))
+
+-- Where the walk has ended there is no more header, good or not.
+pub no_more : (file : List ℕ) (m k : ℕ) → headed file (place file m) ≡ false → m ≤ k → headed file (place file k) ≡ false
+no_more file m k is le = elim (ℕ_discrete k m) [
+  | yes same ↦ ap (λ n. headed file (place file n)) same ∙ is
+  | no other ↦
+      let there = ended file m k is (grind only (le, other)) in
+      none_at_end file (place file k) (omega there) ]
+
+pub no_good : (file : List ℕ) (s p at : ℕ) → headed file at ≡ false → good file at s p ≡ false
+no_good file s p at is = grind only (is)
+
+-- So what was found before that is what the file has.
+pub all_found : (file : List ℕ) (s p m : ℕ) (found : Found) (best : ℕ) → headed file (place file m) ≡ false → Sofar file s p m found best
+    → Newest file s p found
+all_found file s p m found best is sofar = elim sofar [
+  | inl none ↦
+      inl (none.0, none.1, none.2, λ k. elim (split k) [ inl lt ↦ none.3 k lt | inr le ↦ no_good file s p (place file k) (no_more file m k is le) ])
+  | inr some_ ↦
+      inr
+        ( some_.0,
+          (some_.1.0, some_.1.2, some_.1.3, some_.1.4),
+          λ k its. elim (split k) [
+          | inl lt ↦ some_.2 k lt its
+          | inr le ↦ absurd (apart (sym its ∙ no_good file s p (place file k) (no_more file m k is le))) ] ) ]
+  where
+    split : (k : ℕ) → (k < m) ⊎ (m ≤ k)
+    split k = omega
+
+-- The walk ended at the end of the file: nothing after that is damaged.
+pub all_whole : (file : List ℕ) (s p m d : ℕ) → place file m ≡ length file → Hurt file s p m d → Damaged file s p d
+all_whole file s p m d end hurt = elim hurt [
+  | inr some_ ↦ inr some_
+  | inl none ↦
+      inl (none.0, λ k. elim (split k) [
+      | inl lt ↦ none.1 k lt
+      | inr le ↦ fine k (no_more file m k (none_at_end file (place file m) (omega end)) le) (at_end k le) ]) ]
+  where
+    split : (k : ℕ) → (k < m) ⊎ (m ≤ k)
+    split k = omega
+    at_end : (k : ℕ) → m ≤ k → place file k ≡ length file
+    at_end k le = elim (ℕ_discrete k m) [
+      | yes same ↦ ap (place file) same ∙ end
+      | no other ↦ ended file m k (none_at_end file (place file m) (omega end)) (grind only (le, other)) ]
+    fine : (k : ℕ) → headed file (place file k) ≡ false → place file k ≡ length file → broken file (place file k) s p ≡ false
+    fine k is there = grind only (is, there)
+
+-- What was found is a place in the file, and right for WRMSR.
+pub fits : (file : List ℕ) (s p m : ℕ) (found : Found) (best : ℕ) → Sofar file s p m found best → found.any ≡ 1 → best + 12 ≤ length file
+fits file s p m found best sofar any = elim sofar [
+  | inl none ↦ absurd (omega (none.0, any))
+  | inr some_ ↦
+      let head : headed file (place file some_.1.0) ≡ true = grind only (some_.1.2) in
+      omega ((inside file (place file some_.1.0) head).0, some_.1.1) ]
+
+pub chosen : (file : List ℕ) (s p r m : ℕ) (found : Found) (best result : ℕ) → headed file (place file m) ≡ false
+    → Sofar file s p m found best → found.any ≡ 1 → rank r < rank found.revision → result ≡ best * 4 + 48 → Chosen file s p r result
+chosen file s p r m found best result is sofar any newer where_ =
+  let found_all = all_found file s p m found best is sofar in
+  elim sofar [
+  | inl none ↦ absurd (omega (none.0, any))
+  | inr some_ ↦
+      let b = some_.1.0 in
+      let head : headed file (place file b) ≡ true = grind only (some_.1.2) in
+      let even = aligned file b head in
+      ( b,
+        omega (where_, some_.1.1),
+        omega (where_, some_.1.1, even),
+        (inside file (place file b) head).3,
+        some_.1.2,
+        subst (λ v. rank r < rank v) some_.1.3 newer,
+        λ k its. elim found_all [
+        | inl none ↦ absurd (omega (none.0, any))
+        | inr all ↦ subst (λ v. rank (word file (place file k + 1)) ≤ rank v) some_.1.3 (all.2 k its) ] ) ]
+
+pub nothing_newer : (file : List ℕ) (s p r m : ℕ) (found : Found) (best : ℕ) → headed file (place file m) ≡ false
+    → Sofar file s p m found best → ((found.any ≡ 1 → ⊥) ⊎ (rank found.revision ≤ rank r))
+    → (k : ℕ) → good file (place file k) s p ≡ true → rank (word file (place file k + 1)) ≤ rank r
+nothing_newer file s p r m found best is sofar why k its = elim (all_found file s p m found best is sofar) [
+  | inl none ↦ absurd (apart (sym its ∙ none.3 k))
+  | inr all ↦ elim why [
+      | inl no_one ↦ absurd (no_one all.0)
+      | inr old ↦ omega (old, all.2 k its) ] ]

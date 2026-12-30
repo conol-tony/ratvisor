@@ -196,7 +196,7 @@ def compile_driver(work, source=None):
         objects.append(at + ".rts")
     # The assembly layer again, with stubs for these functions too, as tools/build.sh makes it.
     run("imports", "--crate-name", "wire", "--output", f"{work}/imports.o", *objects, core + ".rts")
-    subprocess.run(["ld", "-m", "elf_x86_64", "-static", "-nostdlib", "-z", "noexecstack", "-T", f"{ROOT}/boot/hv.ld", "-o", f"{work}/wire.image", f"{build}/hv.o", f"{work}/imports.o"], check=True)
+    subprocess.run(["ld", "-m", "elf_x86_64", "-static", "-nostdlib", "-z", "noexecstack", "--no-warn-rwx-segments", "-T", f"{ROOT}/boot/hv.ld", "-o", f"{work}/wire.image", f"{build}/hv.o", f"{work}/imports.o"], check=True)
     run("link", "--unproved", "--crate-name", "wire", "--table-space", "65536", "--output", f"{work}/wire.elf", "--image", f"{work}/wire.image", *objects, core + ".rts")
     return f"{work}/wire.elf"
 

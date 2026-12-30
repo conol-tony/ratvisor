@@ -25,6 +25,7 @@ declare -A uses=(
   [rv_serial]="core rv_hw rv_screen"
   [rv_tables]="core rv_hw"
   [rv_setup]="core rv_hw rv_screen rv_serial rv_tables"
+  [rv_microcode]="core rv_hw rv_screen rv_serial"
   [rv_nic]="core rv_hw"
   [rv_usb]="core rv_hw rv_screen rv_serial rv_nvme"
   [rv_nvme]="core rv_hw"
@@ -39,7 +40,7 @@ declare -A uses=(
   [rv_exit]="core rv_hw rv_screen rv_serial rv_tables rv_setup"
   [ratvisor]="core rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_nvme rv_volumes rv_state rv_switch rv_area rv_nic rv_usb rv_vm rv_net rv_term rv_shell"
 )
-order=(rv_volumes rv_state rv_switch rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_nvme rv_usb rv_area rv_nic rv_vm rv_net rv_term rv_shell ratvisor)
+order=(rv_volumes rv_state rv_switch rv_hw rv_screen rv_serial rv_tables rv_setup rv_microcode rv_exit rv_nvme rv_usb rv_area rv_nic rv_vm rv_net rv_term rv_shell ratvisor)
 
 trial=
 [ "${1:-}" != --trial ] || { trial=1; shift; }

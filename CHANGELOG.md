@@ -2,7 +2,7 @@
 
 ## 0.2.0 (unreleased)
 
-Still a research preview: do not use it in production. This entry has the network so far.
+Still a research preview: do not use it in production. This entry has the network and the microcode updates so far.
 
 ### Switches, VLANs, routing and bridging
 
@@ -34,8 +34,15 @@ Limits that matter most:
 - Routed networks have IPv4 only. There are no rules for single ports or addresses between them.
 - Tested in QEMU, with the other end of the cable in a test. No real card and no real switch has been tried.
 
-What is proved is in the README, with what is only tested. The network has three crates for it now, `rv_switch`, `rv_nic` and `rv_net`. All eighteen
+What is proved is in the README, with what is only tested. The network has three crates for it now, `rv_switch`, `rv_nic` and `rv_net`. All nineteen
 crates meet their contracts, which assume 169 primitives in assembly.
+
+### Microcode
+
+- **Microcode updates at boot, on Intel's processors.** If `\EFI\ratvisor\microcode.bin` is there, each processor loads the newest update of it that is meant
+  for it, before any guest runs, and ratvisor says which revision runs then. Which one is chosen is proved; the load itself is assembly, and trusted. Without the
+  file, or with a damaged one or one that has nothing newer, ratvisor goes on with the firmware's microcode and says so. No microcode comes with ratvisor, and
+  AMD's processors, on which it does not run, are only recognized. Not tried on real hardware yet. See [docs/MICROCODE.md](docs/MICROCODE.md).
 
 ## 0.1.0 (unreleased)
 

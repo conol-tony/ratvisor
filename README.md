@@ -3,7 +3,7 @@
 **A formally verified, minimal hypervisor that boots in a second, written in
 [Rattle](https://github.com/anthropics/rattle).**
 
-"Formally verified" means here that all eighteen Rattle crates are proved to meet their contracts. The
+"Formally verified" means here that all nineteen Rattle crates are proved to meet their contracts. The
 assembly layer, the final binary and the isolation of untrusted machines from end to end are not
 proved ([what verified means here](#what-verified-means)).
 
@@ -65,9 +65,9 @@ without a disk came to its login 2.2 to 2.7 s after `vm start`. None of that cou
 <a id="what-verified-means"></a>
 **What "verified" means here**
 
-- **Proved code.** The Rattle code (eighteen crates, about 40,900 lines) is proved to meet its
+- **Proved code.** The Rattle code (nineteen crates, about 41,300 lines) is proved to meet its
   contracts, as partial correctness. The proofs assume the contracts of 169 primitives written in
-  assembly. The assembly layer (about 5,600 lines with the UEFI stub) is trusted, and no step
+  assembly. The assembly layer (about 6,000 lines with the UEFI stub) is trusted, and no step
   checks the linked binary against the proofs.
 - **The x86 model.** Part of what the contracts mean for the processor is proved against the x86
   model in the Rattle repository, under stated hypotheses. The proofs cover:
@@ -1231,6 +1231,7 @@ in [docs/VOLUMES.md](docs/VOLUMES.md#what-belongs-to-this) has all of it, with t
 | `crates/rv_serial` | serial port output, each whole CRLF-terminated line also shown on one row by `rv_screen` |
 | `crates/rv_tables` | the VMXON and VMCS regions, the MSR bitmap and the EPT, of the firmware's guest and of virtual machines |
 | `crates/rv_setup` | checking the processor and the firmware's state, VMXON, filling the VMCS |
+| `crates/rv_microcode` | which update of a microcode file a processor is to load, and what is said of it ([docs/MICROCODE.md](docs/MICROCODE.md)) |
 | `crates/rv_exit` | the exit handlers |
 | `crates/rv_usb` | the driver of a USB controller (xHCI), with its hubs, disks and keyboards |
 | `crates/rv_volumes` | a store of volumes that can be cloned at once, with copy on write |
@@ -1287,6 +1288,8 @@ Commands:
     tools/test-volumes.py               # host-side tests for tools/volumes.py (names, import, check, read)
     tools/test-regress.sh               # the compiled code as an ordinary program: a ring reset in the middle of a request,
                                         # also by a second processor, and a deleted machine's connections (after tools/build.sh; needs no KVM)
+    tools/test-microcode.py --local     # which microcode update is chosen, on made-up files (after tools/build.sh; needs no KVM);
+                                        # with OUT --qemu and OUT --model it boots with such files (docs/MICROCODE.md)
     tools/run-qemu.sh RUN_DIR           # boot it under QEMU/KVM + OVMF
     tools/demo.sh RUN_DIR               # boot the Ubuntu cloud image under it, log in, run a script
     tools/check-all.sh                  # check every proof again, with no cache (not the mutants
@@ -1338,7 +1341,8 @@ Ubuntu cloud image; it mounts the image's partitions with sudo:
     tools/usb-image.sh build/usb.img
     sudo dd if=build/usb.img of=/dev/sdX bs=4M conv=fsync oflag=direct   # erases all of /dev/sdX
 
-The image (3.5 GiB; Ubuntu grows its root partition to fill the stick at its first boot) is the
+With `MICROCODE=FILE` before the second command, Intel's microcode update in FILE goes onto the stick as well
+([docs/MICROCODE.md](docs/MICROCODE.md)). The image (3.5 GiB; Ubuntu grows its root partition to fill the stick at its first boot) is the
 cloud image with these changes:
 - `\EFI\ratvisor\ratvisor.efi` on its ESP, and a GRUB menu (`\EFI\ubuntu\grub.cfg`) whose first
   entry finds Ubuntu's `/boot`, has GRUB start the hypervisor, and then boots Ubuntu. The
@@ -1426,7 +1430,7 @@ standard library (`core`), which it takes as already checked. Sections 3 and 4 a
 
 ### 1. The code meets its contracts
 
-Every function with a body in the eighteen crates meets its contract and cannot panic
+Every function with a body in the nineteen crates meets its contract and cannot panic
 (`#![never_panics]`). As for all Rattle code, no contract rules out running out of stack at any
 call, which traps instead of returning.
 
@@ -2068,7 +2072,7 @@ here.
     which compares `env.sh`'s hash of its sources with `X86_HASH`. With `X86_ANY` set it goes on
     with another model; `check-all.sh` clears `X86_ANY` and `X86`.
 - **The assembly layer.**
-  - `boot/hv.S` (about 2,900 lines), `boot/efi_stub.S` (about 2,650 lines) and `boot/layout.h`.
+  - `boot/hv.S` (about 3,150 lines), `boot/efi_stub.S` (about 2,800 lines) and `boot/layout.h`.
   - The contracts of its 169 primitives, which the proofs assume: 107 in `crates/rv_hw/src/lib.rt`, 17 in
     `crates/rv_nvme/src/lib.rt`, 14 in `crates/rv_area/src/lib.rt` and 31 in `crates/rv_usb/src/lib.rt` (`unsafe
     extern "C"`). The last three are under "The drive under the volumes" and "The USB disk under the volumes" below. Among those of `rv_hw`:
@@ -2114,6 +2118,10 @@ here.
     assembly layer's handling of the result: from 0x100 on it stops the machine (`stopped`,
     `stop_machine`), and below that it gives the firmware back its CR0, CR4, XCR0, vector
     registers and flags, unless another processor is stopping the machine.
+  - The microcode update before `rv_main` (`microcode` and `see_microcode` in `boot/hv.S`): it reads the processor's vendor, signature, platform and
+    revision, passes them and the file that the stub read to `rv_microcode_choose` as its contract means them, loads what that chose and nothing else, one processor
+    at a time, and calls `rv_microcode_report`. No contract speaks of it, so it is not among the 169 primitives. The model's processor has no microcode: that a load leaves it a
+    processor as the model describes is assumed, and all that the proofs say begins after it.
   - The call of `rv_stopped` (`crates/ratvisor`), which shows the stop code on the screen: the
     assembly layer calls it on the first processor to stop the machine, with an aligned stack.
   - The stub: that it counts every processor, starts the hypervisor on every one of them, and
@@ -2509,8 +2517,10 @@ do not. The main gaps:
     processor has the MSR;
   - task switches and TDCALL stop the machine.
 - The guest cannot load microcode. IA32_BIOS_UPDT_TRIG (0x79) is not in the bitmap, and in VMX
-  non-root operation the processor ignores a WRMSR to it, with no exit and no fault. The machine
-  keeps the firmware's microcode.
+  non-root operation the processor ignores a WRMSR to it, with no exit and no fault. ratvisor itself
+  can load one at each boot, on Intel's processors, from the file `\EFI\ratvisor\microcode.bin`; without it the machine
+  keeps the firmware's microcode. No microcode comes with ratvisor. [docs/MICROCODE.md](docs/MICROCODE.md) says how to get the
+  file, install it and check that it was loaded; it has not been tried on a real processor yet.
 - A few values differ from bare metal:
   - CPUID hides the features that the table lists, and leaf 0xD's sizes follow XCR0 | 7;
   - CR0.NE is fixed to 1, and clearing it raises #GP;

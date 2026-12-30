@@ -7,6 +7,8 @@
 # OUT.img is the Ubuntu cloud image (UBUNTU_IMAGE, default images/ubuntu/noble-server-cloudimg-
 # amd64.img) as a raw disk, with these changes:
 # - build/ratvisor.efi is \EFI\ratvisor\ratvisor.efi on its ESP;
+# - \EFI\ratvisor\microcode.bin is what the files that MICROCODE names hold, one after another, if it is
+#   set: Intel's microcode updates, which ratvisor does not come with (docs/MICROCODE.md);
 # - \EFI\ubuntu\grub.cfg, and a copy in \EFI\BOOT, is a GRUB menu whose first entry starts the
 #   hypervisor and then boots Ubuntu as its guest; \EFI\ratvisor\boot has a loader for the shell's
 #   command "boot" (the image's own is kept as grub.cfg.ubuntu);
@@ -25,6 +27,12 @@ image=${UBUNTU_IMAGE:-$here/../images/ubuntu/noble-server-cloudimg-amd64.img}
 efi=$here/../build/ratvisor.efi
 [ -e "$out" ] && { echo "usb-image.sh: $out exists" >&2; exit 2; }
 [ -f "$efi" ] || { echo "usb-image.sh: no $efi; run tools/build.sh" >&2; exit 2; }
+read -r -a microcode <<< "${MICROCODE:-}"
+for f in "${microcode[@]}"; do  # each is one of Intel's files, as it is: whole KiB, and its first word is 1
+  if [ ! -f "$f" ] || [ ! -s "$f" ] || (($(stat -L -c %s "$f") % 1024)) || [ "$(od -A n -t x4 -N 4 "$f")" != " 00000001" ]; then
+    echo "usb-image.sh: $f is no file of Intel's microcode updates; see docs/MICROCODE.md" >&2; exit 2
+  fi
+done
 qemu-img convert -O raw "$image" "$out"
 
 work=$(mktemp -d)
@@ -63,6 +71,7 @@ for f in vmlinuz initrd initrd-disk; do
   if [ -f "$here/../images/shell/$f" ]; then cp "$here/../images/shell/$f" "$e/ratvisor/$f"; else
     echo "usb-image.sh: no images/shell/$f (tools/fetch-guest.sh): the shell cannot start machines" >&2; fi
 done
+if ((${#microcode[@]})); then cat "${microcode[@]}" > "$e/ratvisor/microcode.bin"; fi
 mv "$e/ubuntu/grub.cfg" "$e/ubuntu/grub.cfg.ubuntu"
 cat > "$e/ubuntu/grub.cfg" <<EOF
 # GRUB menu of the ratvisor USB stick. The entries "under ratvisor" first start the hypervisor

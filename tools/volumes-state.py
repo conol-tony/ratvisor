@@ -272,7 +272,7 @@ void t_begin(void) {
 }
 asm(".globl t_start\nt_start: and $-16, %rsp\n call t_begin\n hlt");
 """
-BELOW = "rv_hw rv_screen rv_serial rv_tables rv_setup rv_exit rv_volumes rv_state rv_switch rv_nvme rv_usb".split()
+BELOW = "rv_hw rv_screen rv_serial rv_tables rv_setup rv_microcode rv_exit rv_volumes rv_state rv_switch rv_nvme rv_usb".split()
 
 
 def build(out):
@@ -304,7 +304,7 @@ def build(out):
     run(rattle, "imports", "--crate-name", "harness", "--output", out / "imports.o", *objects, f"{lib}/core.rts")
     run("gcc", "-c", "-O1", "-ffreestanding", "-fno-stack-protector", "-fno-pic", "-mno-red-zone", "-mgeneral-regs-only", f"-I{ROOT}/boot", "-o", out / "start.o", out / "start.c")
     run("objcopy", *(f"--globalize-symbol={n}" for n in ("rv_buffer", "area_memory", "rv_area", "rv_sectors")), made / "hv.o", out / "hv.o")
-    run("ld", "-m", "elf_x86_64", "-static", "-nostdlib", "-z", "noexecstack", "-T", ROOT / "boot/hv.ld", "-e", "t_start", "-o", out / "state.image", out / "hv.o", out / "start.o", out / "imports.o")
+    run("ld", "-m", "elf_x86_64", "-static", "-nostdlib", "-z", "noexecstack", "--no-warn-rwx-segments", "-T", ROOT / "boot/hv.ld", "-e", "t_start", "-o", out / "state.image", out / "hv.o", out / "start.o", out / "imports.o")
     run(rattle, "link", "--unproved", "--crate-name", "harness", "--table-space", "65536", "--output", out / "state", "--image", out / "state.image", *objects, f"{lib}/core.rts")
     (out / "state").chmod(0o755)
 

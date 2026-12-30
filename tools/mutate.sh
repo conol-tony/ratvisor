@@ -24,6 +24,7 @@ declare -A uses=(
   [rv_serial]="core rv_hw rv_screen"
   [rv_tables]="core rv_hw"
   [rv_setup]="core rv_hw rv_screen rv_serial rv_tables"
+  [rv_microcode]="core rv_hw rv_screen rv_serial"
   [rv_nic]="core rv_hw"
   [rv_usb]="core rv_hw rv_screen rv_serial rv_nvme"
   [rv_nvme]="core rv_hw"
