@@ -115,7 +115,8 @@ What the file system has beyond its label is not looked at, so one that is damag
 | `stor detach VM` | the machine has no volume any more; the volume stays |
 | `vm clone VM NEW [cold]` | a new machine named `NEW`, which runs on from where `VM` is if that runs (below), with as much memory and as many processors, and a clone of the volume also named `NEW`; of a machine without a disk, one without a disk. It has the other's port with its own card, and no forwards. The disk of a machine that is a partition is not copied |
 
-**A machine that is stopped** is copied as its settings and its disk, and the new one is stopped too. The two have the same host name, machine ID and SSH keys.
+**A machine that is stopped** is copied as its settings and its disk, and the new one is stopped too. At its first start `ratvisor-clone-id` (below) gives it a host name
+and a machine ID of its own; without that program they are the first machine's. The SSH host keys are the same in both.
 
 **A machine that runs** is forked: the new one gets a copy of its memory too, and goes on from the same moment, as a machine of its own. It is a job (`vm job` shows it, `vm cancel` gives it up);
 the first machine stands still while its memory is copied, and then goes on. What that needs, and what comes of it:
@@ -129,9 +130,9 @@ the first machine stands still while its memory is copied, and then goes on. Wha
 - Forwarded ports still lead to the first machine alone. Connections that were open at that moment go on in the first machine only.
 
 `vm clone VM NEW cold` copies the settings and the disk only, also while the machine runs. The new one is stopped, and starts from what the disk held at that
-moment, as after a loss of power: the memory is not copied, and what Linux had not written yet is missing. It has the same host name, machine ID and SSH keys.
+moment, as after a loss of power: the memory is not copied, and what Linux had not written yet is missing. Its names and keys are as those of a copy of a stopped machine.
 
-If `vm clone` is not done, there is no new machine. If the drive failed just then, a new volume may be there all the same:
+If `vm clone` is not done, there is no new machine, but for the copy of one that runs which was stopped as above. If the drive failed just then, a new volume may be there all the same:
 `vm clone` says so, `stor list` shows it, and `stor delete` removes it. What was written to the volumes and not flushed can
 be lost then, as after any request that the drive failed.
 
