@@ -113,11 +113,23 @@ What the file system has beyond its label is not looked at, so one that is damag
 | `stor write VOL SECTOR TEXT` | writes a text there, and zeros up to 512 bytes; not if a running machine has the volume |
 | `stor attach VOL VM` | the volume is that stopped machine's disk, in place of its partition if it has one |
 | `stor detach VM` | the machine has no volume any more; the volume stays |
-| `vm clone VM NEW [cold]` | a new machine named `NEW` with as much memory and as many processors, and a clone of the volume also named `NEW`; of a machine without a disk, one without a disk. It has the other's port with its own card, and no forwards. The disk of a machine that is a partition is not copied |
+| `vm clone VM NEW [cold]` | a new machine named `NEW`, which runs on from where `VM` is if that runs (below), with as much memory and as many processors, and a clone of the volume also named `NEW`; of a machine without a disk, one without a disk. It has the other's port with its own card, and no forwards. The disk of a machine that is a partition is not copied |
 
-`vm clone VM NEW cold` also works while the machine runs; without `cold` that is refused, as this build can't copy a machine with its memory. The clone then starts from what the disk holds at that
-moment, as after a loss of power: the memory is not copied, and what Linux had not written yet is missing.
-The two machines also have the same host name, machine ID and SSH keys.
+**A machine that is stopped** is copied as its settings and its disk, and the new one is stopped too. The two have the same host name, machine ID and SSH keys.
+
+**A machine that runs** is forked: the new one gets a copy of its memory too, and goes on from the same moment, as a machine of its own. It is a job (`vm job` shows it, `vm cancel` gives it up);
+the first machine stands still while its memory is copied, and then goes on. What that needs, and what comes of it:
+
+- The volumes' area has an inventory. `stor format` of 0.2 makes one, and `stor upgrade` gives one to an area of 0.1 (there is no way back: make a backup first). Without one the clone is refused.
+- As much memory in one piece as the machine has, and places for its processors, are free. All of its processors are of the shell's kind: on a computer with P and E cores a machine that is on both is refused.
+- `ratvisor-clone-id` runs in the machine. The small Ubuntu of `tools/make-guest.sh` has it, and so has the cloud image with the `user-data` of this version. **An Ubuntu that was put on its drive by an older ratvisor
+  does not have it**, and the answer is `not cloned: network identity handoff unavailable`. So it is for a few seconds more after a machine's network comes up.
+- That program gives the copy its own card address, host name, machine ID, random numbers and IP addresses, and only then may the copy use the network. If it cannot within 25 s, the copy is stopped, and stays with its disk. On a VLAN
+  it listens for 7 s whether anybody has the new address. **SSH host keys, and what else programs keep in memory or on the disk, are the same in both.**
+- Forwarded ports still lead to the first machine alone. Connections that were open at that moment go on in the first machine only.
+
+`vm clone VM NEW cold` copies the settings and the disk only, also while the machine runs. The new one is stopped, and starts from what the disk held at that
+moment, as after a loss of power: the memory is not copied, and what Linux had not written yet is missing. It has the same host name, machine ID and SSH keys.
 
 If `vm clone` is not done, there is no new machine. If the drive failed just then, a new volume may be there all the same:
 `vm clone` says so, `stor list` shows it, and `stor delete` removes it. What was written to the volumes and not flushed can
@@ -257,7 +269,7 @@ What "a copy-on-write store for the machines' disks" takes, and where each part 
 | Shell commands, and a machine's disk on a volume | done. Proved from the typed line to what is told: `vm create`, `vm clone`, `vm delete` (`delete_keeps`), `vm start` (`Probed`), and `stor format`, `stor list`, `stor info`, `stor create`, `stor clone`, `stor delete`, `stor attach`, `stor detach`, `stor write`, `stor read` (`VolumeCommands`), plus refusal and drive-failure preservation (`refused_state`, `UnchangedOrFailed`). Not proved: what text is printed to the screen (including `stor list` and `stor info` output formatting and owner text) or that a command that could succeed does not fail |
 | A root drive for each new machine | done: `vm create` makes it, and the small Ubuntu puts itself there at the first start. That `vm start` reads the first sector of that machine's volume, and does not go on if it cannot, is proved (`Probed`); what it makes of that, and what the guest does, is not |
 | More than one disk for a machine; the cloud image on a drive that `vm create` makes | not done: `stor attach` replaces the machine's disk, and `tools/volumes.py import` puts the cloud image in a volume from outside |
-| The clone of a machine | done: `vm clone VM NEW`. If the drive fails in it there is no new machine, but a new volume may be left, which no machine has; and what was written to any volume and not flushed may be lost, as after any failure |
+| The clone of a machine | done: `vm clone VM NEW`, stopped or as it runs (`LIVE_FORK` in `rv_shell`; tested in QEMU only). If the drive fails in it there is no new machine, but a new volume may be left, which no machine has; and what was written to any volume and not flushed may be lost, as after any failure |
 | A drive that writes less than a command whole when its power goes | done: writes to the area are at most what the drive states for that (NAWUPF), or one sector if it states nothing, and never more than it takes at once (MDTS). USB disks state nothing, and get up to 64 KiB in one command: each sector alone is trusted to be old or new |
 | Flushes: the machines' own, and before `system boot` and `system reboot` | done |
 | After the drive failed a request | done: the volumes are loaded again before the next one |

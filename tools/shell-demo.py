@@ -800,7 +800,7 @@ HELP_VM = (
     "vm start VM                       starts one, which runs from then on by itself",
     "vm console VM                     shows its console; Ctrl-] or F12 comes back here",
     "vm stop VM                        power cut, also end a quiet blocked save",
-    "vm clone VM NEW                   fork if running, copy if stopped",
+    "vm clone VM NEW                   fork with memory if running, else copy disk",
     "vm clone VM NEW cold              copy settings and disk, leave stopped",
     "vm suspend VM [IMAGE]             seal and save, default image is VM name",
     "vm resume [VM]                    consume suspension and continue in place",
@@ -1061,13 +1061,13 @@ def scenario_vm_lifecycle(shell, report):
         absent=("vm 0 web: stopped",),
     )
 
-    # Without `cold` a clone of a machine that runs is to have its memory. This build cannot, and does not make another thing.
+    # Without `cold` a clone of a machine that runs is to have its memory. That needs an inventory, which is not there, and nothing else is made.
     ask(
         shell,
         report,
         "vm clone web copy",
         "vm clone refuses a running source without cold",
-        expect=("not cloned: this build cannot fork a machine that runs",),
+        expect=("not cloned: forking one that runs needs an inventory",),
         absent=("created vm", "cloned volume"),
     )
     ask(

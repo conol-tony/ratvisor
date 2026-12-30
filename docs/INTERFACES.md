@@ -86,9 +86,9 @@ except as the table says.
 
 `vm clone VM NEW cold` (also without `cold` if the machine is stopped), `stor recover` and `stor upgrade` are jobs of kinds 5, 7 and 8. The command looks at
 all that can be known at once, says why not, or `job N has begun: vm job shows it`; what became of it is said above the prompt when it is over, and
-not in the middle of a machine's console. **No command says that something was made before the drive has it.** Kind 4, `vm clone VM NEW` of a machine that
-runs, is there too, but no command begins it while `LIVE_FORK` in `rv_shell` is false: the answer is the one of before. The kinds 1, 2, 3 and 6
-(`vm suspend`, `vm resume`, `vm restore`, `stor discard`) are there too, behind `LIVE_SAVE`, which is false in the same way: then the commands say
+not in the middle of a machine's console. **No command says that something was made before the drive has it.** Kind 4 is `vm clone VM NEW` of a machine that
+runs. `LIVE_FORK` in `rv_shell` has it on; it needs an inventory, and without one the command is refused. The kinds 1, 2, 3 and 6
+(`vm suspend`, `vm resume`, `vm restore`, `stor discard`) are there too, but no command begins them while `LIVE_SAVE` is false, as it is: the commands say
 `this build cannot do that yet, and nothing was changed`.
 
 | Kind | Phase | Done |

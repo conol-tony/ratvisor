@@ -318,7 +318,8 @@ until another Ctrl-L does. The commands:
 | `vm console VM` | shows the machine's console, from what it has sent before on, and sends it the keys; Ctrl-] or F12 goes back to the shell, and the machine runs on |
 | `vm stop VM` | stops a machine at once, as if its power went |
 | `vm delete VM` | removes a machine that is stopped, frees its memory and name |
-| `vm clone VM NEW` | a new machine named `NEW` like `VM`, whose disk is a clone of its volume also named `NEW` ([below](#volumes-that-can-be-cloned-at-once)) |
+| `vm clone VM NEW` | a new machine named `NEW` like `VM`, whose disk is a clone of its volume also named `NEW` ([below](#volumes-that-can-be-cloned-at-once)). If `VM` runs, `NEW` gets a copy of its memory too and runs on from there; [what that needs](docs/VOLUMES.md) |
+| `vm clone VM NEW cold` | the same without the memory, also while `VM` runs: `NEW` is stopped |
 | `stor` ... | the volumes and their commands ([docs/VOLUMES.md](docs/VOLUMES.md)) |
 | `net status` | the network card, and how it does |
 | `net list` | lists the forwarded ports, and the address outside |

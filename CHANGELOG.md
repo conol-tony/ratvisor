@@ -2,7 +2,7 @@
 
 ## 0.2.0 (unreleased)
 
-Still a research preview: do not use it in production. This entry has the network and the microcode updates so far.
+Still a research preview: do not use it in production. This entry has the network, clones of running machines and the microcode updates so far.
 
 ### Switches, VLANs, routing and bridging
 
@@ -36,6 +36,14 @@ Limits that matter most:
 
 What is proved is in the README, with what is only tested. The network has three crates for it now, `rv_switch`, `rv_nic` and `rv_net`. All nineteen
 crates meet their contracts, which assume 169 primitives in assembly.
+
+### Clones of running machines
+
+- **`vm clone VM NEW` of a machine that runs forks it**: the new machine has a copy of its memory and its disk, and goes on from the same moment with a card address, a name, a
+  machine ID and IP addresses of its own. In 0.1 only the disk was copied; that is `vm clone VM NEW cold` now, and `NEW` is stopped then.
+- It needs an area with an inventory (`stor upgrade` for one of 0.1), as much free memory as the machine has, processors of one kind, and `ratvisor-clone-id` in the machine. **An Ubuntu that an
+  older ratvisor put on its drive does not have that program**, and such a machine is refused. SSH host keys are the same in both. See [docs/VOLUMES.md](docs/VOLUMES.md).
+- Tested in QEMU only, not on a real computer yet. Suspend, resume and restore are still switched off: `vm suspend` and the like say that this build cannot do that yet.
 
 ### Microcode
 

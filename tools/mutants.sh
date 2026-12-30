@@ -5180,8 +5180,8 @@ rv_shell ¦ w3f-tab-last-image ¦     while idx < IMAGES {⏎        let c = ima
 rv_shell ¦ w3f-tab-not-images ¦     if at > LINE {⏎        complete(hw, vms, typed); ¦     if at <= LINE {⏎        complete(hw, vms, typed);
 # **`vm suspend` begins a job in a build that cannot do it.**
 rv_shell ¦ w3f-begins-off ¦     if !LIVE_SAVE {⏎ ¦     if false {⏎
-# A build without clones of machines that run begins one.
-rv_shell ¦ w3f-clones-off ¦             let forks = LIVE_FORK && start4 >= len && runs(&shell.vms, source); ¦             let forks = start4 >= len && runs(&shell.vms, source);
+# Equivalent: `LIVE_FORK` is true. In a build where it is false, one without clones of machines that run begins one, and the proof refuses that.
+~rv_shell ¦ w3f-clones-off ¦             let forks = LIVE_FORK && start4 >= len && runs(&shell.vms, source); ¦             let forks = start4 >= len && runs(&shell.vms, source);
 # Outside the proofs: a save is asked for without room for it, and only the job finds that out (`vm-suspend.py --part limits`).
 ~rv_shell ¦ w3f-save-room ¦     let need = state_chunks(row[2]);⏎ ¦     let need = state_chunks(row[2]) / 1024;⏎
 # **An image's root is made from the volume after the machine's.**
