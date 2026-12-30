@@ -36,11 +36,13 @@ const CAME: u64 = 78979;
 const WENT: u64 = 78980;
 
 // STATE has one of these in its lowest 8 bits, the role in the next 8, and the generation above. A card is DEAD from the moment
-// that its role goes until it has said that it stopped: if it never does, its buffers are not used again.
+// that its role goes until it has said that it stopped: if it never does, its buffers are not used again. One that is QUIET was stopped for a reason of
+// ratvisor's, and one that FAILED did not start in a role, and stopped then. Both may be started again.
 const NEW: u64 = 0;
 const WORKS: u64 = 1;
 const DEAD: u64 = 2;
 const QUIET: u64 = 3;
+const FAILED: u64 = 4;
 
 /// The roles of the card, as the inventory numbers them.
 pub const NAT: u64 = 0;
@@ -276,7 +278,7 @@ fn take_role(hw: &mut Hw, role: u64, profile: u64) -> bool
     if !start(hw, role) {
         // It stopped before, but may have begun again.
         if reset(hw) {
-            hw_word_put(hw, STATE, state_word(QUIET, NAT, generation + 1));
+            hw_word_put(hw, STATE, state_word(FAILED, NAT, generation + 1));
         }
         return false;
     }
@@ -606,7 +608,30 @@ pub fn nic_look(hw: &Hw) -> Card
         came: hw_word_get(hw, CAME),
         went: hw_word_get(hw, WENT),
         role: word / 256 % 256,
-        stopped: word % 256 == QUIET,
+        stopped: word % 256 == QUIET || word % 256 == FAILED,
+    }
+}
+
+/// Whether the card stands still because it did not start the last time that it was to, and not because ratvisor stopped it.
+pub fn nic_failed(hw: &Hw) -> bool
+{
+    hw_word_get(hw, STATE) % 256 == FAILED
+}
+
+/// What a card is that was in `state` and has stopped for certain now. One that did not stop before gets no role again, though it has
+/// stopped now; and one that did not start is still that, as there was nothing to stop.
+fn stopped_as(state: u64) -> u64
+    ensures bound { result < 256 }
+    ensures dead { state ≡ 2 → result ≡ 2 }
+    ensures failed { state ≡ 4 → result ≡ 4 }
+    ensures quiet { state ≢ 2 → state ≢ 4 → result ≡ 3 }
+{
+    if state == DEAD {
+        DEAD
+    } else if state == FAILED {
+        FAILED
+    } else {
+        QUIET
     }
 }
 
@@ -627,9 +652,9 @@ pub fn nic_stop(hw: &mut Hw) -> bool
     }
     let ext = hw_nic_get(hw, CTRL_EXT) % 0x1_0000_0000;
     hw_nic_put(hw, CTRL_EXT, ext & 0xefff_ffff);
-    // One that did not stop before gets no role again, though it has stopped now.
-    if word % 256 != DEAD {
-        hw_word_put(hw, STATE, state_word(QUIET, NAT, next));
+    let after = stopped_as(word % 256);
+    if after != DEAD {
+        hw_word_put(hw, STATE, state_word(after, NAT, next));
     }
     true
 }

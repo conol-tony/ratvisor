@@ -21,7 +21,7 @@ use rv_state::{CRC_START, HEAD_AREA, HEAD_CPUS, HEAD_CRCS, HEAD_CRYSTAL, HEAD_IM
     WHO_MODE, WHO_NAME, WHO_POLICY, WHO_ROUTER, WHO_SWITCH, WHO_VLANS, crc_end, crc_more, devices_check, head_check, head_seal, profile_check, profile_same, rate_fits, state_check,
     who_check, who_stays, zeros};
 use rv_volumes::{Bank, Change, Creation, Outcome, VOLUMES, image_of, is_valid_name};
-use rv_nic::{nic_look, nic_stop};
+use rv_nic::{nic_failed, nic_generation, nic_look, nic_stop};
 use rv_usb::{area_again, area_other, area_present, area_ready, usb_device, usb_has, usb_ours};
 use rv_net::{Gate, Lease, MOST_WAYS, Talk, TalkSix, Ways, Wires, close, disconnect, forward, no_lease, no_ways, no_wires, outside_address, outside_six};
 use rv_net::{FRESH, OPEN, SHUT, WAY_DOUBT, WAY_OPEN, WAY_READY, WAY_SHUT, WAY_WAITS, admit as gate_admit, forward_back, forwards_anew, forwarded, held as place_held, keep_shut, leave as gate_leave, release, profile_now, stage_of, station_now, uplink_close,
@@ -622,7 +622,8 @@ fn add_name(line: &mut Line, lo: u64, hi: u64)
     }
 }
 
-/// Sends the line, and starts it again.
+/// Sends the line, and starts it again. A call for its sixty callers, not a copy in each: the image has no room for those.
+#[inline(never)]
 fn end_line(hw: &mut Hw, line: &mut Line)
     requires { line.old.len ≤ 96 }
     ensures { (hw.new ≡ hw.old) × (line.new.len ≡ 0) }
@@ -1826,7 +1827,70 @@ fn show_usb(hw: &mut Hw)
     }
 }
 
-/// Says which network card the machines use, who drives it, and how it does.
+/// What the network card does now: one of `rv_nic`'s roles (NAT, or a switch's access port or trunk), or why it has none.
+const CARD_STOPPED: u64 = 3;
+const CARD_UNUSED: u64 = 4;
+const CARD_FAILED: u64 = 5;
+
+/// Which of them it is. `direct`: ratvisor has the card itself, and not the firmware, whose cards are for NAT only (`wanted` is `PRIVATE`
+/// then). `works`: it runs in `role`, by its registers too. `failed`: it did not start when it was to. `stopped`: it stands still for certain, which
+/// is ratvisor's doing if it did not fail. `generation` is 0 as long as
+/// ratvisor never touched it: a card that the uplink was not made for stays as it was.
+fn card_does(direct: bool, works: bool, role: u64, failed: bool, stopped: bool, generation: u64, wanted: u64) -> u64
+    ensures firmware { direct ≡ false → ((wanted ≡ 0) × (result ≡ 0)) ⊎ ((wanted ≢ 0) × (result ≡ 4)) }
+    ensures runs { direct ≡ true → works ≡ true → role < 3 → result ≡ role }
+    ensures start { direct ≡ true → works ≡ false → failed ≡ true → result ≡ 5 }
+    ensures stopped { direct ≡ true → works ≡ false → failed ≡ false → stopped ≡ true → result ≡ 3 }
+    ensures unused { direct ≡ true → works ≡ false → failed ≡ false → stopped ≡ false → generation ≡ 0 → result ≡ 4 }
+    ensures failed { direct ≡ true → works ≡ false → failed ≡ false → stopped ≡ false → generation ≢ 0 → result ≡ 5 }
+{
+    if !direct {
+        return if wanted == PRIVATE { 0 } else { CARD_UNUSED };
+    }
+    if works {
+        return if role < 3 { role } else { CARD_FAILED };
+    }
+    if failed {
+        return CARD_FAILED;
+    }
+    if stopped {
+        return CARD_STOPPED;
+    }
+    if generation == 0 { CARD_UNUSED } else { CARD_FAILED }
+}
+
+/// Adds what `card_does` says, or what a role is; 6 is for no card.
+fn add_role(line: &mut Line, does: u64)
+    requires { line.old.len ≤ 96 }
+    ensures { line.new.len ≤ 96 }
+{
+    add_text(line, if does == 0 { b"NAT" } else if does == 1 { b"bridge, access" } else if does == 2 { b"bridge, trunk" } else if does == CARD_STOPPED { b"stopped" }
+        else if does == CARD_UNUSED { b"not used" } else if does == CARD_FAILED { b"failed" } else { b"no card" });
+}
+
+/// Says what the card is there for, by the graph (`wanted`, the mode of its port), and what it does.
+fn show_role(hw: &mut Hw, line: &mut Line, wanted: u64, does: u64)
+    requires { line.old.len ≤ 96 }
+    ensures { (hw.new ≡ hw.old) × (line.new.len ≤ 96) }
+{
+    add_text(line, b"  its role: set to ");
+    add_role(line, if wanted == PRIVATE { 0 } else if wanted == ACCESS { 1 } else { 2 });
+    add_text(line, b"; now ");
+    add_role(line, does);
+    end_line(hw, line);
+}
+
+/// Says a number, whole, on a line of its own.
+fn show_count(hw: &mut Hw, line: &mut Line, text: &[u8], value: u64)
+    requires { line.old.len ≤ 96 }
+    ensures { (hw.new ≡ hw.old) × (line.new.len ≤ 96) }
+{
+    add_text(line, text);
+    add_number(line, value);
+    end_line(hw, line);
+}
+
+/// Says which network card the machines use, who drives it, what for, and how it does.
 fn show_network(hw: &mut Hw, wires: &Wires, lease: &Lease)
     ensures { hw.new ≡ hw.old }
 {
@@ -1841,29 +1905,38 @@ fn show_network(hw: &mut Hw, wires: &Wires, lease: &Lease)
         }
         i += 1;
     }
-    if wires.graph.uplink.mode != PRIVATE {
-        let its = uplink_look(hw, wires);
+    let its = uplink_look(hw, wires);
+    if its.wanted != PRIVATE {
         add_text(&mut line, b"uplink: ");
         add_port(&mut line, &wires.graph, &wires.graph.uplink);
         add_text(&mut line, if its.stage == WAY_OPEN { b": open" } else if its.stage == WAY_WAITS { b": waits for a link" } else { b": unavailable" });
         end_line(hw, &mut line);
         if its.stage == WAY_DOUBT {
             put_text(hw, b"  something was in doubt: it is looked at again every few seconds\r\n");
+        } else if its.why != DONE && its.stage != WAY_OPEN && its.stage != WAY_WAITS {
+            // One that waits for a link has the right card, and nothing is wrong with it.
+            tell_net(hw, its.why);
         }
+        show_count(hw, &mut line, b"  frames refused from the wire since the start: ", wires.wire_refused);
+        show_count(hw, &mut line, b"  frames lost on the way to the wire since the start: ", wires.wire_full);
     }
     let mac = hw_net_mac(hw);
     if mac == 0 {
         put_text(hw, b"the machines have no network outside: no card with a link that ratvisor or the firmware drives\r\n");
+        show_role(hw, &mut line, its.wanted, 6);
         return;
     }
-    if hw_nic_there(hw) {
+    let direct = hw_nic_there(hw);
+    let does = card_does(direct, its.works, its.role, nic_failed(hw), its.stopped, nic_generation(hw), its.wanted);
+    if direct {
         let card = nic_look(hw);
-        if card.works {
-            put_text(hw, b"ratvisor drives the network card\r\n");
-        } else {
-            put_text(hw, b"the network card did not start\r\n");
-            echo(hw, b"  ");
-        }
+        put_text(hw, if does < 3 { b"ratvisor drives the network card\r\n" }
+            else if does == CARD_STOPPED { b"ratvisor stopped the network card, and nothing goes through it\r\n" }
+            else if does == CARD_UNUSED { b"ratvisor does not use the network card\r\n" }
+            else { b"the network card did not start, or does not run any more\r\n" });
+        show_role(hw, &mut line, its.wanted, does);
+        say(hw, b"  its device and vendor", its.profile);
+        put_text(hw, if its.link { b"  its link: up\r\n" } else { b"  its link: down\r\n" });
         say(hw, b"  its state now", card.state);
         add_text(&mut line, b"  frames that came: ");
         add_number(&mut line, card.came);
@@ -1872,12 +1945,15 @@ fn show_network(hw: &mut Hw, wires: &Wires, lease: &Lease)
         end_line(hw, &mut line);
     } else {
         put_text(hw, b"the firmware drives the network card\r\n");
+        show_role(hw, &mut line, its.wanted, does);
+        put_text(hw, b"  its device and its link: only the firmware knows them\r\n");
     }
     say(hw, b"  its address, the first byte lowest", mac);
-    if outside_address(lease) == 0 {
-        put_text(hw, b"  the router has given no address yet\r\n");
-    } else {
+    // A router is asked for one only for NAT.
+    if outside_address(lease) != 0 {
         put_text(hw, b"  the router has given an address: see net list\r\n");
+    } else if does == 0 && its.wanted == PRIVATE {
+        put_text(hw, b"  the router has given no address yet\r\n");
     }
 }
 
@@ -2182,6 +2258,8 @@ fn render_report(
     show_usb(hw);
     put_text(hw, b"network:\r\n");
     show_network(hw, wires, lease);
+    put_text(hw, b"switches:\r\n");
+    list_switches(hw, &wires.graph);
     put_text(hw, b"forwards:\r\n");
     list_ways(hw, vms, ways, lease);
 }
@@ -9179,6 +9257,10 @@ fn obey_net(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, 
     if !follow_inventory(hw, layout, shell, disks, fours, sixes) {
         tell_closed(hw, disks);
         shell.told = FAILED;
+        return;
+    }
+    if cmd == CMD_NET_UPLINK {
+        put_text(hw, b"the card is the switch's now: private machines have no way outside until net unuplink\r\n");
     }
 }
 

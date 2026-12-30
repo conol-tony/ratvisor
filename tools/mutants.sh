@@ -4392,6 +4392,8 @@ rv_net ¦ n2-wire-is-machine-0 ¦     let v = verdict(&wires.graph, UPLINK, &f);
 rv_net ¦ n2-wire-refused-goes-on ¦             wires.wire_refused += 1;⏎        }⏎        return true; ¦             wires.wire_refused += 1;⏎        }
 # Frames go in and out over the uplink while the way is not open yet.
 rv_net ¦ n2-wire-in-while-shut ¦     wires.way.stage == WAY_OPEN && same_port(&wires.way.wanted, &wires.graph.uplink)⏎} ¦     wires.way.stage != WAY_SHUT && same_port(&wires.way.wanted, &wires.graph.uplink)⏎}
+# What comes over the wire is taken in for the graph's uplink whatever stage its way is at, also while it is shut.
+rv_net ¦ w5-wire-opens-itself ¦     if !goes_through(wires) {⏎        return false;⏎    }⏎    let len = nic_take_wide( ¦     let was = wires.way.stage;⏎    wires.way.stage = WAY_OPEN;⏎    if !goes_through(wires) {⏎        wires.way.stage = was;⏎        return false;⏎    }⏎    wires.way.stage = was;⏎    let len = nic_take_wide(
 # The way counts as open for another uplink than the graph's.
 rv_net ¦ n2-through-any-uplink ¦     wires.way.stage == WAY_OPEN && same_port(&wires.way.wanted, &wires.graph.uplink) ¦     wires.way.stage == WAY_OPEN
 # A way in doubt opens as soon as there is a link.
@@ -5401,6 +5403,44 @@ rv_shell ¦ w7-load-other-header ¦     if !head_check(h) || !head_is(h, &row, a
 # The loader compares the header with the row of another image than the one that it is to load. This one keeps the code's shape, and dies by the missing fact; the one above dies by a
 # missing name, and where the prover gives up.
 rv_shell ¦ w7-load-other-row ¦     let row = row_at(&disks.volumes.work.graph, at as usize);⏎    if !get_header( ¦     let row = row_at(&disks.volumes.work.graph, 7296);⏎    if !get_header(
+# A card that ratvisor stopped itself is said to have failed.
+rv_shell ¦ card-stopped-failed ¦     if stopped {⏎        return CARD_STOPPED; ¦     if stopped {⏎        return CARD_FAILED;
+# So is one that ratvisor never touched, as the uplink is for another card.
+rv_shell ¦ card-unused-failed ¦     if generation == 0 { CARD_UNUSED } else { CARD_FAILED } ¦     if generation == 0 { CARD_FAILED } else { CARD_FAILED }
+# One that failed is said to be only unused.
+rv_shell ¦ card-failed-unused ¦     if generation == 0 { CARD_UNUSED } else { CARD_FAILED } ¦     if generation == 0 { CARD_UNUSED } else { CARD_UNUSED }
+# A card that serves an access port is said to be a trunk's.
+rv_shell ¦ card-runs-as-trunk ¦         return if role < 3 { role } else { CARD_FAILED }; ¦         return if role < 3 { 2 } else { CARD_FAILED };
+# The firmware's card is said to do NAT while the graph has an uplink.
+rv_shell ¦ card-firmware-nat ¦         return if wanted == PRIVATE { 0 } else { CARD_UNUSED }; ¦         return if wanted == PRIVATE { 0 } else { 0 };
+# Outside the proofs: what is printed. `net status` does not hear that the card was stopped, and says that it failed. The compiled test reads the words.
+~rv_shell ¦ net-says-stopped-failed ¦ its.stopped, nic_generation(hw), its.wanted); ¦ false, nic_generation(hw), its.wanted);
+# Outside the proofs: what is printed. It takes it that ratvisor touched every card. The compiled test reads the words.
+~rv_shell ¦ net-says-unused-failed ¦ its.stopped, nic_generation(hw), its.wanted); ¦ its.stopped, 1, its.wanted);
+# Outside the proofs: what is printed. The role as it is set is said to be the one that the card has. The compiled test reads the words.
+~rv_shell ¦ net-says-role-as-set ¦     add_role(line, does);⏎ ¦     add_role(line, if wanted == PRIVATE { 0 } else if wanted == ACCESS { 1 } else { 2 });⏎
+# Outside the proofs: what is printed. The kind of the card that the uplink was made for, and not of the one that is there. The compiled test reads the words.
+~rv_shell ¦ net-says-saved-profile ¦ b"  its device and vendor", its.profile); ¦ b"  its device and vendor", wires.graph.uplink.profile);
+# Outside the proofs: what is printed. The link is said to be up only if the way is open. The compiled test reads the words.
+~rv_shell ¦ net-says-link-of-way ¦ put_text(hw, if its.link { ¦ put_text(hw, if its.stage == WAY_OPEN {
+# Outside the proofs: what is printed. The frames that were lost are said to be refused. The compiled test reads the numbers.
+~rv_shell ¦ net-says-lost-as-refused ¦ b"  frames refused from the wire since the start: ", wires.wire_refused); ¦ b"  frames refused from the wire since the start: ", wires.wire_full);
+# A card that did not start is said to have been stopped by ratvisor.
+rv_shell ¦ card-no-start-stopped ¦     if failed {⏎        return CARD_FAILED; ¦     if failed {⏎        return CARD_STOPPED;
+# Outside the proofs: what is printed. `net status` does not ask the driver whether the card did not start. The compiled test has the driver's own code fail to start one.
+~rv_shell ¦ net-says-no-start-stopped ¦ nic_failed(hw), its.stopped, nic_generation(hw), its.wanted); ¦ false, its.stopped, nic_generation(hw), its.wanted);
+# Outside the proofs: what is printed. An address is said to be on its way though no router is asked. The compiled test reads the words.
+~rv_shell ¦ net-says-no-address-yet ¦     } else if does == 0 && its.wanted == PRIVATE { ¦     } else if true {
+# A card that did not start is one that ratvisor stopped, once it is stopped again.
+rv_nic ¦ nic-failure-forgotten ¦     } else if state == FAILED {⏎        FAILED ¦     } else if state == FAILED {⏎        QUIET
+# One that did not stop may be used again after the next stop.
+rv_nic ¦ nic-dead-made-quiet ¦     if state == DEAD {⏎        DEAD ¦     if state == DEAD {⏎        QUIET
+# One that ratvisor stopped is said not to have started.
+rv_nic ¦ nic-stop-is-failure ¦     } else {⏎        QUIET⏎ ¦     } else {⏎        FAILED⏎
+# Outside the proofs: the driver's own words, of which nothing is assumed (docs/INTERFACES.md). A start that failed is noted as a stop. The compiled test reads the state and the words.
+~rv_nic ¦ nic-no-start-noted-quiet ¦ state_word(FAILED, NAT, generation + 1) ¦ state_word(QUIET, NAT, generation + 1)
+# Outside the proofs, for the same reason: the driver does not say that a card failed. The compiled test asks it.
+~rv_nic ¦ nic-never-failed ¦     hw_word_get(hw, STATE) % 256 == FAILED⏎} ¦     hw_word_get(hw, STATE) % 256 == NEW⏎}
 MUTANTS
 }
 

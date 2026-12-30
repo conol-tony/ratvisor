@@ -2,7 +2,7 @@
 """Runs ratvisor's switches, as they are compiled, between machines, and checks who gets each frame and every byte of it.
 
 usage: net-switch.py OUT --local [--tree DIR] [--rounds N] [--seed N]      (run tools/build.sh first)
-       net-switch.py OUT --shell [--no-nic] [--part run|kept] [--tree DIR]
+       net-switch.py OUT --shell [--no-nic] [--part run|kept|old|again|keys|boot|doubt] [--tree DIR]
 
 OUT must not be there yet. It gets `report.txt`, `result.json` and, for each scenario, a capture of each port in both directions
 (`SCENARIO/vmN.pcap`), which any reader of pcap files opens.
@@ -13,9 +13,14 @@ shares nothing with the crates (`expected`, `Net.routes`).
 
 --shell runs ratvisor in QEMU, with the switches, gateways and forwards typed, and Linux in five machines: the design's example, what
 each of them can reach and what not, a port that is taken away from one that runs, and every refusal; then what of it the drive keeps. Outside is a program on the
-other end of the card's cable (tools/net-uplink.py), or nothing with --no-nic.
+other end of the card's cable (tools/net-uplink.py), or nothing with --no-nic. With a card there are five more parts: `old`, an area of 0.1; `again`, a switch deleted and
+made again, a cold copy, a machine without memory, and `system report`; `keys`, a USB keyboard and a console while two machines and the wire flood; `boot`, `system boot`
+while a switch has the card; `doubt`, a change that the drive fails at while the way outside is open.
 """
 import argparse
+import base64
+import contextlib
+import gzip
 import importlib.util
 import ipaddress
 import json
@@ -23,10 +28,13 @@ import os
 import random
 import re
 import shutil
+import signal
+import socket
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
 from pathlib import Path
@@ -2639,12 +2647,461 @@ def kept(res, tmp, nic):
         del os.environ["REBOOT"]
 
 
+# ---------------------------------------------------------------------------------------------------------------------------
+# What the others leave out: an area of 0.1, a place without a machine or memory, a switch made again, a cold copy, keys while frames
+# flood, a change that the drive does not take, and the way out of ratvisor while it bridges.
+# ---------------------------------------------------------------------------------------------------------------------------
+
+# In a machine: `flood SOURCE SECONDS PAUSE` sends frames of 1400 bytes to all, as fast as it can or with that pause after each, and says how many went.
+FLOOD = r"""use strict; use warnings; my ($card) = grep { $_ ne "lo" } map { s{.*/}{}r } glob "/sys/class/net/e*";
+open(my $i, "<", "/sys/class/net/$card/ifindex"); my $index = <$i> + 0; socket(my $s, 17, 3, 0) or die "socket: $!";
+my $to = pack("S n i x12", 17, 0x88b6, $index); my $frame = ("\xff" x 6) . pack("H12 n", $ARGV[0], 0x88b6) . ("x" x 1386);
+my $end = time + $ARGV[1]; my $n = 0; while (time < $end) { for (1 .. $ARGV[2] ? 1 : 64) { $n++ if defined send($s, $frame, 0, $to) } select(undef, undef, undef, $ARGV[2]) if $ARGV[2] } print "$n\n";
+"""
+KEYS = "thequickbrownfoxjumpsoverlazydogs"
+
+
+@contextlib.contextmanager
+def running(res, tmp, name, disk, usb=False, mem=4096, served=None, efi=None, card=()):
+    """ratvisor with that drive, which outlasts it: an NVMe drive, or with `usb` a stick beside a keyboard on a controller that ratvisor drives. `card`: another model of card,
+    and its address. At the end QEMU is killed."""
+    d = Path(tempfile.mkdtemp(prefix="o-", dir=tmp))
+    peer = UPLINK.Peer(d, f"{res.out}/{name}-peer.pcap")
+    args = ["-qmp", f"unix:{d}/qmp,server=on,wait=off"] + (["-blockdev", f"driver=nbd,server.type=unix,server.path={served},node-name=vms"] if served else ["-drive", f"if=none,id=vms,file={disk},format=raw"])
+    args += ["-device", "qemu-xhci,id=usb", "-device", "usb-storage,bus=usb.0,drive=vms", "-device", "usb-kbd,bus=usb.0"] if usb else ["-device", "nvme,drive=vms,serial=scratch"]
+    args += peer.args(*card)
+    try:
+        with open(f"{res.out}/{name}-console.txt", "w") as said, UPLINK.demo().launch_shell(
+                f"{res.out}/{name}", disk_mib=0, nic=False, smp=6, mem=mem, extra_qemu_args=args, qemu_timeout=600, env_overrides={"REBOOT": "1", **({"EFI": efi} if efi else {})}) as (sh, _):
+            def note(text):
+                said.write(text)
+                said.flush()
+
+            def ask(line, **more):
+                got = sh.ask(line, **more)[0]
+                note(f"ratvisor> {line}\n{got}\n")
+                return got
+
+            sh.asked, sh.note, sh.qmp, sh.peer = ask, note, UPLINK.Qmp(f"{d}/qmp"), peer
+            pid = struct.unpack("3i", sh.qmp.s.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[0]
+            try:
+                yield sh
+            finally:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
+    finally:
+        peer.close()
+
+
+def area(tmp, name, level=2):
+    """A drive of 256 MiB whose area is as 0.1 made it, or has an empty inventory."""
+    path = f"{tmp}/{name}.raw"
+    for line in (["make", path, "256"], ["format", path, *["--v2"][:level - 1]]):
+        subprocess.run([sys.executable, f"{UPLINK.ROOT}/tools/volumes.py", *line], check=True, capture_output=True)
+    return path
+
+
+def soon(what, seconds=30):
+    end = time.monotonic() + seconds
+    while not (got := what()) and time.monotonic() < end:
+        time.sleep(0.5)
+    return got
+
+
+def says(res, ask, what, *lines, never=()):
+    """Whether `net status` and `system report` both have these lines, whole, and neither has a line with any of `never` in it. The lines are the test's own: the two commands could be wrong alike."""
+    for command in ("net status", "system report"):
+        got = ask(command, timeout=60)
+        there = [line.rstrip() for line in got.splitlines()]
+        missing, wrong = [line for line in lines if line not in there], [word for word in never if word in got]
+        res.ok(f"{what}: {command} says so", not missing and not wrong, f"not there: {missing}; there: {wrong}; {got!r}" if missing or wrong else "")
+
+
+def frames_of(text):
+    """The two numbers of frames in what `net status` says of an uplink: refused from the wire, and lost on the way to it."""
+    return [int(n) for n in re.findall(r"^  frames (?:refused from|lost on the way to) the wire since the start: (\d+)\r?$", text, re.M)]
+
+
+def reaches(g, a, own, may, res, what):
+    """Whether machine `a` can send a million bytes to that address."""
+    got = g.at(a, f"perl /tmp/stream send {own} 7000").splitlines()[-1:]
+    res.ok(what, got == ["sent 1000000"] if may else got and got[0].startswith("no answer"), got)
+
+
+def serves(g, name):
+    g.at(name, "(perl /tmp/stream serve 7000 > /tmp/served 2>&1 &)")
+    time.sleep(1)
+
+
+def floods(g, name, seconds, pause=0):
+    packed = base64.b64encode(gzip.compress(FLOOD.encode(), 9)).decode()
+    g.at(name, f"echo {packed} | base64 -d | gunzip > /tmp/flood; (perl /tmp/flood {g.mac[name].hex()} {seconds} {pause} > /tmp/flooded 2>&1 &)")
+
+
+def old_area(res, tmp):
+    """On an area of 0.1 the switches work and are kept nowhere, which is said; it has no uplink, and its volumes are as they were."""
+    print("== an area of 0.1 ==")
+    disk = area(tmp, "old", 1)
+    with running(res, tmp, "old", disk) as sh:
+        ask = sh.asked
+        ask("stor create data 4")
+        ask("stor write data 3 as it was")
+        for line in ("vm create web 512 1 0", "vm create app 512 1 0", "net switch lab", "net plug web lab 10", "net plug app lab 10"):
+            got = ask(line)
+            if line.startswith("net "):
+                res.ok(f"an area of 0.1: {line}", "volatile, inventory not saved" in got, repr(got.strip()))
+        got = ask("net uplink lab access 10")
+        res.ok("no uplink on it, and why", "v1 area, use stor upgrade" in got and "uplink" not in ask("net status"), repr(got))
+        ask("net gateway lab 10 10.40.10.1/24 both")
+        g = UPLINK.Guests(sh, ["web", "app"], sh.note)
+        for name in ("web", "app"):
+            ask(f"vm start {name}", timeout=60)
+        for name, own in (("web", "10.40.10.2"), ("app", "10.40.10.3")):
+            g.login(name)
+            res.ok(f"{name} has its address", g.where(name)[:2] == [own, "10.40.10.1"])
+        serves(g, "app")
+        reaches(g, "web", "10.40.10.3", True, res, "web reaches app at the switch")
+        got = ask("stor upgrade")
+        res.ok("no upgrade while there is a volatile switch", "not done" in got, repr(got))
+        sh.send_keys("system reboot")
+        sh.io.sendall(b"\r")
+        sh.wait_boot()
+        now = [ask("net switches"), ask("vm list"), ask("stor read data 3")]
+        res.ok("after system reboot they are gone, and the volume is as it was", "lab" not in now[0] and "web" not in now[1] and "as it was" in now[2], now)
+        ask("stor upgrade", timeout=60)
+        got = ask("net switch lab")
+        res.ok("once it is upgraded a switch is kept", "volatile" not in got, repr(got))
+    with running(res, tmp, "old-again", disk) as sh:
+        res.ok("it is there after QEMU was killed", "switch lab" in sh.asked("net switches"))
+
+
+def again(res, tmp):
+    """A switch made again with the same name, a cold copy of a machine that runs, one without memory, and the lines of `system report`."""
+    print("== made again, copied, and without a place ==")
+    disk = area(tmp, "again")
+    sys.path.insert(0, f"{UPLINK.ROOT}/tools")
+    import inventory
+    import volumes
+
+    def ids():
+        return {name: number for number, name in inventory.Inventory(volumes.Area(disk)).graph.switches.items()}
+
+    with running(res, tmp, "again-made", disk) as sh:
+        ask = sh.asked
+        for line in ("vm create web 512 1 8", "vm create big 2048 1 0", "net switch lab", "net switch old", "net plug web lab 10", "net plug big lab 10", "net gateway lab 10 10.40.10.1/24 both",
+                     "net forward 2201 web 5000", "net forward 2202 big 5000"):
+            ask(line, timeout=60)
+        report = ask("system report").splitlines()
+        res.ok("system report has the switches and gateways as `net switches` has them", report[report.index("switches:") + 1:report.index("forwards:")] == ask("net switches").splitlines(), report[-12:])
+        res.ok("and the ports of the machines", any("its port is lab access 10" in x for x in report), report)
+        got = ask("net unswitch old") + ask("net switch old")
+        res.ok("a switch deleted and made again", got.strip() == "", repr(got))
+        got = ask("vm clone web copy cold", timeout=60)
+        ports = ask("net ports")
+        cards = re.findall(r"card ([0-9a-f:]{17})", ports)
+        res.ok("a cold copy has the port, and a card of its own", re.search(r"copy: lab access 10", ports) and len(set(cards)) == len(cards) == 3, ports)
+        res.ok("and nothing leads to it from outside", "copy" not in ask("net list"), ask("net list"))
+        first = ids()
+        ask("net unswitch old")
+        ask("net switch old")
+        second = ids()
+        res.ok("on the drive it is another switch each time", first["old"] != second["old"] and first["lab"] == second["lab"], (first, second))
+    with running(res, tmp, "again-small", disk) as sh:
+        ask, peer = sh.asked, sh.peer
+        outside = UPLINK.Outside(peer)
+        outside.start()
+        try:
+            res.ok("ratvisor has an address outside", outside.wait(lambda: "192.0.2.15" in ask("net list"), 60))
+            got = ask("vm start big", timeout=60)
+            res.ok("a machine for which there is no memory does not start", "memory" in got and "big: stopped" in ask("vm list"), repr(got))
+            g = UPLINK.Guests(sh, ["web", "big", "copy"], sh.note)
+            for name in ("web", "copy"):
+                ask(f"vm start {name}", timeout=60)
+            for name, own in (("web", "10.40.10.2"), ("copy", "10.40.10.4")):
+                g.login(name)
+                res.ok(f"{name} has an address of its own", g.where(name)[:2] == [own, "10.40.10.1"])
+            serves(g, "copy")
+            reaches(g, "web", "10.40.10.4", True, res, "web reaches the copy")
+            reaches(g, "web", "10.40.10.3", False, res, "and not the one without memory")
+            g.sends("web", UPLINK.ALL, None, 700, 1)
+            before = len(outside.frames)
+            for port in (2201, 2202):
+                peer.send(outside.packet(9999, outside.LEASE, port, b"hello"))
+            time.sleep(1)
+            line = re.search(r"big: lab access 10\n.*", ask("net ports"))
+            res.ok("its port is there, and shut", line and ", shut," in line[0], line and line[0])
+            g.at("web", HEAR)
+            res.ok("web listens", outside.wait(lambda: g.at("web", "cat /tmp/in").split() == ["hears"], 15))
+            peer.send(outside.packet(9999, outside.LEASE, 2202, b"nobody"), outside.packet(9999, outside.LEASE, 2201, b"forwarded"))
+            res.ok("web has what is for it, and nothing for the other", outside.wait(lambda: g.at("web", "cat /tmp/in").split() == ["hears", "forwarded"], 5), len(outside.frames) - before)
+        finally:
+            outside.over.set()
+            outside.join()
+
+
+def typed_keys(sh, keys):
+    """Types them on the USB keyboard, eight in a second: what the shell shows of them, and how long each took in ms."""
+    prompt, took, shown = "\r\x1b[Kratvisor> ", [], ""
+    sh.drain_nowait()
+    sh._raw = ""
+    start, sent = time.monotonic(), []
+
+    def look(until):
+        nonlocal shown
+        while (left := until - time.monotonic()) > 0:
+            if not sh.hear(left):
+                continue
+            at = sh._raw.rfind(prompt)
+            line = re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]", "", sh._raw[at + len(prompt):]).split("\r")[0].strip() if at >= 0 else shown
+            took.extend((time.monotonic() - sent[i]) * 1000 for i in range(len(shown), min(len(line), len(sent))))
+            shown = line if len(line) > len(shown) else shown
+
+    for i, key in enumerate(keys):
+        look(start + i * 0.125)
+        sent.append(time.monotonic())
+        sh.qmp("send-key", keys=[{"type": "qcode", "data": key}], **{"hold-time": 60})
+    end = time.monotonic() + 20
+    while len(shown) < len(keys) and time.monotonic() < end:
+        look(time.monotonic() + 0.25)
+    sh.io.sendall(b"\x15")
+    look(time.monotonic() + 1)
+    return shown[:len(keys)], sorted(took)
+
+
+def flooded(res, tmp):
+    """A USB keyboard, the serial line and a machine's console while two machines and the wire send as much as they can to all."""
+    print("== keys while frames flood ==")
+    names, ends = ["web", "app", "db"], threading.Event()
+    with running(res, tmp, "flood", area(tmp, "flood"), usb=True, mem=5120) as sh:
+        ask, peer = sh.asked, sh.peer
+        res.ok("ratvisor drives the keyboard", "a keyboard" in ask("system usb"))
+        for line in (*[f"vm create {name} 512 1 0" for name in names], "net switch lab", *[f"net plug {name} lab 10" for name in names], "net uplink lab access 10"):
+            ask(line, timeout=60)
+        res.ok("the way outside is open", soon(lambda: re.search(r"uplink: .*: open", ask("net status"))))
+        g = UPLINK.Guests(sh, names, sh.note)
+        for name in names:
+            ask(f"vm start {name}", timeout=60)
+        for name in names:
+            g.login(name)
+
+        def got():
+            return int(g.at("db", "cat /sys/class/net/e*/statistics/rx_packets").splitlines()[-1])
+
+        def rate():
+            a, t = got(), time.monotonic()
+            time.sleep(2)
+            return (got() - a) / (time.monotonic() - t)
+
+        def wire():
+            """The wire's part: it sends what the card takes, and lets go of what comes."""
+            data, peer.came, peer.gave = UPLINK.ALL + UPLINK.WEB + b"\x88\xb6" + b"y" * 1386, 0, 0
+            peer.s.setblocking(False)
+            while not ends.is_set():
+                for _ in range(32):
+                    with contextlib.suppress(BlockingIOError, ConnectionRefusedError):
+                        peer.s.sendto(data, peer.nic)
+                        peer.gave += 1
+                    with contextlib.suppress(BlockingIOError):
+                        peer.came += len(peer.s.recv(65536)) > 0
+                time.sleep(0.002)
+
+        quiet, first = rate(), got()
+        shown, took = typed_keys(sh, KEYS)
+        res.ok("with no flood: every key is shown, in order", shown == KEYS, f"{shown}, {took[len(took) // 2]:.0f} ms in the middle, {took[-1]:.0f} at worst" if took else shown)
+        for name in ("web", "app"):
+            floods(g, name, 90)
+        sender = threading.Thread(target=wire, daemon=True)
+        sender.start()
+        try:
+            loud = rate()
+            res.ok("it is a flood: db gets a thousand frames a second and more, and before it nearly none", loud > 1000 and quiet < 20, f"{quiet:.0f}, then {loud:.0f}")
+            shown, took = typed_keys(sh, KEYS)
+            res.ok("while they flood: every key is shown, in order", shown == KEYS, f"{shown}, {took[len(took) // 2]:.0f} ms in the middle, {took[-1]:.0f} at worst" if took else shown)
+            res.ok("and within a second", took and took[-1] < 1000, f"{took[-1]:.0f} ms" if took else "none")
+            t = time.monotonic()
+            res.ok("a console answers", g.at("db", "echo $((6 * 7))") == "42", f"{(time.monotonic() - t) * 1000:.0f} ms")
+            still = rate()
+            res.ok("it is still a flood after that", still > 1000 and peer.came > 1000 and peer.gave > 1000, f"{still:.0f}; the wire had {peer.came} and sent {peer.gave}")
+        finally:
+            ends.set()
+            sender.join()
+            peer.s.settimeout(5)
+        all_sent = peer.gave
+        for name in ("web", "app"):
+            sent = soon(lambda: g.at(name, "cat /tmp/flooded"), 120)
+            res.ok(f"{name} says how many it sent", sent and sent.isdigit() and int(sent) > 1000, sent)
+            all_sent += int(sent) if sent and sent.isdigit() else 0
+        res.ok("once they stop, db gets nearly none again", soon(lambda: rate() < 20, 20))
+        # Each frame is for all, so db is to have it once, or not at all if its ring was full. 500 is for what machines send by themselves in these minutes.
+        has = got() - first
+        res.ok("db got at most 500 frames more in all than web, app and the wire sent together (what machines send by themselves is not counted there)", 1000 < has <= all_sent + 500, f"{has}, and {all_sent} sent")
+
+
+def build_after(where):
+    """tools/efi/after.c with this build's shell in it, as a file that the ESP can have."""
+    out = f"{where}/after.efi"
+    subprocess.run(["gcc", "-Os", "-Wall", "-Wextra", "-Werror", "-ffreestanding", "-fno-stack-protector", "-fpic", "-mno-red-zone", "-mgeneral-regs-only", "-fno-asynchronous-unwind-tables", "-fcf-protection=none",
+                    "-fno-ident", f'-DSHELL="{UPLINK.ROOT}/build/ratvisor-shell.efi"', "-c", f"{UPLINK.ROOT}/tools/efi/after.c", "-o", out + ".o"], check=True)
+    subprocess.run(["objcopy", "-R", ".note.GNU-stack", "-R", ".note.gnu.property", out + ".o"], check=True)
+    subprocess.run(["ld", "-m", "i386pep", "--subsystem", "10", "-e", "efi_main", "--enable-reloc-section", "-o", out, out + ".o"], check=True)
+    return os.path.relpath(out, f"{UPLINK.ROOT}/build")
+
+
+def left(res, tmp):
+    """`system boot` while a switch has the card: the bridge is over with the last word of the shell, and the next system finds a card that is stopped, which it can use."""
+    print("== system boot with a bridge ==")
+    with running(res, tmp, "left", area(tmp, "left"), mem=6144, efi=build_after(tmp)) as sh:
+        ask, peer = sh.asked, sh.peer
+        log, = Path(res.out, "left").glob("work-*/serial.log")                  # all of it: `sh` drops what it has answered from
+        for line in ("vm create web 512 1 0", "vm create app 512 1 0", "net switch edge", "net plug web edge 10", "net plug app edge 10", "net uplink edge trunk 10"):
+            ask(line, timeout=60)
+        res.ok("the way outside is open", soon(lambda: re.search(r"uplink: .*: open", ask("net status"))))
+        # Without its cable it waits, which is no fault of the card; and with it, it opens by itself.
+        sh.qmp("set_link", name="uplink", up=False)
+        got = soon(lambda: next((now for now in [ask("net status")] if "waits for a link" in now), None))
+        res.ok("without its cable it waits for a link, and nothing is said to be wrong", got and "unavailable" not in got and "in doubt" not in got, got or ask("net status"))
+        sh.qmp("set_link", name="uplink", up=True)
+        res.ok("and it opens again with it", soon(lambda: re.search(r"uplink: .*: open", ask("net status"))))
+        g = UPLINK.Guests(sh, ["web", "app"], sh.note)
+        for name in ("web", "app"):
+            ask(f"vm start {name}", timeout=60)
+            g.login(name)
+        UPLINK.warm(g, ("web", "app"))
+        peer.get(0.2)
+        g.sends("web", UPLINK.FAR, None, 700, 1)
+        ours = [f for f in peer.get(1) if f[:6] == UPLINK.FAR]
+        res.ok("web is on the wire", ours == [UPLINK.marked(UPLINK.FAR, g.mac["web"], 10, 700, 1)], len(ours))
+        # Something of a machine is always under way: a frame to all, every 10 ms.
+        floods(g, "web", 300, 0.01)
+        before = [f for f in peer.get(1, 50) if f[6:12] == g.mac["web"]]
+        res.ok("and goes on sending", len(before) > 10, len(before))
+        sh.send_keys("system boot")
+        sh.io.sendall(b"\r")
+        # The wire goes on as if nobody had left: a frame for every station, and one for web, a hundred times a second each.
+        frames, end, gone = [], time.monotonic() + 60, None
+        peer.s.settimeout(0.05)
+        while time.monotonic() < end and "sent\r\n" not in sh._raw.partition("leaving the shell")[2]:
+            sh.hear(0)
+            if gone is None and "leaving the shell" in sh._raw:
+                gone = time.monotonic()
+                end = gone + 300                                                # the firmware takes its time, without a bridge too: 2 minutes on a busy host
+                peer.get(0.3, 200)                                              # what was on the wire by then
+            with contextlib.suppress(TimeoutError):                             # QEMU leaves them where they are, once the card takes none
+                peer.send(b"\xff" * 6 + UPLINK.FAR + b"\x88\xb5" + b"ping" * 20, UPLINK.marked(g.mac["web"], UPLINK.FAR, 10, 700, 1))
+            frames += peer.get(0.01, 1) if gone is not None else []
+        frames += peer.get(1)
+        said = sh._raw.partition("leaving the shell")[2]
+        sh.note(sh._raw)
+        res.ok("ratvisor leaves the shell", gone is not None, sh._raw[-200:])
+        looks = [[int(n, 16) for n in re.findall(r" ([0-9a-f]{8})\b", line)] for line in re.findall(r"after: receives [^\r\n]*", log.read_text("latin-1"))][:3]     # the firmware may start it once more
+        res.ok("the next system finds a card that neither receives nor sends", len(looks) == 3 and all(look[0] & 2 == look[1] & 2 == 0 for look in looks), looks)
+        res.ok("which is as it was before ratvisor: its rings, their addresses, its interrupts, its driver", len(looks) == 3 and looks[1][:8] == looks[0][:8], looks[:2])
+        res.ok("nor does it take or send a frame in the 3 s after, with the wire full of them", len(looks) == 3 and looks[2][8:] == [0, 0], looks[2:])
+        res.ok("no frame of a machine is on the wire after that", gone is not None and not [f for f in frames if f[6:12] in g.mac.values()], len(frames))
+        res.ok("the next system sends with it: that frame, as the card itself and without a tag, and no other", [f[:19] for f in frames] == [b"\2\0\0\0\0\x99" + UPLINK.MAC + b"\x88\xb5after"], [f[:19].hex() for f in frames[:5]])
+
+
+def untaken(res, tmp):
+    """A change of the switches that the drive fails at, with the way outside open: the selector is written, or it is not. Nothing goes through until it is known which, and then the shell has what the drive has."""
+    print("== a change of the switches that the drive fails at, with an uplink ==")
+    first = area(tmp, "untaken")
+    sys.path.insert(0, f"{UPLINK.ROOT}/tools")
+    import volumes
+    with running(res, tmp, "untaken-made", first) as sh:
+        for line in ("vm create web 512 1 0", "net switch edge", "net plug web edge 10", "net uplink edge access 10"):
+            sh.asked(line, timeout=60)
+    for done in (False, True):
+        what, name = f"a change that is {'' if done else 'not '}on the drive", f"untaken-{'d' if done else 'n'}"
+        copy = f"{tmp}/{name}.raw"
+        shutil.copyfile(first, copy)
+        drive = UPLINK.Drive(f"{tmp}/{name}.sock", copy, volumes.Area(first).start + 1)
+        with running(res, tmp, name, copy, served=drive.at) as sh:
+            ask, peer = sh.asked, sh.peer
+            is_open = lambda: re.search(r"uplink: .*: open", ask("net status")) is not None
+            res.ok(f"{what}: the way is open first", soon(is_open))
+            g = UPLINK.Guests(sh, ["web"], sh.note)
+            ask("vm start web", timeout=60)
+            g.login("web")
+            UPLINK.warm(g, ["web"])
+            foreign = lambda: [f for f in peer.get(1) if f[:6] == UPLINK.FAR]
+            peer.get(0.2)
+            g.sends("web", UPLINK.FAR, None, 700, 1)
+            res.ok(f"{what}: a frame goes out", len(foreign()) == 1)
+            drive.arm(1, done)
+            got = ask("net switch new", timeout=120)
+            res.ok(f"{what}: it is not said to be done", drive.failed and got.strip() != "", repr(got))
+            res.ok(f"{what}: the way is shut", not is_open())
+            says(res, ask, f"{what}: ratvisor stopped the card itself", "  something was in doubt: it is looked at again every few seconds", "ratvisor stopped the network card, and nothing goes through it",
+                 "  its role: set to bridge, access; now stopped", "ratvisor:   its device and vendor 0000000010c98086", never=("did not start", "drives the network card", ": open", "the router has given"))
+            was = frames_of(ask("net status"))
+            g.sends("web", UPLINK.FAR, None, 700, 2)
+            res.ok(f"{what}: nothing goes out", foreign() == [])
+            now = frames_of(ask("net status"))
+            res.ok(f"{what}: and the frame is counted as lost, not as refused", len(was) == len(now) == 2 and now[0] == was[0] and now[1] > was[1], f"{was}, then {now}")
+            got = ask("net unuplink")
+            res.ok(f"{what}: and no other change is taken", got.strip() != "" and "edge access 10" in ask("net status"), repr(got))
+            drive.heal()
+            res.ok(f"{what}: once the drive answers, the way opens again", soon(is_open, 60))
+            says(res, ask, f"{what}: and the card has its role again", "ratvisor drives the network card", "  its role: set to bridge, access; now bridge, access", never=("in doubt", "stopped the network card"))
+            res.ok(f"{what}: the switch is {'there' if done else 'not there'}", ("switch new" in ask("net switches")) == done)
+            g.sends("web", UPLINK.FAR, None, 700, 3)
+            came = foreign()
+            res.ok(f"{what}: what is sent now goes out, and nothing of before", came == [UPLINK.marked(UPLINK.FAR, g.mac["web"], None, 700, 3)], len(came))
+        told = subprocess.run([sys.executable, f"{UPLINK.ROOT}/tools/inventory.py", "check", copy], capture_output=True, text=True)
+        res.ok(f"{what}: the inventory is in order", told.returncode == 0 and "pending" not in told.stdout, told.stdout + told.stderr)
+
+
+def words(res, tmp):
+    """What `net status` and `system report` say of the card: its role as it was set and as it is, its kind, its link, and how many frames were refused and lost."""
+    print("== what is said of the card ==")
+    disk, kind, runs = area(tmp, "words"), "ratvisor:   its device and vendor 0000000010c98086", "ratvisor drives the network card"
+    with running(res, tmp, "words", disk) as sh:
+        ask, peer = sh.asked, sh.peer
+        linked = lambda: "its link: up" in ask("net status")                    # the card is reset for a new role, and then its link takes a moment
+        res.ok("the card has a link", soon(linked))
+        says(res, ask, "NAT", runs, "  its role: set to NAT; now NAT", kind, "  its link: up", "  the router has given no address yet", never=("uplink: ", "frames refused"))
+        for line in ("vm create web 512 1 0", "net switch edge", "net plug web edge 10", "net uplink edge trunk 10,20"):
+            ask(line, timeout=60)
+        is_open = lambda: re.search(r"uplink: .*: open", ask("net status"))
+        res.ok("the way outside is open", soon(is_open))
+        trunk = "  its role: set to bridge, trunk; now bridge, trunk"
+        says(res, ask, "a trunk", "uplink: edge trunk 10,20: open", runs, trunk, kind, "  its link: up", "  frames refused from the wire since the start: 0", "  frames lost on the way to the wire since the start: 0", never=("in doubt", "the router has given"))
+        # Of these the trunk refuses the ones without a tag, and those of a VLAN that it does not have. No machine runs, so nothing is lost.
+        good, bare, other = (UPLINK.marked(UPLINK.ALL, UPLINK.FAR, tag, 700, 1) for tag in (10, None, 30))
+        peer.send(*[bare] * 7, *[good] * 4, *[other] * 5)
+        soon(lambda: frames_of(ask("net status"))[:1] == [12], 10)
+        time.sleep(1)
+        says(res, ask, "12 of 16 frames refused", "  frames refused from the wire since the start: 12", "  frames lost on the way to the wire since the start: 0")
+        sh.qmp("set_link", name="uplink", up=False)
+        soon(lambda: "waits for a link" in ask("net status"))
+        says(res, ask, "a trunk without its cable", "uplink: edge trunk 10,20: waits for a link", runs, trunk, kind, "  its link: down", never=("unavailable:", "in doubt", "did not start"))
+        sh.qmp("set_link", name="uplink", up=True)
+        res.ok("it opens again with it", soon(is_open))
+        ask("net unuplink", timeout=60)
+        res.ok("the card has a link again", soon(linked))
+        says(res, ask, "NAT again", runs, "  its role: set to NAT; now NAT", kind, "  its link: up", never=("uplink: ",))
+        ask("net uplink edge access 10", timeout=60)
+        res.ok("the way outside is open as an access port", soon(is_open))
+        says(res, ask, "an access port", "uplink: edge access 10: open", runs, "  its role: set to bridge, access; now bridge, access", kind, "  its link: up",
+             "  frames refused from the wire since the start: 12", never=("the router has given",))        # the counters are not the uplink's, and go on
+    unused = "  its role: set to bridge, access; now not used"
+    with running(res, tmp, "words-other", disk, card=("igb", UPLINK.OTHER)) as sh:
+        says(res, sh.asked, "another station", "uplink: edge access 10: unavailable", "uplink unavailable: another card, or one that does not answer", "ratvisor does not use the network card", unused, kind,
+             "  its link: up", never=("did not start", runs, "the router has given"))
+    with running(res, tmp, "words-firmware", disk, card=("virtio-net-pci",)) as sh:
+        says(res, sh.asked, "the firmware's card", "uplink: edge access 10: unavailable", "bridge requires a supported direct NIC", "the firmware drives the network card", unused,
+             "  its device and its link: only the firmware knows them", never=("did not start", runs, "its device and vendor"))
+
+
+ODD = {"old": old_area, "again": again, "keys": flooded, "boot": left, "doubt": untaken, "words": words}
+
+
 def main():
     ask = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ask.add_argument("out", type=Path)
     ask.add_argument("--local", action="store_true", help="the switches between machines, without a card outside")
     ask.add_argument("--shell", action="store_true", help="the same with the shell's commands and Linux, in QEMU")
-    ask.add_argument("--part", choices=("run", "kept"), help="with --shell: only what the machines see, or only what the drive keeps")
+    ask.add_argument("--part", choices=("run", "kept", *ODD), help="with --shell: only what the machines see, only what the drive keeps, or one of the odd cases (needs a card)")
     ask.add_argument("--no-nic", action="store_true", help="with --shell: without a network card")
     ask.add_argument("--tree", type=Path, default=Path(__file__).resolve().parent.parent, help="another checkout that is built")
     ask.add_argument("--again", choices=CRATES, help="compile this crate and those after it again, and take only the others from the build")
@@ -2660,12 +3117,15 @@ def main():
     if args.shell:
         UPLINK.ROOT = str(args.tree.resolve())
         results = UPLINK.Results(str(out))
-        tmp = tempfile.mkdtemp(prefix="switch-", dir="/tmp")             # sockets have short names
+        tmp = tempfile.mkdtemp(prefix="switch-", dir=os.environ.get("TMPDIR", "/tmp"))             # sockets have short names
         try:
-            if args.part != "kept":
+            if args.part in (None, "run"):
                 shell(results, tmp, not args.no_nic)
-            if args.part != "run":
+            if args.part in (None, "kept"):
                 kept(results, tmp, not args.no_nic)
+            for name, case in ODD.items():
+                if args.part in (None, name) and not args.no_nic:
+                    case(results, tmp)
         except Exception as e:
             traceback.print_exc()
             results.ok("it ran to its end", False, repr(e))

@@ -6,7 +6,7 @@
 # without; what a machine's CPUID says of who it is; where the shared words' new part is; the shell's one job, whose parts the
 # test speaks for, and what may be typed while there is one or while the drive's records are not settled; a machine that has
 # no place; the console of a machine that has another's number; a machine that is asked to stand still; `system boot` with a
-# network card that does not stop; when a machine's gate opens as it starts, and that it stays shut after a start that does not end; a place that is worn out; which inventories the shell takes; and a disk's answer that comes while the USB controller goes back. Then net-uplink.py's cards that do not do as they are told. Needs no KVM and no root.
+# network card that does not stop; when a machine's gate opens as it starts, and that it stays shut after a start that does not end; a place that is worn out; which inventories the shell takes; what is said of the network card and its uplink; and a disk's answer that comes while the USB controller goes back. Then net-uplink.py's cards that do not do as they are told. Needs no KVM and no root.
 #
 # usage: test-regress.sh [OUT]      (default OUT: build/regress; run tools/build.sh first)
 set -euo pipefail

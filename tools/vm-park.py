@@ -16,7 +16,10 @@ So each job checks that all processors have the clock that the cut is made by, t
 first guest time after the release is not before it. The two that start new machines, and how long the host let QEMU wait, are told too:
 a second machine's memory is cleared and its Linux loaded by the processor that the first one shares, which takes seconds on a busy host.
 
-usage: vm-park.py RUN_DIR --vcpus N [--rounds N] [--first cut|cancel] [--mib MIB] [--keep-tree]
+usage: vm-park.py RUN_DIR --vcpus N [--rounds N] [--first cut|cancel] [--mib MIB] [--keep-tree] [--control NAME]
+
+With --control the private copy also has a defect in `import` (CONTROLS below), and only the job that puts processors in again is done, once. Then the
+run passes only if that job ends at the very check that the defect is for: a test that does not see it fails.
 
 RUN_DIR gets result.txt, serial.log, and the tree. The exit status is 0 only if every check passed. Disks are scratch files.
 """
@@ -189,12 +192,14 @@ fn park_record(hw: &mut Hw, layout: &Layout, base: u64, k: u64, r: &mut Record, 
     hw_vm_window(hw, layout, 62, base, 0x20_0000, k * 8192, &mut words, 1024, keep);
     if !keep { while i < 1024 { r[i] = words[i]; i += 1; } }
 }
-// `import` reads from a step whose processor it is, which one and for which job, and counts it there just if it said yes.
-fn park_import(hw: &mut Hw, p: &Profile, k: u64, generation: u64, r: &Record) -> bool {
+// `import` reads from a step whose processor it is, which one and for which job, and counts it there just if it said yes. What it says and what it counts
+// are looked at one by one against what is right for this record (`takes`), so that neither can hide the other: 0 if both are right, and else 1 for a wrong
+// answer and 2 for a wrong count, with 10 for each `case` more.
+fn park_import(hw: &mut Hw, p: &Profile, k: u64, generation: u64, r: &Record, takes: bool, case: u64) -> u64 {
     let mut step = Fork { job: generation, from: 0, to: 0, count: 0, from_base: 0, to_base: 0, size: 0, at: k + 1 };
     let took = import(hw, p, &mut step, r);
-    // One that counts wrongly is the wrong answer, whatever it said.
-    if step.at == k + 1 + took as u64 { took } else { !took }
+    let wrong = (took != takes) as u64 + 2 * (step.at != k + 1 + takes as u64) as u64;
+    if wrong == 0 { 0 } else { case * 10 + wrong }
 }
 fn park_round(hw: &mut Hw, config: &Config, layout: &Layout, turns: &mut Turns, generation: u64) -> u64 {
     let base = hw_vm_at(hw, 0);
@@ -232,6 +237,7 @@ fn park_round(hw: &mut Hw, config: &Config, layout: &Layout, turns: &mut Turns, 
     if park_copy(hw, layout, 0, base, 63, aside, size) != sum { return 7; }
     wipe(hw, layout, 63);
     if !park_devices(hw, turns, false, &mut few) { return 8; }
+    let mut bad: u64 = 0;
     let mut k: u64 = 0;
     while k < count {
         if !adopt(hw, 0, k, generation) || adopt(hw, 0, k, generation) { return 26; }
@@ -244,24 +250,30 @@ fn park_round(hw: &mut Hw, config: &Config, layout: &Layout, turns: &mut Turns, 
             // What would fault here, or is another processor's, is refused.
             let was = r[576];
             r[576] = was | 0x8000_0000_0000_0000;
-            if park_import(hw, &p, 0, generation, &r) { return 20; }
+            bad = park_import(hw, &p, 0, generation, &r, false, 10);
+            if bad != 0 { return bad; }
             r[576] = was;
             let star = r[95];
             r[95] = 0x8000_0000_0000;
-            if park_import(hw, &p, 0, generation, &r) { return 21; }
+            bad = park_import(hw, &p, 0, generation, &r, false, 11);
+            if bad != 0 { return bad; }
             r[95] = star;
             r[70] = 0x8000_0020;
-            if park_import(hw, &p, 0, generation, &r) { return 22; }
+            bad = park_import(hw, &p, 0, generation, &r, false, 12);
+            if bad != 0 { return bad; }
             r[70] = 0;
-            if count > 1 && park_import(hw, &p, 1, generation, &r) { return 23; }
+            if count > 1 { bad = park_import(hw, &p, 1, generation, &r, false, 13); }
+            if bad != 0 { return bad; }
             // Not another processor's profile either, which only the processor itself can see.
             let secondary = p[6];
             p[6] = secondary ^ 0x1000;
-            if park_import(hw, &p, 0, generation, &r) { return 24; }
+            bad = park_import(hw, &p, 0, generation, &r, false, 14);
+            if bad != 0 { return bad; }
             p[6] = secondary;
         }
         if parked(hw, 0, generation) { return 25; }
-        if !park_import(hw, &p, k, generation, &r) { return 30 + k; }
+        bad = park_import(hw, &p, k, generation, &r, true, 20 + k);
+        if bad != 0 { return bad; }
         k += 1;
     }
     wipe(hw, layout, 62);
@@ -302,6 +314,16 @@ TAKES = "            take_over_and_answer(hw, &mut local, &mut saved, config, la
 TAKES_TIMED = "            let began = hw_tsc(hw);\n" + TAKES + """            let took = hw_tsc(hw).wrapping_sub(began);
             if took > hw_word_get(hw, WORDS + 40 + cpu % 4) { hw_word_put(hw, WORDS + 40 + cpu % 4, took); }
 """
+
+# Defects for `import`, each with what the hook then says: 300, and `park_import`'s number.
+REFUSES = "!state_check(r, p, k, count)\n    {\n        return false;\n"
+COUNTS = "    fork.at += 1;\n    true\n"
+CONTROLS = {
+    "taken-says-no": (COUNTS, "    fork.at += 1;\n    false\n", 300 + 201),
+    "taken-not-counted": (COUNTS, "    true\n", 300 + 202),
+    "refused-says-yes": (REFUSES, REFUSES.replace("false", "true"), 300 + 101),
+    "refused-counted": (REFUSES, REFUSES.replace("        return", "        fork.at += 1;\n        return"), 300 + 102),
+}
 
 GUEST = r'''
 #define _GNU_SOURCE
@@ -416,8 +438,8 @@ int main(void) {
 BEAT = r"BEAT (\d+) cpus (\d+) avx (\d) vec (\d+)/(\d+) tsc (\d+) nap (\d+)/(\d+) ping (\d+)/(\d+) disk (\d+)/(\d+) gap (\d+)"
 
 
-def tree(run):
-    """The private copy, built."""
+def tree(run, control=None):
+    """The private copy, built; with the defect `control`, if there is one."""
     top = os.path.join(run, "tree")
     if os.path.lexists(top):
         raise SystemExit(f"{top} is there already: use a new RUN_DIR")
@@ -440,6 +462,12 @@ def tree(run):
             raise SystemExit(f"vm-park.py: the crate rv_vm does not have {old!r} once")
     text = text.replace(READY, READY + "    park_probe(hw, slot);\n").replace(TAKES, TAKES_TIMED)
     text = text.replace("/// One turn of the virtual processor that is loaded", PROBE + "\n/// One turn of the virtual processor that is loaded")
+    if control:
+        old, new, _ = CONTROLS[control]
+        start = text.index("\npub fn import("); end = text.index("\n}\n", start); its = text[start:end + 3]
+        if its.count(old) != 1:
+            raise SystemExit(f"vm-park.py: rv_vm's import does not have {old!r} once")
+        text = text[:start] + its.replace(old, new) + text[end + 3:]
     open(path, "w").write(text)
     done = subprocess.run(["bash", os.path.join(top, "tools", "build.sh")], capture_output=True, text=True)
     open(os.path.join(run, "build.log"), "w").write(done.stdout + done.stderr)
@@ -476,13 +504,13 @@ def main():
     a = argparse.ArgumentParser()
     a.add_argument("run"); a.add_argument("--vcpus", type=int, required=True); a.add_argument("--rounds", type=int, default=2)
     a.add_argument("--mib", type=int, default=256); a.add_argument("--keep-tree", action="store_true")
-    a.add_argument("--first", choices=("cut", "cancel"), default="cut")
+    a.add_argument("--first", choices=("cut", "cancel"), default="cut"); a.add_argument("--control", choices=CONTROLS)
     a = a.parse_args()
     if not 1 <= a.vcpus <= 4:
         raise SystemExit("--vcpus: 1 to 4")
     run = os.path.realpath(a.run)
     os.makedirs(run, exist_ok=True)
-    top = tree(run)
+    top = tree(run, a.control)
     images(run, top)
     sys.dont_write_bytecode = True
     spec = importlib.util.spec_from_file_location("shell_demo", os.path.join(top, "tools", "shell-demo.py"))
@@ -567,6 +595,8 @@ def main():
             jobs = [(b"\x10", 0x10, "cut and release"), (b"\x14", 0x14, "given up"), (b"\x0e", 0x0e, "out, wiped, in again")]
             if a.first == "cancel":
                 jobs[0], jobs[1] = jobs[1], jobs[0]
+            if a.control:
+                jobs, a.rounds = jobs[2:], 1
             for turn in range(a.rounds):
                 for key, code, name in jobs:
                     start, host = time.monotonic(), waited()
@@ -574,6 +604,10 @@ def main():
                     text = sh.until(r"PARKTEST (good|BAD) [0-9a-f]{16}", 90)
                     took = time.monotonic() - start
                     notes = re.findall(r"PARKTEST [^\r\n]*", text)
+                    if a.control:
+                        want, ends = CONTROLS[a.control][2], re.search(r"PARKTEST (good|BAD) ([0-9a-f]{16})", text)
+                        expect(f"control {a.control}: {name} ends at BAD {want}", ends[1] == "BAD" and int(ends[2], 16) == want, f"{ends[1]} {int(ends[2], 16)}; " + "; ".join(notes))
+                        continue
                     expect(f"{name}, {turn + 1}", "BAD" not in text and re.search(rf"PARKTEST good (0x)?0*{code:x}\b", text) is not None,
                            f"{took:.2f} s; " + "; ".join(notes))
                     clocks = re.findall(r"PARKTEST clocks ([a-z ]+?) (?:0x)?([0-9a-f]{16})", text)
@@ -583,9 +617,10 @@ def main():
                     was = look(name, was, beats(text) + beat(4))
                     say(f"  [note] {name}: the host let QEMU wait {waited() - host} ms, load {os.getloadavg()[0]:.1f}")
             sh.console_detach()
-            said = sh.ask("vm list")[0]
-            say(said)
-            expect("both machines run", said.count("running") == 2)
+            if not a.control:
+                said = sh.ask("vm list")[0]
+                say(said)
+                expect("both machines run", said.count("running") == 2)
     except (demo.ShellError, OSError) as e:
         expect("the run", False, str(e)[:1500])
     say("every check passed" if bad == 0 else f"{bad} checks FAILED")
