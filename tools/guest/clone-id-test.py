@@ -619,7 +619,8 @@ def case(out, name, kind, how, change=(), cloud=False, common=None):
         if mode != PRIVATE and not cloud:
             asks = {(v, x): p2.asks.get((v, x), []) for v in p2.vids for x in after["four"] if x.startswith(f"10.40.{v}.")}; before_it = {k: p2.claims.get(k[1], 0) - (t[0] if t else 0) for k, t in asks.items()}
             ok("it asked for each for 7 s, and only then said that it has it", len(asks) == len(own) and all(asks.values()) and all(6.95 <= x for x in before_it.values()), [round(x, 2) for x in before_it.values()])
-            gaps = {k[0]: max([y - x for x, y in zip(t, t[1:])] + [p2.claims.get(k[1], 0) - t[-1]]) if t else 99 for k, t in asks.items()}; ok("and each second, on every VLAN by itself", all(x < 2.2 for x in gaps.values()), {k: round(x, 2) for k, x in gaps.items()})
+            # Within its own 7 s: another link's may end later, and nothing is claimed before all are over.
+            gaps = {k[0]: max(y - x for x, y in zip(t, [*t[1:], max(t[-1], t[0] + 7)])) if t else 99 for k, t in asks.items()}; ok("and each second, on every VLAN by itself", all(x < 2.2 for x in gaps.values()), {k: round(x, 2) for k, x in gaps.items()})
         if own[0][1] == GIVEN: ok("it is the one that the host gave", after["four"] == [v[2] for v in own])
         if own[0][1] == DHCP or cloud: ok("the DHCP server has each on record for this card", all(re.search(rf"{two.mac} {re.escape(x)} ", lan.leases()) for x in after["four"]) and after["four"])
         ok("no neighbour is left that the copy did not meet itself", all(n.split()[2] in {x.split()[0] for x in after["link"]} for n in after["neighbour"]))
