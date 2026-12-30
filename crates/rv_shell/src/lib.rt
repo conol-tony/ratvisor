@@ -21,7 +21,7 @@ use rv_state::{CRC_START, HEAD_AREA, HEAD_CPUS, HEAD_CRCS, HEAD_CRYSTAL, HEAD_IM
     WHO_MODE, WHO_NAME, WHO_POLICY, WHO_ROUTER, WHO_SWITCH, WHO_VLANS, crc_end, crc_more, devices_check, head_check, head_seal, profile_check, profile_same, rate_fits, state_check,
     who_check, who_stays, zeros};
 use rv_volumes::{Bank, Change, Creation, Outcome, VOLUMES, image_of, is_valid_name};
-use rv_nic::{nic_generation, nic_look, nic_stop};
+use rv_nic::{nic_failed, nic_generation, nic_look, nic_stop};
 use rv_usb::{area_again, area_other, area_present, area_ready, usb_device, usb_has, usb_ours};
 use rv_net::{Gate, Lease, MOST_WAYS, Talk, TalkSix, Ways, Wires, close, disconnect, forward, no_lease, no_ways, no_wires, outside_address, outside_six};
 use rv_net::{FRESH, OPEN, SHUT, WAY_DOUBT, WAY_OPEN, WAY_READY, WAY_SHUT, WAY_WAITS, admit as gate_admit, forward_back, forwards_anew, forwarded, held as place_held, keep_shut, leave as gate_leave, release, profile_now, stage_of, station_now, uplink_close,
@@ -1833,20 +1833,25 @@ const CARD_UNUSED: u64 = 4;
 const CARD_FAILED: u64 = 5;
 
 /// Which of them it is. `direct`: ratvisor has the card itself, and not the firmware, whose cards are for NAT only (`wanted` is `PRIVATE`
-/// then). `works`: it runs in `role`, by its registers too. `stopped`: ratvisor stopped it for certain. `generation` is 0 as long as
+/// then). `works`: it runs in `role`, by its registers too. `failed`: it did not start when it was to. `stopped`: it stands still for certain, which
+/// is ratvisor's doing if it did not fail. `generation` is 0 as long as
 /// ratvisor never touched it: a card that the uplink was not made for stays as it was.
-fn card_does(direct: bool, works: bool, role: u64, stopped: bool, generation: u64, wanted: u64) -> u64
+fn card_does(direct: bool, works: bool, role: u64, failed: bool, stopped: bool, generation: u64, wanted: u64) -> u64
     ensures firmware { direct ≡ false → ((wanted ≡ 0) × (result ≡ 0)) ⊎ ((wanted ≢ 0) × (result ≡ 4)) }
     ensures runs { direct ≡ true → works ≡ true → role < 3 → result ≡ role }
-    ensures stopped { direct ≡ true → works ≡ false → stopped ≡ true → result ≡ 3 }
-    ensures unused { direct ≡ true → works ≡ false → stopped ≡ false → generation ≡ 0 → result ≡ 4 }
-    ensures failed { direct ≡ true → works ≡ false → stopped ≡ false → generation ≢ 0 → result ≡ 5 }
+    ensures start { direct ≡ true → works ≡ false → failed ≡ true → result ≡ 5 }
+    ensures stopped { direct ≡ true → works ≡ false → failed ≡ false → stopped ≡ true → result ≡ 3 }
+    ensures unused { direct ≡ true → works ≡ false → failed ≡ false → stopped ≡ false → generation ≡ 0 → result ≡ 4 }
+    ensures failed { direct ≡ true → works ≡ false → failed ≡ false → stopped ≡ false → generation ≢ 0 → result ≡ 5 }
 {
     if !direct {
         return if wanted == PRIVATE { 0 } else { CARD_UNUSED };
     }
     if works {
         return if role < 3 { role } else { CARD_FAILED };
+    }
+    if failed {
+        return CARD_FAILED;
     }
     if stopped {
         return CARD_STOPPED;
@@ -1912,8 +1917,8 @@ fn show_network(hw: &mut Hw, wires: &Wires, lease: &Lease)
             // One that waits for a link has the right card, and nothing is wrong with it.
             tell_net(hw, its.why);
         }
-        show_count(hw, &mut line, b"  frames refused from the wire: ", wires.wire_refused);
-        show_count(hw, &mut line, b"  frames lost on the way to the wire: ", wires.wire_full);
+        show_count(hw, &mut line, b"  frames refused from the wire since the start: ", wires.wire_refused);
+        show_count(hw, &mut line, b"  frames lost on the way to the wire since the start: ", wires.wire_full);
     }
     let mac = hw_net_mac(hw);
     if mac == 0 {
@@ -1922,7 +1927,7 @@ fn show_network(hw: &mut Hw, wires: &Wires, lease: &Lease)
         return;
     }
     let direct = hw_nic_there(hw);
-    let does = card_does(direct, its.works, its.role, its.stopped, nic_generation(hw), its.wanted);
+    let does = card_does(direct, its.works, its.role, nic_failed(hw), its.stopped, nic_generation(hw), its.wanted);
     if direct {
         let card = nic_look(hw);
         put_text(hw, if does < 3 { b"ratvisor drives the network card\r\n" }
@@ -1944,10 +1949,11 @@ fn show_network(hw: &mut Hw, wires: &Wires, lease: &Lease)
         put_text(hw, b"  its device and its link: only the firmware knows them\r\n");
     }
     say(hw, b"  its address, the first byte lowest", mac);
-    if outside_address(lease) == 0 {
-        put_text(hw, b"  the router has given no address yet\r\n");
-    } else {
+    // A router is asked for one only for NAT.
+    if outside_address(lease) != 0 {
         put_text(hw, b"  the router has given an address: see net list\r\n");
+    } else if does == 0 && its.wanted == PRIVATE {
+        put_text(hw, b"  the router has given no address yet\r\n");
     }
 }
 

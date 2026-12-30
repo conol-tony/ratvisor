@@ -1191,6 +1191,7 @@ static void boots(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u
 
 /* What `net status` and `system report` say of the network card: who drives it, its role as it was set and as it is, its kind and its link,
  * and the frames of the uplink. The words are written out here, so that both commands cannot be wrong in the same way unseen. */
+u64 t_nic(void *hw, u64 what, u64 role);
 void t_uplink(void *shell, u64 mode, u64 stage, u64 mac, u64 profile, u64 refused, u64 lost);
 static void network(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u64 *sixes) {
     enum { NAT, ACCESS = 2, TRUNK = 3, SHUT = 0, WAITS = 2, OPEN = 3, DOUBT = 4, KIND = 0x10c98086, OTHER = 0x125b8086 };
@@ -1203,7 +1204,7 @@ static void network(void *hw, u64 *layout, void *shell, void *disks, u64 *fours,
     static const char *const lines[] = {"\nuplink: ", "\nuplink:  access : open\r\n", "\nuplink:  access : waits for a link\r\n", "\nuplink:  access : unavailable\r\n",
         "\nuplink:  trunk : open\r\n", "\nuplink:  trunk : waits for a link\r\n", "\nuplink:  trunk : unavailable\r\n"};
     #define ROLE(set, now) "\n  its role: set to " set "; now " now "\r\n"
-    /* `state`: what the card does (1 it works, 2 it did not stop, 3 it stopped), 256 for a switch's access port and 512 for a trunk, and its
+    /* `state`: what the card does (1 it works, 2 it did not stop, 3 ratvisor stopped it, 4 it did not start), 256 for a switch's access port and 512 for a trunk, and its
      * generation from bit 16 on. `mac`: whether the uplink is for this very card. */
     static const struct { const char *name; u64 mode, stage, state, kind; int there, runs, link, mine, head, line; const char *role, *also; } cases[] = {
         {"NAT", NAT, SHUT, 0x10001, KIND, 1, 1, 1, 0, DRIVES, NO_LINE, ROLE("NAT", "NAT"), "\n  its link: up\r\n"},
@@ -1215,7 +1216,10 @@ static void network(void *hw, u64 *layout, void *shell, void *disks, u64 *fours,
         {"stopped, for the drive is in doubt", TRUNK, DOUBT, 0x30003, KIND, 1, 0, 1, 1, STOPPED, TRUNK_SHUT, ROLE("bridge, trunk", "stopped"), "\n  something was in doubt: it is looked at again every few seconds\r\n"},
         {"stopped, with NAT", NAT, SHUT, 0x30003, KIND, 1, 0, 1, 0, STOPPED, NO_LINE, ROLE("NAT", "stopped"), "\n  its link: up\r\n"},
         {"an uplink for another card", ACCESS, SHUT, 0, KIND, 1, 0, 1, 0, UNUSED, ACCESS_SHUT, ROLE("bridge, access", "not used"), "\nuplink unavailable: another card, or one that does not answer\r\n"},
-        {"one that did not start", TRUNK, SHUT, 0x30002, KIND, 1, 0, 1, 1, FAILED, TRUNK_SHUT, ROLE("bridge, trunk", "failed"), "\nuplink unavailable: another card, or one that does not answer\r\n"},
+        {"one that did not start", TRUNK, SHUT, 0x30004, KIND, 1, 0, 1, 1, FAILED, TRUNK_SHUT, ROLE("bridge, trunk", "failed"), "\nuplink unavailable: another card, or one that does not answer\r\n"},
+        {"one that did not start, and the drive is in doubt", ACCESS, DOUBT, 0x30004, KIND, 1, 0, 0, 1, FAILED, ACCESS_SHUT, ROLE("bridge, access", "failed"), "\n  something was in doubt: it is looked at again every few seconds\r\n"},
+        {"one that did not start, with NAT", NAT, SHUT, 0x10004, KIND, 1, 0, 1, 0, FAILED, NO_LINE, ROLE("NAT", "failed"), "\n  its link: up\r\n"},
+        {"one that did not stop", TRUNK, SHUT, 0x30002, KIND, 1, 0, 1, 1, FAILED, TRUNK_SHUT, ROLE("bridge, trunk", "failed"), "\nuplink unavailable: another card, or one that does not answer\r\n"},
         {"one that something else stopped", ACCESS, SHUT, 0x20101, KIND, 1, 0, 1, 1, FAILED, ACCESS_SHUT, ROLE("bridge, access", "failed"), "\nuplink unavailable: another card, or one that does not answer\r\n"},
         {"the firmware's, with NAT", NAT, SHUT, 0, 0, 0, 0, 0, 0, FIRMWARE, NO_LINE, ROLE("NAT", "NAT"), "\n  its device and its link: only the firmware knows them\r\n"},
         {"the firmware's, with an uplink", TRUNK, SHUT, 0, 0, 0, 0, 0, 0, FIRMWARE, TRUNK_SHUT, ROLE("bridge, trunk", "not used"), "\nbridge requires a supported direct NIC\r\n"},
@@ -1237,10 +1241,33 @@ static void network(void *hw, u64 *layout, void *shell, void *disks, u64 *fours,
             is("the uplink, only if there is one", heard(report ? "network:\r\nuplink: " : lines[0]), uplink); for (int l = 1; l < 7; l++) is(lines[l], heard(lines[l]), l == cases[i].line);
             is("its link up", heard("\n  its link: up\r\n"), cases[i].there && cases[i].link); is("or down", heard("\n  its link: down\r\n"), cases[i].there && !cases[i].link);
             for (int k = 0; k < 2; k++) is(kinds[k], heard(kinds[k]), cases[i].kind == (k ? OTHER : KIND));
-            is("the frames refused, whole", heard(big ? "\n  frames refused from the wire: 18446744073709551615\r\n" : "\n  frames refused from the wire: 1207\r\n"), uplink);
-            is("and those lost", heard(big ? "\n  frames lost on the way to the wire: 18446744073709551614\r\n" : "\n  frames lost on the way to the wire: 34\r\n"), uplink);
+            is("that a router was asked, only with NAT", heard("\n  the router has given no address yet\r\n"), !uplink && (cases[i].head == DRIVES || cases[i].head == FIRMWARE));
+            is("the frames refused, whole", heard(big ? "\n  frames refused from the wire since the start: 18446744073709551615\r\n" : "\n  frames refused from the wire since the start: 1207\r\n"), uplink);
+            is("and those lost", heard(big ? "\n  frames lost on the way to the wire since the start: 18446744073709551614\r\n" : "\n  frames lost on the way to the wire since the start: 34\r\n"), uplink);
         }
     }
+    /* And with what the driver itself makes of a card: the states are its own here. `deaf` 1: the ring to receive never comes on. Without
+     * `runs` the card takes no frames for any address, so it cannot be a switch's. */
+    #define SAYS(head, role) for (int report = 0; report < 2; report++) { \
+        lasts = 0; if (report) TYPE("system report"); else TYPE("net status"); \
+        for (int h = 0; h < 6; h++) is(heads[h], heard(heads[h]), h == head); is(role, heard(role), 1); }
+    #define FRESH() (*state = 0, card.takes = card.sends = 0, card.control = 0, card.deaf = 0, card.runs = card.link = 1)
+    rv_mac[0] = mac; rv_nic[0] = 1; rv_nic_kind[0] = KIND; t_uplink(shell, NAT, 0, 0, 0, 0, 0);
+    put("    the driver starts one for NAT, and its ring does not come on\n");
+    FRESH(); card.deaf = 1; is("it does not work", t_nic(hw, 0, 0), 0); is("it failed", t_nic(hw, 3, 0), 1); is("which is its state", *state % 256, 4); SAYS(FAILED, ROLE("NAT", "failed"));
+    is("a stop finds it still", t_nic(hw, 1, 0), 1); is("and it is still one that failed", *state % 256, 4); SAYS(FAILED, ROLE("NAT", "failed"));
+    card.deaf = 0; is("sound again, it starts", t_nic(hw, 2, 0), 1); is("and did not fail", t_nic(hw, 3, 0), 0); SAYS(DRIVES, ROLE("NAT", "NAT"));
+    put("    it stops one that works\n");
+    is("it stopped", t_nic(hw, 1, 0), 1); is("it did not fail", t_nic(hw, 3, 0), 0); SAYS(STOPPED, ROLE("NAT", "stopped"));
+    put("    which then does not start as an access port, nor for NAT again\n");
+    card.deaf = 1; is("no access port", t_nic(hw, 2, 1), 0); is("nor NAT", t_nic(hw, 2, 0), 0); is("it failed", t_nic(hw, 3, 0), 1); SAYS(FAILED, ROLE("NAT", "failed"));
+    put("    a trunk is wanted, and the card takes no frames for any address; then all is in doubt, and it is stopped\n");
+    FRESH(); is("it works for NAT", t_nic(hw, 0, 0), 1); card.runs = 0; is("it stopped", t_nic(hw, 1, 0), 1); is("it is no trunk", t_nic(hw, 2, 2), 0); is("nothing to stop", t_nic(hw, 1, 0), 1);
+    t_uplink(shell, TRUNK, DOUBT, mac, KIND, 0, 0); SAYS(FAILED, ROLE("bridge, trunk", "failed"));
+    card.runs = 1; is("once it does, it is one", t_nic(hw, 2, 2), 1); t_uplink(shell, TRUNK, OPEN, mac, KIND, 0, 0); SAYS(DRIVES, ROLE("bridge, trunk", "bridge, trunk"));
+    put("    its reset does not end\n");
+    card.deaf = 4; is("it does not stop", t_nic(hw, 1, 0), 0); SAYS(FAILED, ROLE("bridge, trunk", "failed")); card.deaf = 0;
+    is("it stops after all", t_nic(hw, 1, 0), 1); is("but gets no role again", *state % 256, 2); is("nor does it start", t_nic(hw, 2, 2), 0); SAYS(FAILED, ROLE("bridge, trunk", "failed"));
     t_uplink(shell, 0, 0, 0, 0, 0, 0); *state = before; rv_nic[0] = rv_nic_kind[0] = 0; rv_mac[0] = mac; card.takes = card.sends = 0; card.runs = card.link = 0; lasts = 0;
 }
 

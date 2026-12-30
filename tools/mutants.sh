@@ -5424,7 +5424,23 @@ rv_shell ¦ card-firmware-nat ¦         return if wanted == PRIVATE { 0 } else 
 # Outside the proofs: what is printed. The link is said to be up only if the way is open. The compiled test reads the words.
 ~rv_shell ¦ net-says-link-of-way ¦ put_text(hw, if its.link { ¦ put_text(hw, if its.stage == WAY_OPEN {
 # Outside the proofs: what is printed. The frames that were lost are said to be refused. The compiled test reads the numbers.
-~rv_shell ¦ net-says-lost-as-refused ¦ b"  frames refused from the wire: ", wires.wire_refused); ¦ b"  frames refused from the wire: ", wires.wire_full);
+~rv_shell ¦ net-says-lost-as-refused ¦ b"  frames refused from the wire since the start: ", wires.wire_refused); ¦ b"  frames refused from the wire since the start: ", wires.wire_full);
+# A card that did not start is said to have been stopped by ratvisor.
+rv_shell ¦ card-no-start-stopped ¦     if failed {⏎        return CARD_FAILED; ¦     if failed {⏎        return CARD_STOPPED;
+# Outside the proofs: what is printed. `net status` does not ask the driver whether the card did not start. The compiled test has the driver's own code fail to start one.
+~rv_shell ¦ net-says-no-start-stopped ¦ nic_failed(hw), its.stopped, nic_generation(hw), its.wanted); ¦ false, its.stopped, nic_generation(hw), its.wanted);
+# Outside the proofs: what is printed. An address is said to be on its way though no router is asked. The compiled test reads the words.
+~rv_shell ¦ net-says-no-address-yet ¦     } else if does == 0 && its.wanted == PRIVATE { ¦     } else if true {
+# A card that did not start is one that ratvisor stopped, once it is stopped again.
+rv_nic ¦ nic-failure-forgotten ¦     } else if state == FAILED {⏎        FAILED ¦     } else if state == FAILED {⏎        QUIET
+# One that did not stop may be used again after the next stop.
+rv_nic ¦ nic-dead-made-quiet ¦     if state == DEAD {⏎        DEAD ¦     if state == DEAD {⏎        QUIET
+# One that ratvisor stopped is said not to have started.
+rv_nic ¦ nic-stop-is-failure ¦     } else {⏎        QUIET⏎ ¦     } else {⏎        FAILED⏎
+# Outside the proofs: the driver's own words, of which nothing is assumed (docs/INTERFACES.md). A start that failed is noted as a stop. The compiled test reads the state and the words.
+~rv_nic ¦ nic-no-start-noted-quiet ¦ state_word(FAILED, NAT, generation + 1) ¦ state_word(QUIET, NAT, generation + 1)
+# Outside the proofs, for the same reason: the driver does not say that a card failed. The compiled test asks it.
+~rv_nic ¦ nic-never-failed ¦     hw_word_get(hw, STATE) % 256 == FAILED⏎} ¦     hw_word_get(hw, STATE) % 256 == NEW⏎}
 MUTANTS
 }
 

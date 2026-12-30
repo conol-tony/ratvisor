@@ -2719,7 +2719,7 @@ def says(res, ask, what, *lines, never=()):
 
 def frames_of(text):
     """The two numbers of frames in what `net status` says of an uplink: refused from the wire, and lost on the way to it."""
-    return [int(n) for n in re.findall(r"^  frames (?:refused from|lost on the way to) the wire: (\d+)\r?$", text, re.M)]
+    return [int(n) for n in re.findall(r"^  frames (?:refused from|lost on the way to) the wire since the start: (\d+)\r?$", text, re.M)]
 
 
 def reaches(g, a, own, may, res, what):
@@ -2934,7 +2934,7 @@ def flooded(res, tmp):
         res.ok("once they stop, db gets nearly none again", soon(lambda: rate() < 20, 20))
         # Each frame is for all, so db is to have it once, or not at all if its ring was full. 500 is for what machines send by themselves in these minutes.
         has = got() - first
-        res.ok("db got no more frames in all than web, app and the wire sent together", 1000 < has <= all_sent + 500, f"{has} of {all_sent}")
+        res.ok("db got at most 500 frames more in all than web, app and the wire sent together (what machines send by themselves is not counted there)", 1000 < has <= all_sent + 500, f"{has}, and {all_sent} sent")
 
 
 def build_after(where):
@@ -3032,7 +3032,7 @@ def untaken(res, tmp):
             res.ok(f"{what}: it is not said to be done", drive.failed and got.strip() != "", repr(got))
             res.ok(f"{what}: the way is shut", not is_open())
             says(res, ask, f"{what}: ratvisor stopped the card itself", "  something was in doubt: it is looked at again every few seconds", "ratvisor stopped the network card, and nothing goes through it",
-                 "  its role: set to bridge, access; now stopped", "ratvisor:   its device and vendor 0000000010c98086", never=("did not start", "drives the network card", ": open"))
+                 "  its role: set to bridge, access; now stopped", "ratvisor:   its device and vendor 0000000010c98086", never=("did not start", "drives the network card", ": open", "the router has given"))
             was = frames_of(ask("net status"))
             g.sends("web", UPLINK.FAR, None, 700, 2)
             res.ok(f"{what}: nothing goes out", foreign() == [])
@@ -3059,19 +3059,19 @@ def words(res, tmp):
         ask, peer = sh.asked, sh.peer
         linked = lambda: "its link: up" in ask("net status")                    # the card is reset for a new role, and then its link takes a moment
         res.ok("the card has a link", soon(linked))
-        says(res, ask, "NAT", runs, "  its role: set to NAT; now NAT", kind, "  its link: up", never=("uplink: ", "frames refused"))
+        says(res, ask, "NAT", runs, "  its role: set to NAT; now NAT", kind, "  its link: up", "  the router has given no address yet", never=("uplink: ", "frames refused"))
         for line in ("vm create web 512 1 0", "net switch edge", "net plug web edge 10", "net uplink edge trunk 10,20"):
             ask(line, timeout=60)
         is_open = lambda: re.search(r"uplink: .*: open", ask("net status"))
         res.ok("the way outside is open", soon(is_open))
         trunk = "  its role: set to bridge, trunk; now bridge, trunk"
-        says(res, ask, "a trunk", "uplink: edge trunk 10,20: open", runs, trunk, kind, "  its link: up", "  frames refused from the wire: 0", "  frames lost on the way to the wire: 0", never=("in doubt",))
+        says(res, ask, "a trunk", "uplink: edge trunk 10,20: open", runs, trunk, kind, "  its link: up", "  frames refused from the wire since the start: 0", "  frames lost on the way to the wire since the start: 0", never=("in doubt", "the router has given"))
         # Of these the trunk refuses the ones without a tag, and those of a VLAN that it does not have. No machine runs, so nothing is lost.
         good, bare, other = (UPLINK.marked(UPLINK.ALL, UPLINK.FAR, tag, 700, 1) for tag in (10, None, 30))
         peer.send(*[bare] * 7, *[good] * 4, *[other] * 5)
         soon(lambda: frames_of(ask("net status"))[:1] == [12], 10)
         time.sleep(1)
-        says(res, ask, "12 of 16 frames refused", "  frames refused from the wire: 12", "  frames lost on the way to the wire: 0")
+        says(res, ask, "12 of 16 frames refused", "  frames refused from the wire since the start: 12", "  frames lost on the way to the wire since the start: 0")
         sh.qmp("set_link", name="uplink", up=False)
         soon(lambda: "waits for a link" in ask("net status"))
         says(res, ask, "a trunk without its cable", "uplink: edge trunk 10,20: waits for a link", runs, trunk, kind, "  its link: down", never=("unavailable:", "in doubt", "did not start"))
@@ -3082,11 +3082,12 @@ def words(res, tmp):
         says(res, ask, "NAT again", runs, "  its role: set to NAT; now NAT", kind, "  its link: up", never=("uplink: ",))
         ask("net uplink edge access 10", timeout=60)
         res.ok("the way outside is open as an access port", soon(is_open))
-        says(res, ask, "an access port", "uplink: edge access 10: open", runs, "  its role: set to bridge, access; now bridge, access", kind, "  its link: up")
+        says(res, ask, "an access port", "uplink: edge access 10: open", runs, "  its role: set to bridge, access; now bridge, access", kind, "  its link: up",
+             "  frames refused from the wire since the start: 12", never=("the router has given",))        # the counters are not the uplink's, and go on
     unused = "  its role: set to bridge, access; now not used"
     with running(res, tmp, "words-other", disk, card=("igb", UPLINK.OTHER)) as sh:
         says(res, sh.asked, "another station", "uplink: edge access 10: unavailable", "uplink unavailable: another card, or one that does not answer", "ratvisor does not use the network card", unused, kind,
-             "  its link: up", never=("did not start", runs))
+             "  its link: up", never=("did not start", runs, "the router has given"))
     with running(res, tmp, "words-firmware", disk, card=("virtio-net-pci",)) as sh:
         says(res, sh.asked, "the firmware's card", "uplink: edge access 10: unavailable", "bridge requires a supported direct NIC", "the firmware drives the network card", unused,
              "  its device and its link: only the firmware knows them", never=("did not start", runs, "its device and vendor"))
