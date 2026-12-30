@@ -18,6 +18,9 @@ cloud=${3:-${UBUNTU_IMAGE:-$here/../images/ubuntu/noble-server-cloudimg-amd64.im
 tree=$(mktemp -d) work=$(mktemp -d "$(dirname "$out")/make-guest.XXXXXX")
 trap '[ -n "$tree" ] && sudo rm -rf -- "$tree"; [ -n "$work" ] && rm -rf -- "$work"' EXIT
 sudo tar -xzf "$base" -C "$tree"
+# This folder is the guest's /, and mktemp made it for its maker alone: there, only root and a user of the same number could enter it.
+sudo chown 0:0 "$tree"
+sudo chmod 755 "$tree"
 sudo install -m 755 "$here/init" "$tree/init"
 sudo install -m 755 "$here/net" "$tree/usr/sbin/ratvisor-net"
 sudo install -m 755 "$here/root" "$tree/usr/sbin/ratvisor-root"
