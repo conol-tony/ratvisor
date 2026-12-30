@@ -74,6 +74,9 @@ without a disk came to its login 2.2 to 2.7 s after `vm start`. None of that cou
   - that the first VM entry passes the model's entry checks;
   - that later entries pass its checks of the controls and the host's state;
   - what the EPT maps, what an exit leaves in the VMCS, and which MSR accesses exit.
+- **A clone of a running machine.** For any number of its steps it is proved, on conditions that the theorem names, that a clone is told as done only if each
+  processor's state was handed over to it, the drive had taken it as a copy, and its own guest said that it is another machine now. That the copy then goes on just as the first
+  one would is tested, with `tools/vm-clone.py` in QEMU, and not proved ([more](#what-is-not-proved)).
 - **Not proved:** among others, that it ever starts or goes on, that the devices do what the drivers
   mean, and the time that anything takes. [What is not proved](#what-is-not-proved) lists the gaps.
 
@@ -318,7 +321,8 @@ until another Ctrl-L does. The commands:
 | `vm console VM` | shows the machine's console, from what it has sent before on, and sends it the keys; Ctrl-] or F12 goes back to the shell, and the machine runs on |
 | `vm stop VM` | stops a machine at once, as if its power went |
 | `vm delete VM` | removes a machine that is stopped, frees its memory and name |
-| `vm clone VM NEW` | a new machine named `NEW` like `VM`, whose disk is a clone of its volume also named `NEW` ([below](#volumes-that-can-be-cloned-at-once)) |
+| `vm clone VM NEW` | a new machine named `NEW` like `VM`, whose disk is a clone of its volume also named `NEW` ([below](#volumes-that-can-be-cloned-at-once)). If `VM` runs, `NEW` gets a copy of its memory too and runs on from there; [what that needs](docs/VOLUMES.md) |
+| `vm clone VM NEW cold` | the same without the memory, also while `VM` runs: `NEW` is stopped |
 | `stor` ... | the volumes and their commands ([docs/VOLUMES.md](docs/VOLUMES.md)) |
 | `net status` | the network card, and how it does |
 | `net list` | lists the forwarded ports, and the address outside |
@@ -1284,6 +1288,7 @@ Commands:
     tools/build.sh                      # build/ratvisor.efi, ratvisor-shell.efi (compiles only; checks no proofs)
     tools/shell.sh RUN_DIR [DISK]       # the shell under QEMU/KVM, on this terminal
     tools/shell-demo.py RUN_DIR         # serial-shell regression run in QEMU/KVM (writes RUN_DIR/shell-demo.txt)
+    tools/vm-clone.py OUT               # clones of running machines in QEMU/KVM, with both looked at from inside and on the wire
     tools/test-screen.py [RUN_DIR]      # framebuffer regression check in QEMU/KVM via QMP screendump
     tools/test-volumes.py               # host-side tests for tools/volumes.py (names, import, check, read)
     tools/test-regress.sh               # the compiled code as an ordinary program: a ring reset in the middle of a request,
@@ -2366,6 +2371,11 @@ do not. The main gaps:
   the contracts speak of, and `hw_wait`'s contract says nothing. Nothing proves
   that two processors' hypervisors leave each other alone, or what a processor's guest can do to
   another processor through their shared memory, their local APICs or their caches.
+- **A clone of a running machine.** `copied_whole` (`crates/rv_shell/proofs/Clones.antt`) follows a clone's job from its first step to its end. It takes as given
+  that nothing else changes the job between two steps, but for a cancel, and that the copy's network ring is not reset before the copy runs. That
+  a processor really took the registers that it was handed is its own word in shared memory, which no contract covers. Nor is it proved that
+  the copy's processors, devices and clock go on as the first machine's would, or what the program in the guest does that gives the copy its new
+  identity. `tools/vm-clone.py` tests these, with both machines looked at from the inside and on the wire: in QEMU only, and `check-all.sh` does not run it.
 - **INIT and SIPI.** That `waiting` and `started` are what INIT and a SIPI would do to a
   processor rests on reading the SDM and the model's `Regs-afterInit`. No theorem ties them to
   the model's delivery of INIT and SIPI. The model's checks of the guest's state at the

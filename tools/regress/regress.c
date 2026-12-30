@@ -1114,11 +1114,11 @@ static void histories(void *hw, u64 *layout, void *shell, void *disks, u64 *four
     t_key(hw, layout, shell, disks, fours, sixes, 0); is("but its own", said("OWNWORDS"), 1);
     t_key(hw, layout, shell, disks, fours, sixes, 29);
 }
-/* A machine that runs is to be forked, with its memory. This build cannot. */
+/* A machine that runs is to be forked, with its memory. Without an inventory that cannot be. */
 static void forks(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u64 *sixes) {
-    put("what this build cannot do\n");
+    put("what cannot be done without an inventory\n");
     t_vm_set(shell, 1, 2); lasts = 0;
-    TYPE("vm clone two four"); is("a machine that runs is not cloned by its disk alone", said("this build cannot fork a machine that runs"), 1); is("and that is no success", t_job(shell, 6), 1);
+    TYPE("vm clone two four"); is("a machine that runs is not cloned by its disk alone", said("forking one that runs needs an inventory"), 1); is("and that is no success", t_job(shell, 6), 1);
     TYPE("vm clone two four warm"); is("a word that is not cold", heard("not its arguments") && said("vm clone VM NEW cold"), 1);
     TYPE("vm create part 256 1"); is("a machine whose disk is its partition", said("whose disk is its partition"), 1);
     TYPE("vm clone part four cold"); is("of that there is no copy", said("not cloned: partition disk unsupported"), 1); is("and that is no success", t_job(shell, 6), 1);
