@@ -37,7 +37,7 @@ my %mine;                # link => { ip, bits, router, dns, server, renew, until
 my $applied = "";        # the identity in force, as `self` has it
 my $generation = "";
 my %theirs;              # "identity link ip" => [whose card, when it was last heard]: addresses that this machine found out to be another's
-my @open;                # [link, ip, our card, socket, when we asked first]: those that nobody answered for yet; an answer may still come
+my @open;                # { link, ip, mac, r, first, sent, known }: those that nobody answered for yet; an answer may still come. known: it was another's before
 
 sub note { print STDERR "ratvisor-clone-id: ", @_, "\n" }
 sub slurp { open(my $f, "<", $_[0]) or return ""; local $/; my $t = <$f>; defined $t ? $t : "" }
@@ -154,6 +154,7 @@ sub fail { die { answer => $_[0], why => $_[1] } }
 sub go_on {
     fail(0, "this is another machine again") if moved();
     fail($FAILED, "it took too long") if clock() > $end;
+    ask_again();
     doze($_[0] // 0);
 }
 
@@ -278,14 +279,15 @@ sub raw {
     $r;
 }
 
-sub hear {               # the next frame until then, or nothing
+sub hear {               # the next frame until then, or nothing; what is there already is heard however late we are
     my ($r, $until) = @_;
-    while ((my $left = $until - clock()) > 0) {
+    while (1) {
+        my $left = $until - clock(); $left = 0 if $left < 0;
         my $bits = ""; vec($bits, fileno($r), 1) = 1;
         return unless select($bits, undef, undef, $left) > 0;
         return $_ if sysread($r, $_, 2048);
+        return if !$left;
     }
-    return;
 }
 
 sub arp { my ($r, $mac, $from, $to) = @_; syswrite($r, pack "H12 H12 n n n C2 n H12 N x6 N x18", "f" x 12, $mac, 0x806, 1, 0x800, 6, 4, 1, $mac, $from, $to) }
@@ -293,21 +295,32 @@ sub arp { my ($r, $mac, $from, $to) = @_; syswrite($r, pack "H12 H12 n n n C2 n 
 # Asks three times who has an address. $self is ours, or 0 as long as we only want to know whether it is free.
 sub who_has {
     my ($link, $self, $ip) = @_;
-    my ($r, $mac, $asked) = (raw($link, 0x806), hardware($link) =~ tr/://dr, clock());
+    my $o = { link => $link, ip => $ip, mac => hardware($link) =~ tr/://dr, r => raw($link, 0x806) };
     for (1 .. 3) {
-        go_on();
-        arp($r, $mac, $self, $ip);
-        my $until = clock() + 0.25;
-        while (defined(my $f = hear($r, $until))) {
+        go_on();                                                          # it may take long: no time counts before the first question is out
+        arp($o->{r}, $o->{mac}, $self, $ip) or next;
+        $o->{sent} = clock(); $o->{first} //= $o->{sent};
+        my $until = $o->{sent} + 0.25;
+        while (defined(my $f = hear($o->{r}, $until))) {
             next if length $f < 42;
             my ($op, $hw, $from, $to) = unpack "x20 n H12 N x6 N", $f;
-            next if $hw eq $mac;
-            return $hw if $from == $ip || !$self && !$from && $to == $ip;      # it has it, or wants it as we do
+            next if $hw eq $o->{mac};
+            if ($from == $ip || !$self && !$from && $to == $ip) {         # it has it, or wants it as we do
+                theirs($o, $hw) if !$self;
+                return $hw;
+            }
         }
     }
+    fail($FAILED, "$link: nobody could be asked for " . dotted($ip)) if !$o->{first};
     # In a private network there is nobody but ratvisor and this machine, so there is no late owner to wait for.
-    push @open, [$link, $ip, $mac, $r, $asked] if !$self && $now->{mode} != $PRIVATE;
+    push @open, $o if !$self && $now->{mode} != $PRIVATE;
     return;
+}
+
+# An owner was heard. If it was asked more than once, more answers may come that nobody hears any more: they count as heard as late as they can come.
+sub theirs {
+    my ($o, $hw) = @_;
+    $theirs{"$now->{self} $o->{link} $o->{ip}"} = [$hw, $o->{sent} > $o->{first} && $now->{mode} != $PRIVATE ? $o->{sent} + $LATE : clock()];
 }
 
 # Whose an address is that we want, or nothing if it seems to be free. Its owner may be slow, or an answer lost: so one time in which nobody answers does not
@@ -315,32 +328,51 @@ sub who_has {
 sub another_has {
     my ($link, $ip) = @_;
     my $which = "$now->{self} $link $ip";
-    if (my $by = who_has($link, 0, $ip)) { $theirs{$which} = [$by, clock()]; return $by }
+    if (my $by = who_has($link, 0, $ip)) { return $by }
     my $was = $theirs{$which} or return;
-    if (clock() < $was->[1] + $QUIET) { pop @open if $now->{mode} != $PRIVATE; return $was->[0] }
+    if (clock() < $was->[1] + $QUIET) { $open[-1]{known} = $which if $now->{mode} != $PRIVATE; return $was->[0] }
     delete $theirs{$which};
     return;
 }
 
-# Before anything is said to be done: hears whether an owner answers late for an address that seemed to be free, until $LATE seconds after it was first asked for.
-# It is asked again each second, as an answer may be lost too. Nothing was told of the address by then, and it is on no link, but where systemd-networkd put it there.
+# Asks again for each address that nobody answered for, a second after the last time. Every wait comes by here, so no link waits for another one.
+# One that is known to be another's was asked three times in this try, and that is enough.
+sub ask_again {
+    for my $o (@open) {
+        next if $o->{known} || clock() < $o->{sent} + 1;
+        $o->{sent} = clock() if arp($o->{r}, $o->{mac}, 0, $o->{ip});
+    }
+}
+
+# Before anything is said to be done: hears whether an owner answers late, on all links at once. For an address that seemed to be free until $LATE seconds after the
+# first question for it went out: nothing was told of it by then, and it is on no link, but where systemd-networkd put it there. For one that is known to be another's until
+# $LATE seconds after the last question, as each answer counts; with $known only for those.
 sub late_answers {
-    for (splice @open) {
-        my ($link, $ip, $mac, $r, $asked) = @$_;
-        my $next = 0;
-        do {
-            go_on();
-            if (clock() >= $next) { arp($r, $mac, 0, $ip); $next = clock() + 1 }
-            my $until = clock() + 0.05;
-            while (defined(my $f = hear($r, $until))) {
+    my ($known) = @_;
+    while (my @wait = grep { !$known || $_->{known} } @open) {
+        go_on();
+        # What comes until now is still heard below, if we were held up.
+        my $t = clock();
+        my %over = map { $_ => 1 } grep { $t >= ($_->{known} ? $_->{sent} : $_->{first}) + $LATE } @wait;
+        my $bits = ""; vec($bits, fileno($_->{r}), 1) = 1 for @wait;
+        select($bits, undef, undef, %over ? 0 : 0.05);
+        for my $o (@wait) {
+            while (defined(my $f = hear($o->{r}, 0))) {
                 next if length $f < 42;
                 my ($hw, $from) = unpack "x22 H12 N", $f;
-                next if $hw eq $mac || $from != $ip;
-                $theirs{"$now->{self} $link $ip"} = [$hw, clock()];
-                fail($TAKEN, "$link: " . dotted($ip) . " is $hw\'s, which answered late");
+                next if $hw eq $o->{mac} || $from != $o->{ip};
+                if ($o->{known}) { $theirs{ $o->{known} } = [$hw, clock()]; next }
+                theirs($o, $hw);
+                fail($TAKEN, "$o->{link}: " . dotted($o->{ip}) . " is $hw\'s, which answered late");
             }
-        } while clock() < $asked + $LATE;
+        }
+        @open = grep { !$over{$_} } @open;
     }
+}
+
+# A new try begins. If the last one ended while an owner's answer could still come, it counts as come.
+sub hear_no_more {
+    for (splice @open) { my $w = $_->{known} && $theirs{ $_->{known} } or next; $w->[1] = $_->{sent} + $LATE if $w->[1] < $_->{sent} + $LATE }
 }
 sub way_out {            # the router that everything else goes by, or 0
     for (split /\n/, slurp("/proc/net/route")) { my @f = split; return unpack "N", pack "V", hex $f[2] if $f[1] eq "00000000" && $f[2] =~ /[1-9A-F]/ }
@@ -418,6 +450,7 @@ sub lease {              # an address that nobody else has; a server that gives 
         my $bits = $got->{mask} ? unpack "%32b*", pack "N", $got->{mask} : 24;
         return { %$got, bits => $bits, got => clock() };
     }
+    late_answers(1);
     fail(%declined ? $TAKEN : $FAILED, "$link: " . (%declined ? "every address that it got is taken" : "no DHCP server gave it an address"));
 }
 
@@ -436,7 +469,7 @@ sub renew {              # asks for the same address again, half-way or when thi
         @$m{qw(ip got time)} = (0, 0, 1);                                 # none, and due: if there is no other now, again later
     }
     my $v = { vid => $m->{vid}, how => $DHCP };
-    @open = ();
+    hear_no_more();
     my $new = find_address($link, $v);
     late_answers();
     set_address($link, $v, $m->{first}, $new);
@@ -446,7 +479,7 @@ sub find_address {       # what $v says, for a link that is up: an address that 
     my ($link, $v) = @_;
     return if $v->{how} == $NOTHING;
     return lease($link, $v->{vid}) if $v->{how} == $DHCP;
-    if (my $by = another_has($link, $v->{ip})) { fail($TAKEN, "$link: " . dotted($v->{ip}) . " is $by\'s") }
+    if (my $by = another_has($link, $v->{ip})) { late_answers(1); fail($TAKEN, "$link: " . dotted($v->{ip}) . " is $by\'s") }
     { ip => $v->{ip}, bits => $v->{bits}, router => $v->{router}, dns => $now->{dns} };
 }
 
@@ -538,7 +571,7 @@ sub networkd_files {
 
 sub network {            # the addresses of $w, on links that have none
     my ($w, $card) = @_;
-    @open = ();
+    hear_no_more();
     if ($w->{mode} == $TRUNK) { can_vlan() or fail($FAILED, "this kernel has no 802.1Q") }
     if ($systemd) { networkd_files($w, $card); networkd(1) }
     up($card, 1) // fail($FAILED, "$card does not come up: $!");
@@ -566,7 +599,7 @@ sub network {            # the addresses of $w, on links that have none
             my @got;
             until (-e "/sys/class/net/$link" && ($v->{how} == $NOTHING || (@got = addresses($link)))) { go_on(0.05) }
             for my $a (@got) {
-                if (my $by = another_has($link, $a->[1])) { fail($TAKEN, "$link: " . dotted($a->[1]) . " is $by\'s") }
+                if (my $by = another_has($link, $a->[1])) { late_answers(1); fail($TAKEN, "$link: " . dotted($a->[1]) . " is $by\'s") }
             }
             # Where ratvisor gives the address, its DHCP server gives the same.
             fail($FAILED, "$link has " . dotted($got[0][1]) . ", not " . dotted($v->{ip})) if $v->{how} == $GIVEN && !grep { $_->[1] == $v->{ip} } @got;
