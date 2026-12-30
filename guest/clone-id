@@ -111,14 +111,17 @@ sub glance {
 }
 
 # All that ratvisor says, read again if it changed in between; { status => 0 } if it says nothing, undef without an answer.
+# It says nothing for a moment while it writes what is new, so that is asked again too.
 sub who {
+    my $none;
     TRY: for (1 .. 5) {
         my $first = glance() or next;
-        return { status => 0, key => "none" } if $first eq "none";
+        $none = $first eq "none";
+        if ($none) { doze(0.02); next }
         my %r;
         for my $n (1 .. 5, 8 .. 15) { $r{$n} = [ask($n)]; @{ $r{$n} } or next TRY }
         next unless glance() eq $first && "@{$r{1}}" eq (split " ", $first, 5)[4];
-        my %w = (key => join(" ", $first, map { @{ $r{$_} } } 2 .. 5, 8 .. 15));
+        my %w = (glance => $first, key => join(" ", $first, map { @{ $r{$_} } } 2 .. 5, 8 .. 15));
         (undef, undef, $w{status}, $w{challenge}) = split " ", $first;
         my $r = $r{1};
         $w{generation} = "$r->[0] $r->[1]"; $w{slot} = $r->[2]; $w{mode} = $r->[3] & 255; my $many = $r->[3] >> 8 & 255;
@@ -141,7 +144,7 @@ sub who {
         $w{self} = join " ", @w{qw(slot mode mac stable name id mtu dns)}, map { @$_{qw(vid how ip bits router)} } @{ $w{vlans} };
         return \%w;
     }
-    return;
+    return $none ? { status => 0, key => "none" } : undef;
 }
 
 # Whether this is another machine, or another turn, than the one that the work began for. No answer counts as that too.
@@ -777,7 +780,8 @@ while (1) {
         doze(0.1);
         next;
     }
-    $now = who() or next;
+    my $read = $now = who() or next;
+    if (!$read->{status}) { doze(0.1); next }                             # nothing is said: that ends no turn, and what is to be tried again stays so
     $again = 0;
     if ($now->{status} == 2) {
         settle($now), keep() if $applied ne $now->{self};
@@ -806,5 +810,7 @@ while (1) {
         settle($now); keep();
         $again = $t + 5 if $applied ne $now->{self} || $generation ne $now->{generation};
     }
-    $last = $g;
+    # What was seen to is what all was read for. The glance above may be half of one machine and half of its copy, if it was copied in between:
+    # that can be the very words of a later turn, which would then never be looked at.
+    $last = $read->{glance};
 }

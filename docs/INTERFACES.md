@@ -437,7 +437,7 @@ An IPv4 address has its first byte in the highest bits. IPv6 comes from the rout
 
 | Status | Meaning |
 |---|---|
-| 0 | unavailable: the rest says nothing, and no answer is taken |
+| 0 | unavailable: the rest says nothing, and no answer is taken. It is so for a moment while ratvisor writes what is new: a helper reads again, and takes it for no turn |
 | 1 | settled: this is who you are, and nothing is asked |
 | 2 | asked: is there a helper? |
 | 3 | new: you are another machine now; take on what subleaves 1–15 say |

@@ -22,7 +22,7 @@ The controls (names with "control-") put a helper with one thing taken out into 
 
 It needs KVM, unprivileged user namespaces, dnsmasq, ip, qemu-img, xorriso and debugfs, and no root.
 """
-import argparse, base64, collections, concurrent.futures, contextlib, fcntl, importlib.util, json, os, re, select, shutil, socket, struct, subprocess, sys, tempfile, threading, time
+import argparse, base64, collections, copy as copy_, concurrent.futures, contextlib, fcntl, importlib.util, json, os, re, select, shutil, socket, struct, subprocess, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
@@ -82,6 +82,9 @@ class Host:
     def __init__(self, path, identity):
         self.now, self.said, self.lock, self.turns = identity, [], threading.Lock(), 0
         self.s = socket.socket(socket.AF_UNIX); self.s.connect(path)
+        # What a helper may read at a bad moment, once: the status of the machine before with the rest of this one's (it was copied between the two questions);
+        # and that nothing is said, from the second look after an answer was taken on, for a second (ratvisor writes what is new).
+        self.torn, self.zero, self.looks, self.did = False, False, 0, None
         self.drag = 0          # seconds that each answer takes, below the helper's 0.5
         self.run = True; self.t = threading.Thread(target=self.loop, daemon=True); self.t.start()
 
@@ -93,7 +96,8 @@ class Host:
             except OSError: return
             if not got: return
             if time.monotonic() - at > 0.2: held = b""         # half a question that a copy did not end
-            held, at = held + got, time.monotonic()
+            if not held: rested = time.monotonic() - at > 0.08
+            held, at = held + got, time.monotonic()      # after a rest it is the main loop's glance that asks; a question may come in pieces
             # A helper has one question open. If more are here, this program was late, and it gave the earlier ones up after 0.5 s:
             # an answer to those would be taken for the next question's, and each later one too. (CPUID cannot be late like that.)
             if len(held) >= 16: held = held[(len(held) // 8 - 1) * 8:]
@@ -108,6 +112,11 @@ class Host:
                         if taken: i.status, i.challenge = 1, 0
                     else:
                         r = i.answer(n)
+                        if n == 0 and self.torn and rested and i.status == 3: r = (*r[:2], 1, 0); self.torn, self.did = False, time.monotonic()
+                        if n == 0 and self.zero and i.status == 1 and any(x[3] for x in self.said):
+                            self.looks += 1
+                            if self.looks == 2: self.did = time.monotonic()
+                            if self.looks >= 2 and time.monotonic() < self.did + 1: r = (*r[:2], 0, 0)
                         if n == 15 and i.status == 3 and i.read is None: i.read = time.monotonic()
                 if self.drag: time.sleep(self.drag)
                 try: self.s.sendall(struct.pack("<4I", *r))
@@ -403,26 +412,36 @@ KINDS = {
 # case: (kind, what is different)
 BASE = {
     **{k: (k, "") for k in KINDS},
-    "access-duplicate": ("access", "duplicate"), "trunk-duplicate": ("trunk", "duplicate"), "access-all-taken": ("access", "all-taken"), "same-offer": ("access", "same-offer"), "late-answer": ("access", "late-answer"), "freed": ("access", "freed"), "late-start": ("access", "late-start"), "late-again": ("access", "late-again"), "private-taken": ("private", "private-taken"),
+    "access-duplicate": ("access", "duplicate"), "trunk-duplicate": ("trunk", "duplicate"), "access-all-taken": ("access", "all-taken"), "same-offer": ("access", "same-offer"), "late-answer": ("access", "late-answer"), "freed": ("access", "freed"), "late-start": ("access", "late-start"), "late-again": ("access", "late-again"), "zero-read": ("access", "zero-read"), "torn-read": ("access", "torn-read"), "private-taken": ("private", "private-taken"),
     "no-dhcp": ("access", "no-dhcp"), "nonsense": ("access", "nonsense"), "no-helper": ("access", "no-helper"), "typed-address": ("access", "typed"),
     "asked-late": ("private", "late"), "router-late": ("private", "router-late"), "copy-of-copy": ("trunk", "again"), "another-turn": ("access", "turn"), "resume": ("access", "resume"), "lease-lost": ("access", "lease-lost"), "cold": ("access", "cold"), "stale-disk": ("access", "stale-disk"),
 }
+ONCE = ("same-offer", "zero-read", "torn-read")      # the owner answers once in all, and the server goes on offering the address
 CLOUD_CASES = {f"cloud-{k}": (k, "") for k in KINDS} | {"cloud-taken": ("access", "all-taken"), "cloud-typed-address": ("access", "typed"), "cloud-no-helper": ("access", "no-helper"), "cloud-another-turn": ("access", "turn"), "cloud-cold": ("access", "cold")}
 # control: (kind, difference, what is taken out of the helper, what has to go wrong)
 # Without both places in which the helper waits for late answers: either finds what the other missed.
 UNHEARD = [("    late_answers();\n    for (@links)", "    for (@links)"), ("    late_answers();                                                       # for", "    # for")]
+# As the main loop was in 5ec2af2: what it glanced at counts as seen to, whatever all of it said then.
+GLANCED = ("    $last = $read->{glance};", "    $last = $g;")
+NOTHING_SAID = ("    if (!$read->{status}) { doze(0.1); next } ", "    ")
+# What is wrong has to have been seen to happen. So a control may name what has to be right too: a helper that stands still does nothing wrong.
+def seen(expect, res):
+    expect = (expect,) if isinstance(expect, str) else expect
+    return any(expect[0] in k and not v for k, v in res.items()) and all(any(e in k and v for k, v in res.items()) for e in expect[1:])
 CONTROLS = {
     "control-late-answer": ("access", "turn", [("sub moved { my $w = who();", "sub moved { return 0; my $w = who();"), ("$now->{challenge} & 0x0fffffff", "who()->{challenge} & 0x0fffffff")], "answers only for the turn that it did the work for"),
     "control-early-answer": ("access", "", [("    network($w, $card);\n    if (!$same)", "    answer($DONE); network($w, $card);\n    if (!$same)")], "had an address when it said that it was done"),
     "control-keeps-card": ("access", "", [("    set_hardware($card, $w->{mac});\n    go_on();", "    go_on();"), ('    fail($FAILED, "$card has another address") if hardware($card) ne $w->{mac};\n', "")], "the copy says that it is done"),
     "control-no-probe": ("access", "duplicate", [('while (defined(my $f = hear($o->{r}, $until))) {\n            next if length $f < 42;', 'while (defined(my $f = hear($o->{r}, $until))) {\n            next unless $self;'), *UNHEARD], "an address that another has was not taken"),
-    "control-forgets-declined": ("access", "same-offer", [("        next if $declined{ $offer->{ip} };", "        "), ("$declined{ $got->{ip} } || another_has", "another_has"), ("    if (clock() < $was->[1] + $QUIET) { $open[-1]{known} = $which if $now->{mode} != $PRIVATE; return $was->[0] }\n", "")], "it says why it did not work, and not that it did"),
+    "control-forgets-declined": ("access", "same-offer", [("        next if $declined{ $offer->{ip} };", "        "), ("$declined{ $got->{ip} } || another_has", "another_has"), ("    if (clock() < $was->[1] + $QUIET) { $open[-1]{known} = $which if $now->{mode} != $PRIVATE; return $was->[0] }\n", "")], "it told nobody that a taken one is its own"),
     "control-forgets-next-try": ("access", "same-offer", [("    if (clock() < $was->[1] + $QUIET) { $open[-1]{known} = $which if $now->{mode} != $PRIVATE; return $was->[0] }\n", "")], "nor at any later try"),
     # As it was in f25323b: the time before the first question counts; what a later try does not hear at once is not heard; one link after the other.
-    "control-early-window": ("access", "late-start", [("    for (1 .. 3) {\n        go_on();   ", "    $o->{first} = clock();\n    for (1 .. 3) {\n        go_on();   ")], "it says why it did not work, and not that it did"),
-    "control-deaf-again": ("access", "late-again", [("$open[-1]{known} = $which if", "pop @open if")], "not before 60 s after the last answer"),
-    "control-one-link": ("trunk", "", [("    for my $o (@open) {\n        next if", "    for my $o (@open[0 .. !!@open - 1]) {\n        next if")], "each second, on every VLAN by itself"),
-    "control-deaf-later": ("access", "late-answer", [*UNHEARD], "it says why it did not work, and not that it did"),
+    "control-early-window": ("access", "late-start", [("    for (1 .. 3) {\n        go_on();   ", "    $o->{first} = clock();\n    for (1 .. 3) {\n        go_on();   ")], "it told nobody that a taken one is its own"),
+    "control-deaf-again": ("access", "late-again", [("$open[-1]{known} = $which if", "pop @open if")], ("60 s passed between the last answer and that", "it did try again", "the owner answered once more, to a later try", "it takes the address in the end")),
+    "control-one-link": ("trunk", "", [("    for my $o (@open) {\n        next if", "    for my $o (@open[0 .. !!@open - 1]) {\n        next if")], ("each second, on every VLAN by itself", "the copy has one address on each VLAN")),
+    "control-zero-ends": ("access", "zero-read", [GLANCED, NOTHING_SAID, ("        if ($none) { doze(0.02); next }", "        return { status => 0, key => \"none\" } if $none;")], ("it did try again", "the bad read was given")),
+    "control-torn-counts": ("access", "torn-read", [GLANCED], ("it did try again", "the bad read was given")),
+    "control-deaf-later": ("access", "late-answer", [*UNHEARD], "it told nobody that a taken one is its own"),
     "control-keeps-id": ("access", "", [("    set_machine_id($w->{id});\n    set_name", "    set_name")], "name and machine ID are new"),
     "control-keeps-address": ("mac-only", "", [("            my ($a) = addresses($link) or last;", "            last;"), ('        fail($FAILED, "$link keeps an address") if addresses($link);\n', ""), ('{ $old{$_} and fail($FAILED, "it still has an address of the first machine\'s") for known($card) }', "{}")], "without addresses of its own or the first one's"),
     "control-half-done": ("private", "router-late", [(" && way_out() == ($v->{router} || 0)", ""), ("            eval { strip($card) } if $r != $DONE;", "")], "it has its way out in the end"),
@@ -462,11 +481,11 @@ def case(out, name, kind, how, change=(), cloud=False, common=None):
     def plug(i, state, n): p = Port(f"{d}/p{n}", i, vids(i.slot), state); lan.ports.append(p); return p
     def keep(m, when): a = m.about(); about.append(f"== {m.name}, {when} ==\n{a['text']}"); return a
     def log(m): return m.do("journalctl --no-pager -b -u ratvisor-clone-id -o cat" if cloud else "cat /run/ratvisor-clone-id.log")
-    squat = {"duplicate": ["10.40.10.101", "10.40.20.101"], "all-taken": [f"10.40.10.{i}" for i in range(101, 121)], "private-taken": ["10.213.1.2"], "same-offer": ["10.40.10.101"], "late-answer": ["10.40.10.101"], "freed": ["10.40.10.101"], "late-start": ["10.40.10.101"], "late-again": ["10.40.10.101"]}.get(how, [])
+    squat = {"duplicate": ["10.40.10.101", "10.40.20.101"], "all-taken": [f"10.40.10.{i}" for i in range(101, 121)], "private-taken": ["10.213.1.2"], "same-offer": ["10.40.10.101"], "late-answer": ["10.40.10.101"], "freed": ["10.40.10.101"], "late-start": ["10.40.10.101"], "late-again": ["10.40.10.101"], "zero-read": ["10.40.10.101"], "torn-read": ["10.40.10.101"]}.get(how, [])
     if name == "cloud-taken": squat = [f"10.40.10.{i}" for i in range(101, 121)]
     ms, disk, seed, initrd = [], None, None, None
     lan = Lan(d, out, nets, squat); lan.mute = 2 if how == "router-late" else 0
-    if how == "same-offer": lan.answers, lan.deaf = 1, True
+    if how in ONCE: lan.answers, lan.deaf = 1, True
     if how == "late-answer": lan.slow, lan.deaf = 4.5, True
     if how in ("freed", "late-again"): lan.deaf = True
     if how == "late-start": lan.slow, lan.deaf = 6, True
@@ -557,6 +576,8 @@ def case(out, name, kind, how, change=(), cloud=False, common=None):
         b.text, b.seen = b"", 0
         if how == "late": two.vlans, two.mtu, two.dns = [], 0, 0
         if how == "late-start": lan.held = b.host
+        if how == "torn-read": b.host.now = copy_.copy(one); b.host.now.status, b.host.now.challenge = 1, 0; b.qmp("cont"); time.sleep(2)      # at rest, as the first one still
+        b.host.torn, b.host.zero = how == "torn-read", how == "zero-read"
         challenge = b.host.ask(3, two); t0 = time.monotonic(); b.qmp("cont")
 
         if how == "turn":
@@ -575,30 +596,32 @@ def case(out, name, kind, how, change=(), cloud=False, common=None):
             ok("only their own cards' addresses came to the wire", set(p2.wire) == {two.mac} and set(p3.wire) == {three.mac}); return res, notes
 
         said = b.host.wait(challenge, 60)
-        want = {"all-taken": TAKEN, "private-taken": TAKEN, "same-offer": TAKEN, "late-answer": TAKEN, "freed": TAKEN, "late-start": TAKEN, "late-again": TAKEN, "no-dhcp": FAILED, "nonsense": FAILED}.get(how)
+        want = {"all-taken": TAKEN, "private-taken": TAKEN, "same-offer": TAKEN, "late-answer": TAKEN, "freed": TAKEN, "late-start": TAKEN, "late-again": TAKEN, "zero-read": TAKEN, "torn-read": TAKEN, "no-dhcp": FAILED, "nonsense": FAILED}.get(how)
         if want:
             ok("it says why it did not work, and not that it did", said and said[0] == want and not any(op == DONE for _, op, *_ in b.host.said), said); p2.state = "closed"
             after = keep(b, "after"); ok("it keeps no address, neither the first one's nor a taken one", not after["four"], after["four"]); ok("nothing of its data came to the wire", not lan.of(two.name) and not p2.data, sorted(p2.data))
             if how == "late-start":
                 # What it reads between the server's answer and its first question takes seconds. They are not the owner's.
                 first = p2.asks[(10, squat[0])][0]; ok("the owner answered 6 s after the first question, and was heard", lan.held is None and lan.replied and 5.9 < lan.replied[0] - first < 7, [round(x - first, 2) for x in lan.replied])
-            if how in ("same-offer", "freed", "late-again"):
+            if how in (*ONCE, "freed", "late-again"):
                 # It tries again each 5 s, as the machine that it is now. The owner's one answer in all, or none any more, does not make the address free.
                 ok("the owner was asked, and the server offered the same address again", lan.asked >= 1 and lan.declined >= 1, [lan.asked, lan.declined])
-                if how != "same-offer": lan.answers = 0
+                if how not in ONCE: lan.answers = 0
                 if how == "late-again": lan.once = (time.monotonic() + 20, 2)
                 p2.state = "handoff"; had = []; since = time.monotonic()
                 while time.monotonic() - since < 25 or log(b).count("declined") < 2 and time.monotonic() - since < 90: had += keep(b, "while it tries again")["four"]; time.sleep(1)
                 text = log(b); about.append("the helper's log:\n" + text)
                 if text.count("declined") < 2: about.append("it did not try again:\n" + b.do("for p in $(ls /proc | grep '^[0-9]'); do c=$(tr '\\0' ' ' < /proc/$p/cmdline 2> /dev/null); case $c in *clone-id*|*cpuid*|*stty*) echo $p $c; grep State /proc/$p/status; cat /proc/$p/wchan /proc/$p/syscall; echo; cat /proc/$p/stack;; esac; done") + f"the host: {b.host.now.status} {b.host.now.challenge} turns {b.host.turns}, {len(b.host.said)} said, thread {b.host.t.is_alive()}")
                 ok("nor at any later try", not had, had); ok("it did try again", text.count("declined") > 1, text.count("declined"))
-                if how != "same-offer":
+                if how in ("zero-read", "torn-read"): ok("the bad read was given", b.host.did is not None)
+                if how not in ONCE:
                     # But one that nobody answered for in a minute is.
                     # Counted on the wire, from the last answer that it had to the first frame that says the address is its own.
                     while time.monotonic() - lan.replied[-1] < 100 and not had: had = keep(b, "later")["four"]; time.sleep(1)
-                    at = p2.claims.get(squat[0], 0) - lan.replied[-1]
-                    if how == "late-again": ok("the owner answered once more, to a later try", lan.once is None and len(lan.replied) > 1 and lan.replied[-1] - lan.replied[0] > 20, [round(x - lan.replied[0], 1) for x in lan.replied])
-                    ok("it takes the address, but not before 60 s after the last answer", had == squat and at >= 60, [had, round(at, 2)])
+                    # Whether there is an interval at all comes first: a helper that stands still has none, and that is not one that is too short.
+                    at = p2.claims.get(squat[0]); last = lan.replied[-1]
+                    if how == "late-again": ok("the owner answered once more, to a later try", lan.once is None and len(lan.replied) > 1 and last - lan.replied[0] > 20, [round(x - lan.replied[0], 1) for x in lan.replied])
+                    if ok("it takes the address in the end", had == squat and at is not None and at > last, had): ok("60 s passed between the last answer and that", at - last >= 60, round(at - last, 2))
             if squat and not cloud and how not in ("freed", "late-again"): ok("and it told nobody that a taken one is its own", not set(p2.claims) & set(squat), sorted(p2.claims))
             n = {k: len(v["times"]) for k, v in lan.of(mine).items()}; time.sleep(1); ok("the first machine goes on", all(len(v["times"]) - n[k] > 5 for k, v in lan.of(mine).items()) and n); return res, notes
 
@@ -632,7 +655,7 @@ def case(out, name, kind, how, change=(), cloud=False, common=None):
         else: ok("each reaches the other directly, on every VLAN", new_ones and meet)
         gap = max(y - x for v in old_ones.values() for x, y in zip(v["times"], v["times"][1:])); ok("the first machine stood still only for the save", gap < stood + 0.8, f"saved in {stood:.2f} s, longest silence {gap:.2f} s")
         nb = sh("ip neigh"); ok("the station knows each address by its own card", all(re.search(rf"^{re.escape(x)} .*{two.mac}", nb, re.M) for x in new_ones) and all(re.search(rf"^{re.escape(x)} .*{one.mac}", nb, re.M) for x in old_ones))
-        if how == "duplicate": ok("an address that another has was not taken", not set(after["four"]) & set(squat) and "declined" in "".join(about), after["four"])
+        if how == "duplicate": ok("an address that another has was not taken", not set(after["four"]) & set(squat), after["four"]); ok("it was declined", "declined" in "".join(about))
         again = b.host.wait(b.host.ask(2), 4); ok("the copy can be copied in its turn", again and again[0] == READY)
         return res, notes
     except Exception as e:
@@ -661,6 +684,9 @@ def still(ok):
     with tempfile.TemporaryDirectory() as t:
         open(f"{t}/a.S", "w").write(PROGRAM); sh(["as", "-o", f"{t}/a.o", f"{t}/a.S"]); sh(["objcopy", "-O", "binary", "-j", ".text", f"{t}/a.o", f"{t}/a.bin"])
         code = "".join(re.findall(r'"([0-9a-f]{20,})"', open(HELPER).read())); ok("the helper's machine code is the assembly that it says", bytes.fromhex(code) == open(f"{t}/a.bin", "rb").read(), f"{len(code) // 2} bytes")
+    right = {"it did try again": True, "the owner answered once more, to a later try": True, "it takes the address in the end": True, "60 s passed between the last answer and that": False}; want = CONTROLS["control-deaf-again"][3]
+    still_one = {"it did try again": False, "the owner answered once more, to a later try": False, "it takes the address in the end": False}
+    ok("a control counts a claim that is too early, and not a helper that stands still", seen(want, right) and not seen(want, still_one) and not any(seen(want, {**right, k: False}) for k in still_one) and not seen(want, {**right, "60 s passed between the last answer and that": True}))
     ok("the guest's initrd is not older than guest/", subprocess.run([f"{REPO}/tools/guest-old.sh", f"{IMAGES}/initrd"]).returncode == 1)
 
 
@@ -685,7 +711,7 @@ def plain(out, only, jobs):
         try: res = json.load(open(f"{out}/{n}/result.json"))["results"]
         except OSError: res = {}
         if expect:
-            bad = [k for k, v in res.items() if not v]; ok(f"{n}: the checks see it", any(expect in k for k in bad), "; ".join(bad))
+            bad = [k for k, v in res.items() if not v]; ok(f"{n}: the checks see it", seen(expect, res), "; ".join(bad))
         else:
             total += len(res); wrong += [f"{n}: {k}" for k, v in res.items() if not v] + ([] if res else [f"{n}: nothing was checked"])
     print(f"\n{total} checks, {len(wrong)} wrong" + "".join(f"\n  {w}" for w in wrong)); return 1 if wrong else 0
