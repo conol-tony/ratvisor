@@ -1,0 +1,347 @@
+from RattleGenerated.Prelude use ThisTarget, inr
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from native.List use length-set, get_elem?-eq-get_or, get_or-set-ne, get_or-set_same
+from Rattle.rv_state.crate.needs use rate_is-returns-goal, rate_is-returns-then-source-eq2-goal, root_fits-returns-goal, tags_fit-returns-goal, plan_fits-returns-goal, plan_fits-returns-then-w-eq0-goal, plan_fits-returns-then-how-eq0-goal,
+    who_check-returns-goal, who_stays-returns-goal, who_stays-returns-clause-same-goal,
+    head_check-returns-goal, head_seal-loop-i-init-goal, head_seal-returns-goal, device_mask-returns-goal, devices_check-returns-goal, vectors_normal-returns-goal, vectors_fit-returns-goal, crc_byte-loop-left-preserved-goal, crc_byte-returns-goal, crc_word-loop-left-preserved-goal, crc_word-returns-goal, crc_more-loop-i-preserved-goal, crc_more-loop-word-preserved-goal, crc_more-returns-goal, state_write-loop-i-preserved-goal, state_write-returns-goal, state_read-returns-then-r-ne0-clause-refused-goal, state_read-loop-i-preserved-goal, state_read-loop-n-preserved-goal, state_read-returns-goal, profile_check-loop-i-preserved-goal, profile_check-returns-goal, profile_same-returns-then-a-b-clause-refused-goal, profile_same-loop-i-preserved-goal, apic_fits-loop-i-preserved-goal, apic_fits-returns-goal, segments_fit-loop-i-preserved-goal, segments_fit-returns-goal, aux_fits-returns-goal, fields_fit-returns-goal, limit_fits-returns-goal, part_of-loop-left-preserved-goal,
+    part_of-returns-goal, part_of-returns-then-i-start-goal, pat_fits-loop-left-preserved-goal, pat_fits-returns-goal, pat_fits-returns-then-kind-eq3-goal,
+    rate_fits-returns-goal, rate_fits-returns-then-now_khz-ge4294967296-goal, rate_fits-returns-then-source-eq1-goal,
+    state_check-returns-clause-fits-goal, entry_fits-returns-goal, state_check-returns-then-flags-eq0-clause-fits-goal, vector_mask-returns-goal, xcr0_fits-returns-goal
+from Rattle.rv_state.specs use RateIs, RootFits, TagsFit, PlanFits, WhoFits, Stays, SameMachine, EntryFits, HeadFits, Sealed, mask_of, DevicesFit, ApicFits, AuxFits, FieldsFit, Fits, Laid, LimitFits, Normal, PartFits, ProfileFits, SegmentFits, SegmentsFit, VectorsFit,
+    Xcr0Fits, crc_bits, crc_word, crc_words, part_from, pat_ok, rate_ok, vector_mask
+
+from Prim.Native.Nat use bit_and, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use cond, ◌&&◌
+from std.List use List
+from native.Decide use dec_lt
+from native.Nat use suc-add, zero-add
+from native.Bits use bit_xor-div-two-pow, bit_xor_step, bit_xor_assoc, bit_xor_comm, bit_xor_cancel_right, bit_xor_left_comm, eq_of_test_bit-eq, test_bit-bit_xor, test_bit-div-two-pow, test_bit-mod-two-pow, test_bit-mul-two-pow
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from Rattle.rv_state.specs use at, crc_bit
+
+-- The checksum's steps go through an xor, so that a byte's eight steps can be looked up and the rest only moves down.
+bit_through : (a b : ℕ) → crc_bit (bit_xor a b) ≡ bit_xor (crc_bit a) (crc_bit b)
+bit_through a b =
+    let half : bit_xor a b / 2 ≡ bit_xor (a / 2) (b / 2) = bit_xor-div-two-pow 1 a b in
+    let odd : bit_xor a b % 2 ≡ (a % 2 + b % 2) % 2 = omega (bit_xor_step a b) in
+    let p : ℕ = 2197175160 in
+    let one = bit_xor_assoc (a / 2) (b / 2) p in
+    let two = bit_xor_assoc (a / 2) p (b / 2) in
+    let swap = bit_xor_comm p (b / 2) in
+    let both = bit_xor_cancel_right (a / 2) p in
+    let four = bit_xor_assoc (bit_xor (a / 2) p) (b / 2) p in
+    let five = bit_xor_left_comm (a / 2) p (b / 2) in
+    let six = bit_xor_comm (bit_xor (a / 2) (b / 2)) p in
+    let seven = bit_xor_cancel_right (bit_xor (a / 2) (b / 2)) p in
+    grind (half, odd, one, two, swap, both, four, five, six, seven)
+
+bits_through : (n a b : ℕ) → crc_bits n (bit_xor a b) ≡ bit_xor (crc_bits n a) (crc_bits n b)
+unfolding crc_bits
+bits_through zero a b = refl
+bits_through (suc n) a b = ap (crc_bits n) (bit_through a b) ∙ bits_through n (crc_bit a) (crc_bit b)
+
+bits_add : (n m c : ℕ) → crc_bits (n + m) c ≡ crc_bits m (crc_bits n c)
+unfolding crc_bits
+bits_add zero m c = ap (λ n. crc_bits n c) (zero-add m)
+bits_add (suc n) m c = ap (λ k. crc_bits k c) (suc-add n m) ∙ bits_add n m (crc_bit c)
+
+bit_down : (x : ℕ) → crc_bit (x * 2) ≡ x
+bit_down x = let even : x * 2 % 2 ≡ 0 = omega in let half : x * 2 / 2 ≡ x = omega in grind (even, half)
+
+byte_down : (x : ℕ) → crc_bits 8 (x * 256) ≡ x
+unfolding crc_bits
+byte_down x =
+    let e : x * 256 ≡ x * 2 * 2 * 2 * 2 * 2 * 2 * 2 * 2 = omega in
+    rw (e, bit_down, bit_down, bit_down, bit_down, bit_down, bit_down, bit_down, bit_down) refl
+
+parted : (c : ℕ) → c ≡ bit_xor (c / 256 * 256) (c % 256)
+parted c = eq_of_test_bit-eq _ _ λ i.
+    let a = test_bit-mul-two-pow 8 (c / 2 ^ 8) i in let b = test_bit-mod-two-pow 8 c i in
+    let d = test_bit-div-two-pow 8 c (i - 8) in let e = test_bit-bit_xor (c / 256 * 256) (c % 256) i in
+    grind (a, b, d, e)
+
+byte_step : (c : ℕ) → crc_bits 8 c ≡ bit_xor (c / 256) (crc_bits 8 (c % 256))
+byte_step c =
+    ap (crc_bits 8) (parted c) ∙ bits_through 8 (c / 256 * 256) (c % 256) ∙ ap (λ x. bit_xor x (crc_bits 8 (c % 256))) (byte_down (c / 256))
+
+bytes_next : (left c : ℕ) → 0 < left → crc_bits (8 * left) c ≡ crc_bits (8 * (left - 1)) (bit_xor (c / 256) (crc_bits 8 (c % 256)))
+bytes_next left c some =
+    let e : 8 * left ≡ 8 + 8 * (left - 1) = omega in
+    ap (λ n. crc_bits n c) e ∙ bits_add 8 (8 * (left - 1)) c ∙ ap (crc_bits (8 * (left - 1))) (byte_step c)
+
+-- The first of the parts that are left, or one of the others.
+part_next : (p : List ℕ) (i left : ℕ) → 0 < left
+    → part_from p i left
+        ≡ cond (leb (at p (8 + (64 - left)) / 4294967296) (i * 8)
+                  && ltb (i * 8) (at p (8 + (64 - left)) / 4294967296 + at p (8 + (64 - left)) % 4294967296))
+            (64 - left) (part_from p i (left - 1))
+unfolding part_from
+part_next p i zero some = absurd omega
+part_next p i (suc n) some = let e : suc n - 1 ≡ n = omega in rw e refl
+
+bits_next : (left c : ℕ) → 0 < left → crc_bits left c ≡ crc_bits (left - 1) (crc_bit c)
+unfolding crc_bits
+bits_next zero c some = absurd omega
+bits_next (suc n) c some = let e : suc n - 1 ≡ n = omega in rw e refl
+
+pub ruleset default_tactic = (auto, get_elem?-eq-get_or, get_or-set-ne, get_or-set_same)
+
+pub aux_fits-returns {𝓁} : aux_fits-returns-goal {𝓁}
+unfolding AuxFits
+aux_fits-returns known = grind (get_elem?-eq-get_or)
+
+pub xcr0_fits-returns {𝓁} : xcr0_fits-returns-goal {𝓁}
+unfolding Xcr0Fits
+xcr0_fits-returns known = grind_qf
+
+pub limit_fits-returns {𝓁} : limit_fits-returns-goal {𝓁}
+unfolding LimitFits
+limit_fits-returns known = grind_qf
+
+pub pat_fits-returns {𝓁} : pat_fits-returns-goal {𝓁}
+unfolding pat_ok
+pat_fits-returns known = grind_qf
+
+pub pat_fits-returns-then-kind-eq3 {𝓁} : pat_fits-returns-then-kind-eq3-goal {𝓁}
+unfolding pat_ok
+pat_fits-returns-then-kind-eq3 known = grind (get_elem?-eq-get_or)
+
+pub pat_fits-loop-left-preserved {𝓁} : pat_fits-loop-left-preserved-goal {𝓁}
+unfolding pat_ok
+pat_fits-loop-left-preserved known = grind_qf
+
+pub fields_fit-returns {𝓁} : fields_fit-returns-goal {𝓁}
+unfolding FieldsFit
+fields_fit-returns known = grind (get_elem?-eq-get_or)
+
+pub part_of-returns {𝓁} : part_of-returns-goal {𝓁}
+unfolding part_from
+part_of-returns known = grind (get_elem?-eq-get_or)
+
+
+
+pub vector_mask-returns {𝓁} : vector_mask-returns-goal {𝓁}
+unfolding vector_mask
+vector_mask-returns known = grind (get_elem?-eq-get_or)
+
+pub state_check-returns-then-flags-eq0-clause-fits {𝓁} : state_check-returns-then-flags-eq0-clause-fits-goal {𝓁}
+unfolding Fits
+state_check-returns-then-flags-eq0-clause-fits known = grind (get_elem?-eq-get_or)
+
+pub state_check-returns-clause-fits {𝓁} : state_check-returns-clause-fits-goal {𝓁}
+unfolding Fits
+state_check-returns-clause-fits known = grind (get_elem?-eq-get_or)
+
+pub rate_fits-returns {𝓁} : rate_fits-returns-goal {𝓁}
+unfolding rate_ok
+rate_fits-returns known = grind_qf
+
+pub rate_fits-returns-then-source-eq1 {𝓁} : rate_fits-returns-then-source-eq1-goal {𝓁}
+unfolding rate_ok
+rate_fits-returns-then-source-eq1 known = grind_qf
+
+pub rate_fits-returns-then-now_khz-ge4294967296 {𝓁} : rate_fits-returns-then-now_khz-ge4294967296-goal {𝓁}
+unfolding rate_ok
+rate_fits-returns-then-now_khz-ge4294967296 known = grind_qf
+
+pub state_write-loop-i-preserved {𝓁} : state_write-loop-i-preserved-goal {𝓁}
+state_write-loop-i-preserved known = grind (get_elem?-eq-get_or, get_or-set-ne, get_or-set_same)
+
+pub state_write-returns {𝓁} : state_write-returns-goal {𝓁}
+unfolding Laid
+state_write-returns known = grind (get_elem?-eq-get_or, get_or-set-ne, get_or-set_same)
+
+pub state_read-returns-then-r-ne0-clause-refused {𝓁} : state_read-returns-then-r-ne0-clause-refused-goal {𝓁}
+state_read-returns-then-r-ne0-clause-refused known = λ _. (known.loop-i.i, grind (get_elem?-eq-get_or), grind, grind (get_elem?-eq-get_or))
+
+pub state_read-loop-i-preserved {𝓁} : state_read-loop-i-preserved-goal {𝓁}
+state_read-loop-i-preserved known = grind (get_elem?-eq-get_or, get_or-set-ne, get_or-set_same)
+
+pub state_read-loop-n-preserved {𝓁} : state_read-loop-n-preserved-goal {𝓁}
+state_read-loop-n-preserved known = grind (get_elem?-eq-get_or, get_or-set-ne, get_or-set_same)
+
+pub state_read-returns {𝓁} : state_read-returns-goal {𝓁}
+unfolding Laid
+state_read-returns known = grind (get_elem?-eq-get_or, get_or-set-ne, get_or-set_same)
+
+pub profile_check-loop-i-preserved {𝓁} : profile_check-loop-i-preserved-goal {𝓁}
+unfolding PartFits
+profile_check-loop-i-preserved known = grind (get_elem?-eq-get_or, get_or-set-ne, get_or-set_same)
+
+pub profile_check-returns {𝓁} : profile_check-returns-goal {𝓁}
+unfolding ProfileFits PartFits
+profile_check-returns known = grind (get_elem?-eq-get_or, get_or-set-ne, get_or-set_same)
+
+pub profile_same-returns-then-a-b-clause-refused {𝓁} : profile_same-returns-then-a-b-clause-refused-goal {𝓁}
+profile_same-returns-then-a-b-clause-refused known = λ _. (known.loop-i.i, grind, grind (get_elem?-eq-get_or))
+
+pub profile_same-loop-i-preserved {𝓁} : profile_same-loop-i-preserved-goal {𝓁}
+profile_same-loop-i-preserved known = grind (get_elem?-eq-get_or, get_or-set-ne, get_or-set_same)
+
+pub apic_fits-loop-i-preserved {𝓁} : apic_fits-loop-i-preserved-goal {𝓁}
+apic_fits-loop-i-preserved known = grind (get_elem?-eq-get_or, get_or-set-ne, get_or-set_same)
+
+pub apic_fits-returns {𝓁} : apic_fits-returns-goal {𝓁}
+unfolding ApicFits
+apic_fits-returns known = grind (get_elem?-eq-get_or, get_or-set-ne, get_or-set_same)
+
+pub segments_fit-loop-i-preserved {𝓁} : segments_fit-loop-i-preserved-goal {𝓁}
+unfolding SegmentFits
+segments_fit-loop-i-preserved known = grind (get_elem?-eq-get_or, get_or-set-ne, get_or-set_same)
+
+pub segments_fit-returns {𝓁} : segments_fit-returns-goal {𝓁}
+unfolding SegmentsFit SegmentFits
+segments_fit-returns known = grind (get_elem?-eq-get_or, get_or-set-ne, get_or-set_same)
+
+pub part_of-returns-then-i-start {𝓁} : part_of-returns-then-i-start-goal {𝓁}
+part_of-returns-then-i-start known = grind (part_next known.args.p.now known.args.i known.loop-left.left, get_elem?-eq-get_or known.args.p.now 0)
+
+pub part_of-loop-left-preserved {𝓁} : part_of-loop-left-preserved-goal {𝓁}
+part_of-loop-left-preserved known = (grind, grind (part_next known.args.p.now known.args.i known.loop-left.left, get_elem?-eq-get_or known.args.p.now 0))
+
+pub vectors_normal-returns {𝓁} : vectors_normal-returns-goal {𝓁}
+unfolding Normal
+vectors_normal-returns known =
+    let was = known.loop-i.invariant in
+    let a = get_elem?-eq-get_or known.args.r.old 0 {n = 576} grind in
+    let b = get_elem?-eq-get_or known.args.r.old 0 {n = 17} grind in
+    let on : known.on.result ≡ bit_and (at known.args.r.old 576) (at known.args.r.old 17) = grind (a, b) in
+    let is : at known.args.r.new 576 ≡ known.on.result = rw known.end-r (was.2 omega) in
+    ( grind, is ∙ on,
+      λ i lt ne.
+        let off : 512 + i - 512 ≡ i = omega in
+        let one = was.1 (512 + i) omega omega grind in
+        rw (known.end-r, was.2 omega) (one ∙ ap (λ n. bit_and (at known.args.r.old (512 + i)) (vector_mask known.args.p.now known.on.result n)) off) )
+
+pub vectors_fit-returns {𝓁} : vectors_fit-returns-goal {𝓁}
+unfolding VectorsFit
+vectors_fit-returns known = grind (get_elem?-eq-get_or)
+
+pub crc_byte-loop-left-preserved {𝓁} : crc_byte-loop-left-preserved-goal {𝓁}
+crc_byte-loop-left-preserved known = (grind, grind (bits_next known.loop-left.left known.loop-left.c))
+
+pub crc_byte-returns {𝓁} : crc_byte-returns-goal {𝓁}
+unfolding crc_bits
+crc_byte-returns known = grind
+
+pub crc_word-loop-left-preserved {𝓁} : crc_word-loop-left-preserved-goal {𝓁}
+crc_word-loop-left-preserved known =
+    (grind, grind (bytes_next known.loop-left.left known.loop-left.c, known.requires (known.loop-left.c % 256) omega, get_elem?-eq-get_or))
+
+pub crc_word-returns {𝓁} : crc_word-returns-goal {𝓁}
+unfolding crc_word crc_bits
+crc_word-returns known = grind
+
+pub crc_more-loop-i-preserved {𝓁} : crc_more-loop-i-preserved-goal {𝓁}
+crc_more-loop-i-preserved known = grind (get_or-set-ne, get_or-set_same)
+
+pub crc_more-loop-word-preserved {𝓁} : crc_more-loop-word-preserved-goal {𝓁}
+unfolding crc_words
+crc_more-loop-word-preserved known = grind
+
+pub crc_more-returns {𝓁} : crc_more-returns-goal {𝓁}
+unfolding crc_words
+crc_more-returns known = grind
+
+pub head_check-returns {𝓁} : head_check-returns-goal {𝓁}
+unfolding HeadFits
+head_check-returns known = grind (get_elem?-eq-get_or)
+
+pub head_seal-loop-i-init {𝓁} : head_seal-loop-i-init-goal {𝓁}
+head_seal-loop-i-init known =
+    ( omega, omega, (λ j low high. absurd omega),
+      (λ j low high. grind (length-set, get_elem?-eq-get_or, get_or-set-ne, get_or-set_same)), (λ j low high. grind (length-set, get_elem?-eq-get_or, get_or-set-ne, get_or-set_same)),
+      grind (length-set, get_elem?-eq-get_or, get_or-set-ne, get_or-set_same),
+      grind (length-set, get_elem?-eq-get_or, get_or-set-ne, get_or-set_same),
+      grind (length-set, get_elem?-eq-get_or, get_or-set-ne, get_or-set_same),
+      grind (length-set, get_elem?-eq-get_or, get_or-set-ne, get_or-set_same),
+      grind (length-set, get_elem?-eq-get_or, get_or-set-ne, get_or-set_same),
+      grind (length-set, get_elem?-eq-get_or, get_or-set-ne, get_or-set_same) )
+
+pub head_seal-returns {𝓁} : head_seal-returns-goal {𝓁}
+unfolding Sealed
+head_seal-returns known = grind (get_elem?-eq-get_or, get_or-set-ne, get_or-set_same)
+
+pub device_mask-returns {𝓁} : device_mask-returns-goal {𝓁}
+unfolding mask_of
+device_mask-returns known = grind_qf
+
+pub devices_check-returns {𝓁} : devices_check-returns-goal {𝓁}
+unfolding DevicesFit
+devices_check-returns known = grind (get_elem?-eq-get_or)
+
+-- ---- Writing and reading back.
+
+-- What is read from a record is what it was written from, each of the 613 values.
+pub written_read : (values r read : List ℕ) → Laid values r → Laid read r → (n : ℕ) → n < 613 → at read n ≡ at values n
+unfolding Laid
+written_read values r read wrote gave n lt = sym (gave.0 n lt) ∙ wrote.0 n lt
+
+-- And no other record gives these values: a record that is read and written again is the same to the last word.
+pub read_written : (values r again : List ℕ) → Laid values r → Laid values again → (i : ℕ) → i < 1024 → at again i ≡ at r i
+unfolding Laid
+read_written values r again gave wrote i lt =
+    elim (dec_lt i 101) [
+    | yes low ↦ grind (gave.0 i omega, wrote.0 i omega)
+    | no high ↦ elim (dec_lt i 512) [
+      | yes mid ↦ wrote.1 i omega mid ∙ sym (gave.1 i omega mid)
+      | no top ↦ grind (gave.0 (i - 411) omega, wrote.0 (i - 411) omega) ] ]
+
+pub entry_fits-returns {𝓁} : entry_fits-returns-goal {𝓁}
+unfolding EntryFits
+entry_fits-returns known = grind (get_elem?-eq-get_or)
+
+pub rate_is-returns-then-source-eq2 {𝓁} : rate_is-returns-then-source-eq2-goal {𝓁}
+unfolding RateIs
+rate_is-returns-then-source-eq2 known = grind_qf
+
+pub rate_is-returns {𝓁} : rate_is-returns-goal {𝓁}
+unfolding RateIs
+rate_is-returns known = grind_qf
+
+pub root_fits-returns {𝓁} : root_fits-returns-goal {𝓁}
+unfolding RootFits
+root_fits-returns known = grind_qf
+
+pub tags_fit-returns {𝓁} : tags_fit-returns-goal {𝓁}
+unfolding TagsFit
+tags_fit-returns known = grind (get_elem?-eq-get_or)
+
+pub plan_fits-returns-then-w-eq0 {𝓁} : plan_fits-returns-then-w-eq0-goal {𝓁}
+unfolding PlanFits
+plan_fits-returns-then-w-eq0 known = grind (get_elem?-eq-get_or)
+
+pub plan_fits-returns-then-how-eq0 {𝓁} : plan_fits-returns-then-how-eq0-goal {𝓁}
+unfolding PlanFits
+plan_fits-returns-then-how-eq0 known = grind (get_elem?-eq-get_or)
+
+pub plan_fits-returns {𝓁} : plan_fits-returns-goal {𝓁}
+unfolding PlanFits
+plan_fits-returns known = grind (get_elem?-eq-get_or)
+
+pub who_check-returns {𝓁} : who_check-returns-goal {𝓁}
+unfolding WhoFits
+who_check-returns known = grind (get_elem?-eq-get_or)
+
+pub who_stays-returns {𝓁} : who_stays-returns-goal {𝓁}
+unfolding Stays
+who_stays-returns known = grind (get_elem?-eq-get_or)
+
+pub who_stays-returns-clause-same {𝓁} : who_stays-returns-clause-same-goal {𝓁}
+unfolding SameMachine
+who_stays-returns-clause-same known = grind (get_elem?-eq-get_or)
+
+-- ---- One way to say it.
+
+-- A machine without sectors has the root 128 and no other, and one with some has another one.
+pub no_root_one_way : (root state sectors : ℕ) → RootFits root state sectors → (sectors ≡ 0 → root ≡ 128) × (root ≡ 128 → sectors ≡ 0)
+unfolding RootFits
+no_root_one_way root state sectors fits = (grind_qf, grind_qf)
+
+-- That a machine stays where it was is something that can be: it does where nothing changed, whoever it is.
+pub stays_itself : (w : List ℕ) → Stays w w × SameMachine w w
+unfolding Stays SameMachine
+stays_itself w = (((λ i lt. refl), refl, inr refl), (refl, refl, refl, refl))

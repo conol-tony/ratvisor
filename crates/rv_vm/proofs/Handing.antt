@@ -1,0 +1,56 @@
+-- What is where a step works when a processor was handed over.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Handing ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.rv_vm.crate.needs use fork_fill-returns-then-at-le64-clause-handed-goal
+from Rattle.rv_vm.specs use Fits, Handed
+from native.List use drop, length, length-drop, length-take, length-take_of_le, take, take_left
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+drop_left : (part rest : List ℕ) → drop (length part) (part ++ rest) ≡ rest
+drop_left [] rest = refl
+drop_left (x ∷ part) rest = drop_left part rest
+
+joined : (a b c : List ℕ) → (a ++ b) ++ c ≡ a ++ (b ++ c)
+joined [] b c = refl
+joined (x ∷ a) b c = ap (λ l. x ∷ l) (joined a b c)
+
+-- The part of a whole that is behind the first `m`.
+part_of : (all a part rest : List ℕ) (m n : ℕ) → all ≡ a ++ (part ++ rest) → length a ≡ m → length part ≡ n → take n (drop m all) ≡ part
+part_of all a part rest m n is before long =
+    ap (λ l. take n (drop m l)) is ∙ ap (λ k. take n (drop k (a ++ (part ++ rest)))) (sym before) ∙ ap (λ l. take n l) (drop_left a (part ++ rest))
+      ∙ ap (λ k. take k (part ++ rest)) (sym long) ∙ take_left part rest
+
+pub fork_fill-returns-then-at-le64-clause-handed {𝓁} : fork_fill-returns-then-at-le64-clause-handed-goal {𝓁}
+unfolding Handed
+fork_fill-returns-then-at-le64-clause-handed known _ _ =
+    let words = known.args.words.old in
+    let all = known.args.words.new in
+    let split = known.split_at_mut-front in
+    let front = split.result.0 in
+    let rest = split.result.1 in
+    let record_ = known.chunk_at_mut-record.result.new in
+    let heard = known.borrow-profile.new in
+    -- Only `hand_over` says so, and only when it says that all went well.
+    let its : Fits record_ heard (known.args.fork.old.at - 1) × (known.args.fork.old.job ≢ 0) = grind in
+    let long : length record_ ≡ 1024 = grind in
+    let wide : length heard ≡ 512 = known.ranges-returned-heard.heard-length in
+    let size : length words ≡ 16384 = known.ranges.words-length in
+    let first : length front.old ≡ 5120 = ap length split.ensures.front ∙ length-take_of_le 5120 words (omega (size)) in
+    let before : length (take 4096 front.old) ≡ 4096 = length-take_of_le 4096 front.old (omega (first)) in
+    let over : List ℕ = drop (4096 + 1024) front.old in
+    let one : front.new ≡ (take 4096 front.old ++ record_) ++ over = known.end-front ∙ known.chunk_at_mut-record.ensures.after long in
+    let two : rest.new ≡ heard ++ drop 512 rest.old =
+        known.end-rest ∙ known.chunk_at_mut-heard.ensures.after (ap length known.end-heard ∙ wide) ∙ ap (λ l. l ++ drop 512 rest.old) known.end-heard in
+    let there : take 1024 (drop 4096 all) ≡ record_ =
+        part_of all (take 4096 front.old) record_ (over ++ rest.new) 4096 1024
+          (split.ensures.writes_back ∙ ap (λ l. l ++ rest.new) one ∙ joined (take 4096 front.old ++ record_) over rest.new
+            ∙ joined (take 4096 front.old) record_ (over ++ rest.new)) before long in
+    let behind : take 512 (drop 5120 all) ≡ heard =
+        part_of all front.new heard (drop 512 rest.old) 5120 512 (split.ensures.writes_back ∙ ap (λ l. front.new ++ l) two) (split.range-field-0-last_length ∙ first) wide in
+    ( its.1, subst (λ r. Fits r (take 512 (drop 5120 all)) (known.args.fork.old.at - 1)) (sym there)
+        (subst (λ p. Fits record_ p (known.args.fork.old.at - 1)) (sym behind) its.0) )

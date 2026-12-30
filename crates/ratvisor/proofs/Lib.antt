@@ -3,10 +3,10 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 pub mod Resume
 
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
-from Rattle.ratvisor.crate.needs use run-loop-hw-init-goal, run-loop-hw-preserved-goal
+from Rattle.ratvisor.crate.needs use handle-returns-then-open-clause-served-goal, handle-returns-then-open-clause-renewed-goal, handle-returns-then-open-clause-apart-goal, handle-returns-then-open-clause-linked-goal, handle-returns-then-open-clause-disks-goal, handle-returns-then-open-clause-owed-goal, handle-returns-then-open-clause-wished-goal, turn-loop-hw-init-goal, turn-loop-hw-preserved-goal
 from Rattle.ratvisor.crate.proofs.Resume use apic-comes, turned-resumable
-from Rattle.ratvisor.specs use Resumable, config_of, launch_of, layout_of, msr_apic_base
-from Rattle.rv_shell.specs use Linked
+from Rattle.ratvisor.specs use InOrder, Resumable, config_of, launch_of, layout_of, msr_apic_base
+from Rattle.rv_shell.specs use Fine, Linked, Orderly, PoolIs
 from Rattle.rv_shell.types use Vms
 from Rattle.ratvisor.specs use aside, AnswerTo, Handled, exit_reason, exit_vmcall, skipped
 from Rattle.rv_hw.types use Config, GuestRegs
@@ -37,11 +37,11 @@ answer c true true old new r s reason is handled asked = elim (ℕ_discrete reas
     | yes call ↦ inr (sym is ∙ call, refl, asked call refl refl)
     | no other ↦ inl (subst (λ x. Handled c x true old new r s) is (handled (λ call _. absurd (other call)))) ]
 
--- Before the first turn nothing has run: the machine is the one that `run` was given, and the
+-- Before the first turn nothing has run: the machine is the one that `turn` was given, and the
 -- bitmap of MSRs that `Launchable` says is in place sends the guest's writes to IA32_APIC_BASE
 -- to the host.
-pub run-loop-hw-init {𝓁} : run-loop-hw-init-goal {𝓁}
-run-loop-hw-init known =
+pub turn-loop-hw-init {𝓁} : turn-loop-hw-init-goal {𝓁}
+turn-loop-hw-init known =
     ( omega,
       known.requires.1,
       λ _. (known.requires.0, refl, refl),
@@ -51,10 +51,10 @@ run-loop-hw-init known =
       known.requires.3,
       apic-comes known.args.hw.old (layout_of known.args.layout.now) (config_of known.args.config.now)
         known.requires.0.7,
-      (known.new_shell-shell.ensures.value, known.new_shell-shell.ensures.pool),
+      known.requires.6,
       λ bsp opened.
-        linked_fresh known.args.hw.old known.new_shell-shell.result.vms (sym known.requires.3 ∙ bsp)
-          (known.requires.4 (known.new_shell-shell.ensures.closed opened)),
+        linked_fresh known.args.hw.old known.args.shell.old.vms (sym known.requires.3 ∙ bsp)
+          (known.requires.4 (known.requires.7 opened)),
       (λ wrong. absurd omega),
       known.requires.5 )
 
@@ -64,8 +64,8 @@ run-loop-hw-init known =
 -- `Resumable`. The guest's XCR0 is still one that the processor takes, as `handle_exit` says;
 -- neither the entry nor the handling changed what the processors agreed, nor IA32_APIC_BASE,
 -- whose writes the bitmap sends to the host; and the bitmap is still in place.
-pub run-loop-hw-preserved {𝓁} : run-loop-hw-preserved-goal {𝓁}
-run-loop-hw-preserved known =
+pub turn-loop-hw-preserved {𝓁} : turn-loop-hw-preserved-goal {𝓁}
+turn-loop-hw-preserved known =
     let invariant = known.loop-hw.invariant in
     let entered = known.enter.ensures.exited known.if-enter-ne0.is in
     let given = known.enter.ensures.given known.if-enter-ne0.is in
@@ -113,3 +113,70 @@ run-loop-hw-preserved known =
           ap (λ (m : Machine). m.vmcs) read.0 ∙ sym given.2 ∙ left,
           sym given.1 ∙ came ),
       known.handle-stop.ensures.disks )
+
+-- What became of a machine's disk request is said to the disks in the turn that a key gets its answer; and if the shell
+-- closes, it is neither.
+pub handle-returns-then-open-clause-owed {𝓁} : handle-returns-then-open-clause-owed-goal {𝓁}
+handle-returns-then-open-clause-owed known = grind
+
+pub handle-returns-then-open-clause-served {𝓁} : handle-returns-then-open-clause-served-goal {𝓁}
+handle-returns-then-open-clause-served known = elim known.after-if-answer-eq0.branch [
+    | inl went ↦ grind
+    | inr closed ↦ grind ]
+
+pub handle-returns-then-open-clause-renewed {𝓁} : handle-returns-then-open-clause-renewed-goal {𝓁}
+handle-returns-then-open-clause-renewed known = elim known.after-if-answer-eq0.branch [
+    | inl went ↦
+        let same : went.borrow-shut_in_doubt-then-answer-eq4-2.new.screen ≡ known.borrow-take_key-then-open.new.screen =
+            grind only (went.shut_in_doubt.ensures.value, went.tend_uplink.ensures.kept, went.settle_places.ensures.kept, went.job_step-moves.ensures.kept) in
+        let begun : went.borrow-shut_in_doubt-then-answer-eq4-2.new.begun ≡ known.borrow-take_key-then-open.new.begun =
+            grind only (went.shut_in_doubt.ensures.value, went.tend_uplink.ensures.kept, went.settle_places.ensures.kept, went.job_step-moves.ensures.kept) in
+        elim went.after-if-kind-eq0.branch [
+        | inl shown ↦ grind only (same, begun, shown, went.regs-is, known.bit.ensures, known.end-regs, known.end-typed, known.attend.ensures, known.take_key-answer.ensures)
+        | inr other ↦ elim other.not-then-kind-eq0.branch [
+            | inl asked ↦ grind only (same, begun, asked, went.regs-is, known.bit.ensures, known.end-regs, known.end-typed, known.attend.ensures, known.take_key-answer.ensures)
+            | inr quiet ↦ grind only (same, begun, quiet, went.regs-is, known.bit.ensures, known.end-regs, known.end-typed, known.attend.ensures, known.take_key-answer.ensures) ] ]
+    | inr closed ↦ grind ]
+
+pub handle-returns-then-open-clause-disks {𝓁} : handle-returns-then-open-clause-disks-goal {𝓁}
+handle-returns-then-open-clause-disks known =
+    subst InOrder (sym known.end-disks) (elim known.after-if-answer-eq0.branch [
+    | inl went ↦ subst Orderly (sym went.end-disks) went.disk_step-request.ensures.value.1
+    | inr closed ↦ closed.sync_all.ensures.value.0 ])
+
+-- Each step of the turn leaves the machines and their memory linked, and what comes after the uplink's changes neither.
+pub handle-returns-then-open-clause-linked {𝓁} : handle-returns-then-open-clause-linked-goal {𝓁}
+handle-returns-then-open-clause-linked known = elim known.after-if-answer-eq0.branch [
+    | inl went ↦ elim went.after-if-kind-eq0.branch [
+        | inl shown ↦ grind
+        | inr other ↦ elim other.not-then-kind-eq0.branch [
+            | inl asked ↦ grind
+            | inr quiet ↦ grind ] ]
+    | inr closed ↦ grind ]
+
+-- After the frames and the screen have had their turn the machines are those that the uplink's turn left, and so is their pool.
+pub handle-returns-then-open-clause-apart {𝓁} : handle-returns-then-open-clause-apart-goal {𝓁}
+handle-returns-then-open-clause-apart known = elim known.after-if-answer-eq0.branch [
+    | inl went ↦
+        let pool : Vms → Type 0 = λ v. PoolIs v known.args.layout.now.pool known.args.layout.now.pool_end in
+        let shut = went.shut_in_doubt.ensures.value.1 in
+        let worked = subst pool (sym (ap (λ s. s.vms) shut)) went.tend_uplink.ensures.value.1.1 in
+        let fine : Fine went.borrow-shut_in_doubt-then-answer-eq4-2.new = subst Fine (sym shut) went.tend_uplink.ensures.value.1.0 in
+        elim went.after-if-kind-eq0.branch [
+        | inl shown ↦ (shown.asks_screen.ensures.value.1, subst pool (sym shown.asks_screen.ensures.kept.0) worked)
+        | inr other ↦ elim other.not-then-kind-eq0.branch [
+            | inl asked ↦ subst (λ s. Fine s × pool s.vms) (sym asked.end-shell) (fine, worked)
+            | inr quiet ↦ (quiet.asks_screen.ensures.value.1, subst pool (sym quiet.asks_screen.ensures.kept.0) worked) ] ]
+    | inr closed ↦ grind only (closed.settle_places-else-answer-eq4.ensures, known.take_key-answer.ensures.value, known.take_key-answer.ensures.pool) ]
+
+pub handle-returns-then-open-clause-wished {𝓁} : handle-returns-then-open-clause-wished-goal {𝓁}
+handle-returns-then-open-clause-wished known = elim known.after-if-answer-eq0.branch [
+    | inl went ↦
+        let same : went.borrow-shut_in_doubt-then-answer-eq4-2.new.screen ≡ known.borrow-take_key-then-open.new.screen =
+            grind only (went.shut_in_doubt.ensures.value, went.tend_uplink.ensures.kept, went.settle_places.ensures.kept, went.job_step-moves.ensures.kept) in
+        elim went.after-if-kind-eq0.branch [
+        | inl shown ↦ grind only (same, shown, went.regs-is, known.end-regs, known.end-typed, known.attend.ensures, known.take_key-answer.ensures.screen_step)
+        | inr other ↦ elim other.not-then-kind-eq0.branch [
+            | inl asked ↦ grind only (same, asked, known.end-typed, known.attend.ensures, known.take_key-answer.ensures.screen_step)
+            | inr quiet ↦ grind only (same, quiet, known.end-typed, known.attend.ensures, known.take_key-answer.ensures.screen_step) ] ]
+    | inr closed ↦ grind only (closed.settle_places-else-answer-eq4.ensures.kept, known.end-typed, known.attend.ensures, known.take_key-answer.ensures.screen_step) ]

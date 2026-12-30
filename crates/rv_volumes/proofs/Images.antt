@@ -4,9 +4,9 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌
 from RattleGenerated.Prelude use ◌≢◌, ◌⊎◌
 from Rattle.rv_volumes.crate.proofs.Sums use sum_at, sum_change, sum_ext, sum_two
 from Rattle.rv_volumes.specs use
-    Among, Blend, Counted, Disk, Held, Image, Loaded, Name, Off, Others, Same, Survives, WellFormed, content, hit,
+    Among, Blend, Counted, Disk, Held, Image, IsArea, Loaded, Name, Off, Others, Same, Survives, WellFormed, content, hit,
     name_of, raw, size_of, there
-from Rattle.rv_volumes.specs use entry, sum, through, total, uses
+from Rattle.rv_volumes.specs use IsArea, entry, sum, through, total, uses
 from native.Bool use eqb
 from native.Decide use ℕ_discrete
 from native.List use get_or, length
@@ -47,28 +47,38 @@ pub leads : (e : ℕ) → (e ≡ 0) ⊎ ((p : ℕ) × (e ≡ p + 1))
 leads zero = inl refl
 leads (suc p) = inr (p, omega)
 
+-- The words that the volumes are read from, but for the first one, among the area's first 1024 sectors: how many chunks there are, and the
+-- records. The others are the header's, the selector's and the banks'.
+abbrev pub Of : ℕ → Type 0
+Of w = (w ≡ 1) ⊎ ((4096 ≤ w) × (w < 12288))
+
 -- `s` has the records of `m`, and the maps of the volumes that are in it.
 abbrev pub Agree : Image → Image → Type 0
-Agree m s = ((w : ℕ) → w < 65536 → s w ≡ m w)
+Agree m s = ((w : ℕ) → w < 65536 → Of w → s w ≡ m w)
   × ((v : ℕ) → v < 128 → there m v ≡ true → (c : ℕ) → c < 65536 → raw s v c ≡ raw m v c)
 
 pub agree_there : (m s : Image) (v : ℕ) → Agree m s → v < 128 → there s v ≡ there m v
-agree_there m s v a lt = ap (λ x. eqb x 7308626878879135346) (a.0 (4096 + v * 64) omega)
+agree_there m s v a lt = ap (λ x. eqb x 7308626878879135346) (a.0 (4096 + v * 64) omega (inr (omega, omega)))
 
 pub agree_size : (m s : Image) (v : ℕ) → Agree m s → v < 128 → size_of s v ≡ size_of m v
-agree_size m s v a lt = a.0 (4096 + v * 64 + 1) omega
+agree_size m s v a lt = a.0 (4096 + v * 64 + 1) omega (inr (omega, omega))
 
 pub name_eq : (a b : Name) → a.lo ≡ b.lo → a.hi ≡ b.hi → a ≡ b
 name_eq a b elo ehi =
     ap (λ x. record { lo = x; hi = a.hi }) elo ∙ ap (λ y. record { lo = b.lo; hi = y }) ehi
 
 pub agree_name : (m s : Image) (v : ℕ) → Agree m s → v < 128 → name_of s v ≡ name_of m v
-agree_name m s v a lt = name_eq (name_of s v) (name_of m v) (a.0 (4096 + v * 64 + 2) omega) (a.0 (4096 + v * 64 + 3) omega)
+agree_name m s v a lt = name_eq (name_of s v) (name_of m v) (a.0 (4096 + v * 64 + 2) omega (inr (omega, omega))) (a.0 (4096 + v * 64 + 3) omega (inr (omega, omega)))
 
 pub agree_entry : (m s : Image) (v c : ℕ) → Agree m s → v < 128 → c < 65536 → entry s v c ≡ entry m v c
 agree_entry m s v c a lt lc = elim (bool_cases (there m v)) [
   | inl is ↦ entry_there s v c (agree_there m s v a lt ∙ is) ∙ a.1 v lt is c lc ∙ sym (entry_there m v c is)
   | inr is ↦ entry_gone s v c (agree_there m s v a lt ∙ is) ∙ sym (entry_gone m v c is) ]
+
+-- Where the first word is what it was, it is still an area.
+pub area_same : (m s : Image) → s 0 ≡ m 0 → IsArea m → IsArea s
+unfolding IsArea
+area_same m s zeroth is = subst (λ x. (x ≡ 8315172638107334258) ⊎ (x ≡ 3616497589117089394)) (sym zeroth) is
 
 -- How many entries of a volume that is there lead to chunk `p`.
 abbrev pub part : Image → ℕ → ℕ → ℕ
@@ -97,11 +107,10 @@ unfolding total
 agree_total m s p a =
     sum_ext (part s p) (part m p) 128 (λ v lt. part_same m s v v p (agree_there m s v a lt) (a.1 v lt))
 
-pub agree_well : (m s : Image) → Agree m s → WellFormed m → WellFormed s
-agree_well m s a well =
-    let zeroth : s 0 ≡ m 0 = a.0 0 omega in
-    let first : s 1 ≡ m 1 = a.0 1 omega in
-    ( zeroth ∙ well.0, subst (λ n. n ≤ 16777216) (sym first) well.1,
+pub agree_well : (m s : Image) → Agree m s → IsArea s → WellFormed m → WellFormed s
+agree_well m s a is well =
+    let first : s 1 ≡ m 1 = a.0 1 omega (inl refl) in
+    ( is, subst (λ n. n ≤ 16777216) (sym first) well.1,
       λ v lt is.
         let was = sym (agree_there m s v a lt) ∙ is in
         let had = well.2 v lt was in
@@ -110,7 +119,7 @@ agree_well m s a well =
 
 pub agree_counted : (m s : Image) (refs : List ℕ) → Agree m s → Counted m refs → Counted s refs
 agree_counted m s refs a counted =
-    (a.0 1 omega ∙ counted.0, λ p lt. counted.1 p lt ∙ sym (agree_total m s p a))
+    (a.0 1 omega (inl refl) ∙ counted.0, λ p lt. counted.1 p lt ∙ sym (agree_total m s p a))
 
 -- Each chunk that is in use is as it was, too.
 abbrev pub Steady : Image → Image → Type 0
@@ -189,7 +198,7 @@ entry_most m v c p well lt lc is = elim (bool_cases (there m v)) [
 -- What a write to a chunk that is free, or to the map of a volume that is not there, leaves alone.
 pub off_chunk : (m s : Image) (p : ℕ) → total m p 128 ≡ 0 → Off m s (132096 + p * 512) 512 → Agree m s × Steady m s
 off_chunk m s p none off =
-    ( ( (λ w lt. off w (inl omega)), λ v lt _ c lc. off (65536 + v * 65536 + c) (inl omega) ),
+    ( ( (λ w lt _. off w (inl omega)), λ v lt _ c lc. off (65536 + v * 65536 + c) (inl omega) ),
       λ v c q lt lc is o lo.
         let ne : q ≢ p = λ e. free_none m p v c none lt lc (is ∙ ap (λ x. x + 1) e) in
         off (8454144 + q * 32768 + o) (grind only (ne, lo)) )
@@ -197,7 +206,7 @@ off_chunk m s p none off =
 pub off_map : (m s : Image) (v : ℕ) → v < 128 → there m v ≡ false → Off m s (1024 + v * 1024) 1024
     → Agree m s × Steady m s
 off_map m s v lv gone off =
-    ( ( (λ w lt. off w (inl omega)),
+    ( ( (λ w lt _. off w (inl omega)),
         λ u lt is c lc.
           let ne : u ≢ v = λ e. absurd (grind only (ap (there m) e, is, gone)) in
           off (65536 + u * 65536 + c) (grind only (ne, lc)) ),

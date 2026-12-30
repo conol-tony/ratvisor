@@ -443,13 +443,13 @@ unsafe extern "C" {
 
     /// Puts a value in a shared word and gives the one that was there; and turns bits of one on.
     pub safe fn hw_word_swap(hw: &mut Hw, index: u64, value: u64) -> u64
-        requires { index < 100680 }
+        requires { index < 121224 }
         ensures { hw.new ≡ hw.old }
         spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
 
     /// Takes what a word has, and leaves 0, in one step.
     pub safe fn hw_word_take(hw: &mut Hw, index: u64) -> u64
-        requires { index < 100680 }
+        requires { index < 121224 }
         ensures {
             hw.new ≡ record hw.old {
                 taken = specs.put1 hw.old.taken index result; takes = specs.put1 hw.old.takes index (hw.old.takes index + 1)
@@ -458,7 +458,7 @@ unsafe extern "C" {
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
 
     pub safe fn hw_word_or(hw: &mut Hw, index: u64, bits: u64)
-        requires { index < 100680 }
+        requires { index < 121224 }
         ensures { specs.Told hw.old hw.new index bits }
         spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
 
@@ -488,6 +488,27 @@ unsafe extern "C" {
         ensures { specs.Refreshed hw.old hw.new }
         ensures whose { (hw.new.loaded ≡ slot) × (hw.new.context ≡ hw.old.contexts slot) }
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
+
+    /// Gives what is kept for the virtual processor `slot` of what no VMCS holds: 13 words as `hw_slot_save` has them, from
+    /// CR2 on, and 512 of vector state, with zeros past its end. Not XCR0, which is the host's there. It is what was last
+    /// kept or put there, whatever the processor has now; so the place is not the one that is loaded. And it holds no machine:
+    /// what is in it is a parked virtual processor's, which nobody runs.
+    pub safe fn hw_slot_out(hw: &Hw, slot: u64, words: &mut [u64; 525])
+        requires { (slot < 16) × (hw.now.loaded ≢ slot) × (hw.now.share.order slot ≡ 0) }
+        ensures { (n : ℕ) → n < 525 → specs.get_or words.new n 0 ≡ specs.context_word (hw.now.contexts slot) n }
+        spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
+
+    /// Puts such words there instead, for a virtual processor whose XCR0 is `on`. Nothing is loaded: `hw_slot_load` does that,
+    /// and so nothing may be in them that makes it fault, nor that this processor would not keep (`SlotFits`). The place is not the
+    /// one that is loaded, and holds no machine.
+    pub safe fn hw_slot_in(hw: &mut Hw, config: &Config, slot: u64, on: u64, words: &[u64; 525])
+        requires {
+            (slot < 16) × (specs.xcr0_ok on config.now.xcr0_may ≡ true) × specs.SlotFits hw.old words.now on × (hw.old.loaded ≢ slot)
+              × (hw.old.share.order slot ≡ 0)
+        }
+        ensures { hw.new ≡ record hw.old { contexts = specs.put1 hw.old.contexts slot (hw.new.contexts slot) } }
+        ensures words { (n : ℕ) → n < 525 → specs.context_word (hw.new.contexts slot) n ≡ specs.get_or words.now n 0 }
+        spec { λ run. limited_to (λ _ _ _ _ _ _. no_effects) this-clauses run };
 
     /// Clears what this processor has of the guest before, outside the VMCS, for a virtual machine
     /// that has never run: the vector state, the debug registers and the MSRs of SYSCALL. And puts
@@ -552,18 +573,18 @@ unsafe extern "C" {
 
     /// Words that the processors share. Nothing is promised of what is there.
     pub safe fn hw_word_put(hw: &Hw, index: u64, value: u64)
-        requires { index < 100680 }
+        requires { index < 121224 }
         spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
 
     /// The same as `hw_word_put`, of a word in which something waits for another processor: with this name it is also
     /// written down, for the contracts only.
     pub safe fn hw_word_tell(hw: &mut Hw, index: u64, value: u64)
-        requires { index < 100680 }
+        requires { index < 121224 }
         ensures { specs.Told hw.old hw.new index value }
         spec { λ run. limited_to (λ _ _ _ _. no_effects) this-clauses run };
 
     pub safe fn hw_word_get(hw: &Hw, index: u64) -> u64
-        requires { index < 100680 }
+        requires { index < 121224 }
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
 
     /// 128 rings of bytes that the processors share, each of the latest 32768: adds a byte, says
@@ -667,6 +688,11 @@ unsafe extern "C" {
     /// device, not part of the machine's state here.
     pub safe fn hw_nic_there(hw: &Hw) -> bool
         spec { λ run. limited_to (λ _ _. no_effects) this-clauses run };
+    /// Which card that is: its PCI vendor in bits 0 to 15 and its device in 16 to 31, as the stub read them of the card that it
+    /// took; or 0 if ratvisor drives none itself. It says nothing of whether the card works, nor what it may be used for.
+    pub safe fn hw_nic_profile(hw: &Hw) -> u64
+        ensures { result < 2 ^ 32 }
+        spec { λ run. limited_to (λ _ _. no_effects) this-clauses run };
     pub safe fn hw_nic_get(hw: &Hw, register: u64) -> u64
         requires { register < 0x10000 }
         spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run };
@@ -758,14 +784,14 @@ unsafe extern "C" {
     /// else: a byte at `at`; `len` bytes of a file from `from` at `at` (zeros past its end); and
     /// zeros in all of it. No contract speaks of what a machine's memory holds.
     pub safe fn hw_vm_byte(hw: &mut Hw, layout: &Layout, base: u64, size: u64, at: u64, value: u8)
-        requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.Touches hw.old base size × (at < size) }
+        requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × ((place : ℕ) × specs.HeldAt hw.old.share place base size) × (at < size) }
         ensures { hw.new ≡ hw.old }
         spec { λ run. limited_to (λ _ _ _ _ _ _ _. no_effects) this-clauses run };
 
     pub safe fn hw_vm_file(hw: &mut Hw, layout: &Layout, base: u64, size: u64, at: u64, file: u64, from: u64, len: u64)
         requires {
             specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × (at + len ≤ size) × (file < 3)
-              × specs.Mine hw.old base size
+              × ((place : ℕ) × specs.HeldAt hw.old.share place base size)
         }
         ensures { hw.new ≡ hw.old }
         spec { λ run. limited_to (λ _ _ _ _ _ _ _ _ _. no_effects) this-clauses run };
@@ -784,6 +810,26 @@ unsafe extern "C" {
         }
         ensures { hw.new ≡ specs.with_share hw.old (specs.settled hw.old.share vm 0 0) }
         spec { λ run. limited_to (λ _ _ _ _ _ _. no_effects) this-clauses run };
+
+    /// Copies `len` words between the memory of machine `vm`, which no processor can hold, and ratvisor's own: to the machine
+    /// if `to_vm`. What is assumed here, and nowhere else: nothing writes such a memory but what the shell's processor does
+    /// itself. No processor runs the machine, and no drive or card is told of a machine's memory at all.
+    pub safe fn hw_vm_window(hw: &mut Hw, layout: &Layout, vm: u64, base: u64, size: u64, at: u64, words: &mut [u64; 4096], len: u64, to_vm: bool)
+        requires {
+            specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × (vm < 64) × specs.Shells hw.old
+              × specs.Quiet hw.old.share vm × (hw.old.share.at vm ≡ base) × (hw.old.share.long vm ≡ size)
+              × (1 ≤ len) × (len ≤ 4096) × (at % 8 ≡ 0) × (at + 8 * len ≤ size)
+        }
+        ensures out { to_vm ≡ false → (hw.new ≡ hw.old) × specs.Window hw.old base size at words.new len }
+        ensures rest { (i : ℕ) → len ≤ i → specs.get_or words.new i 0 ≡ specs.get_or words.old i 0 }
+        ensures into {
+            to_vm ≡ true
+              → (hw.new ≡ specs.with_window hw.old (base + at) (8 * len)) × (words.new ≡ words.old)
+                  × specs.Window hw.new base size at words.old len
+                  × ((x : ℕ) → (x + 8 ≤ base + at) ⊎ (base + at + 8 * len ≤ x)
+                       → hw.new.still base (specs.stamp hw.new base size) x ≡ hw.old.still base (specs.stamp hw.old base size) x)
+        }
+        spec { λ run. limited_to (λ _ _ _ _ _ _ _ _ _ _. no_effects) this-clauses run };
 
     /// Enters the guest, with VMLAUNCH if `launched` is 0 and with VMRESUME if it is 1, and
     /// comes back at the guest's next exit with 0. The guest's registers are loaded from `regs`

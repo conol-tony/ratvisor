@@ -1,0 +1,242 @@
+-- **A save, from its first turn to the one that publishes it**: what the header says of the state is right in all of its four parts, and every byte of the memory in it is what the
+-- machine had there while none of its processors could run.
+
+from RattleGenerated.Prelude use ThisTarget, false, true, ◌≢◌
+mod Saved ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.rv_area.specs use Finds, Medium, Token
+from Rattle.rv_area.types use Volumes
+from Rattle.rv_hw.specs use Machine
+from Rattle.rv_shell.crate.proofs.Turns use Between, between_at
+from Rattle.rv_shell.specs use Blank, Cancelled, CutSaved, Gave, HeadRight, ImageAsked, ImageReady, SameSave, SaveTaken, SaveTurn, Saves, SumsAll, SumsTo, SuspendedBy, TaskLeft, at_phase, next_phase, owner_of
+from Rattle.rv_shell.types use Image as JobImage, Job, Plan, Shell, Task, Vms
+from native.List use get_or, take
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- **What a key leaves of a job is what the theorems of many turns allow between two of them**: so none forgets that it was refused, or is made one of another image.
+pub left_between : (b c : Shell) → TaskLeft b c → c.job.kind ≢ 0 → (owner_of c.vms c.job.target ≡ c.job.target_owner → owner_of b.vms b.job.target ≡ b.job.target_owner) → Between b c
+left_between b c left goes own = elim left [
+  | inl cut ↦ elim cut [
+    | inl none ↦ absurd (goes none)
+    | inr its ↦ elim its.1 [
+      | inl same ↦ (inl same.0, its.0, own, (λ none. sym same.1 ∙ none))
+      | inr power ↦ ((elim power.2 [ | inl back ↦ inr back | inr stays ↦ inl stays.0 ]), its.0, own, (λ none. absurd (power.1 none))) ] ]
+  | inr back ↦
+      let why : c.task.why ≡ b.task.why = ap (λ (t : Task). t.why) back.2 in
+      (inr back.1, back.2 ∙ ap (λ (w : ℕ). record b.task { looked = c.task.looked; why = w }) (sym why), own, (λ none. sym why ∙ none)) ]
+
+-- The same machine's state, of the same image and the same cut.
+abbrev pub SameCut : Task → Task → Type 0
+SameCut old new = (new.plan ≡ old.plan) × (new.image.id ≡ old.image.id) × (new.fork ≡ record old.fork { at = new.fork.at })
+
+-- Byte `at` of the memory was copied in turn `k`, which was one of this very job.
+abbrev pub CopiedIn : (start end : ℕ → Shell) (before after : ℕ → Volumes Token Medium) (was : ℕ → Machine) → Shell → ℕ → ℕ → Type 0
+CopiedIn start end before after was a at k = ((start k).job.phase ≡ 5) × ((start k).job.done ≤ at) × (at < (start k).job.done + 131072) × SameCut (start k).task a.task
+  × CutSaved (was k) (start k).job (start k).task (end k).task (before k) (after k)
+
+-- What holds before each turn, as long as the job isn't taken back.
+abbrev Before : (ℕ → ℕ) → (start end : ℕ → Shell) (before after : ℕ → Volumes Token Medium) (was : ℕ → Machine) → ℕ → Shell → Type 0
+Before s start end before after was n a = (a.job.kind ≡ 1) × (1 ≤ at_phase a.job → at_phase a.job ≤ 10
+  → (a.job.cancel ≡ 0) × (a.job.generation ≡ (start 0).job.generation) × (a.task.plan ≡ (start 0).task.plan) × Saves s a.job a.task
+    × (at_phase a.job ≤ 6 → (at : ℕ) → at < a.job.done → (k : ℕ) × (k < n) × CopiedIn start end before after was a at k))
+
+begun_knows : (s : ℕ → ℕ) (job : Job) (task : Task) → job.phase ≡ 1 → job.done ≡ 0 → task.image.at ≡ 0 → Saves s job task
+unfolding Saves
+begun_knows s job task one none at =
+    let here : at_phase job ≡ 1 = grind only (one) in
+    (λ _. ((λ _ _. (at, none)), (λ _. ((λ five. absurd (omega (one, five))), (λ high _. absurd (omega (here, high)))))))
+
+-- Neither when its drive was looked for nor why it was refused is anything that it knows of the state.
+looked_saves : (s : ℕ → ℕ) (job : Job) (t : Task) (l w : ℕ) → Saves s job t → Saves s job (record t { looked = l; why = w })
+unfolding Saves
+looked_saves s job t l w is = is
+
+low_phases : (p : ℕ) → next_phase 1 p ≤ 6 → 1 ≤ next_phase 1 p → p ≤ 5
+low_phases p low some = grind
+
+-- A phase that comes after another is no blocked one.
+on_time : (p : ℕ) → next_phase 1 p ≢ 12
+on_time p is = grind
+
+none_at : (s : ℕ → ℕ) (job : Job) (task : Task) → job.kind ≡ 1 → Saves s job task → at_phase job ≡ 1 → job.done ≡ 0
+unfolding Saves
+none_at s job task one is first = ((is one).0 (omega (first)) (omega (first))).1
+
+one_more : (s : ℕ → ℕ) (start end : ℕ → Shell) (before after : ℕ → Volumes Token Medium) (was : ℕ → Machine) (n : ℕ)
+    → (start 0).job.generation ≢ 18446744073709551615 → (start (suc n)).job.kind ≡ 1
+    → ((start n).job.phase ≡ 5 → Gave (after n) s (start n).task.image.at (start n).task.fork.count (start n).job.done (start n).task.fork.size)
+    → Before s start end before after was n (start n) → SaveTurn (start n) (before n) (end n) (after n) (was n) → Between (end n) (start (suc n))
+    → Before s start end before after was (suc n) (start (suc n))
+unfolding SaveTurn
+one_more s start end before after was n last kind gave is turn between =
+    let a = start n in
+    let b = end n in
+    let c = start (suc n) in
+    ( kind, (λ some low.
+        let same : c.job ≡ b.job = between_at b c between low in
+        let at_ : at_phase c.job ≡ at_phase b.job = ap (λ (j : Job). at_phase j) same in
+        let step = turn.3 (omega (at_, some)) (omega (at_, low)) in
+        let from_ : (1 ≤ at_phase a.job) × (at_phase a.job ≤ 10) = elim step.2 [
+          | inl stays ↦ (omega (at_, stays, some), omega (at_, stays, low))
+          | inr up ↦ (let here : at_phase a.job ≡ a.job.phase = grind only (up.1) in (omega (here, up.0), omega (here, up.1))) ] in
+        let had = is.1 from_.0 from_.1 in
+        let knows : Saves s b.job b.task = turn.0 s had.0 (omega (had.1, last)) gave had.3 in
+        let task : c.task ≡ record b.task { looked = c.task.looked; why = c.task.why } = between.1 in
+        let plan : c.task.plan ≡ a.task.plan = ap (λ (t : Task). t.plan) task ∙ turn.2.0 in
+        ( ap (λ (j : Job). j.cancel) same ∙ step.0 ∙ had.0, ap (λ (j : Job). j.generation) same ∙ step.1 ∙ had.1, plan ∙ had.2,
+          subst (λ (j : Job). Saves s j c.task) (sym same) (subst (λ (t : Task). Saves s b.job t) (sym task) (looked_saves s b.job b.task c.task.looked c.task.why knows)),
+          (λ six at under.
+            let done : c.job.done ≡ b.job.done = ap (λ (j : Job). j.done) same in
+            let before_ : at_phase a.job ≤ 6 = elim step.2 [
+              | inl stays ↦ omega (at_, stays, six)
+              | inr up ↦
+                  let here : at_phase a.job ≡ a.job.phase = grind only (up.1) in
+                  let there : at_phase b.job ≡ next_phase 1 a.job.phase = grind only (up.2, on_time a.job.phase) in
+                  omega (here, low_phases a.job.phase (omega (there, at_, six)) (omega (there, at_, some))) ] in
+            let settled : at_phase a.job ≢ 1 → SameCut a.task c.task = λ far.
+                let s_ = turn.2.1 far in
+                (plan, ap (λ (t : Task). t.image.id) task ∙ s_.0, ap (λ (t : Task). t.fork) task ∙ s_.1 ∙ ap (λ x. record a.task.fork { at = x }) (sym (ap (λ (t : Task). t.fork.at) task))) in
+            let old_ : at < a.job.done → (k : ℕ) × (k < suc n) × CopiedIn start end before after was c at k = λ lt.
+                let w = had.4 before_ at lt in
+                let far : at_phase a.job ≢ 1 = λ first. omega (lt, none_at s a.job a.task is.0 had.3 first) in
+                let cut = settled far in
+                (w.0, omega (w.1), (w.2.0, w.2.1, w.2.2, (cut.0 ∙ w.2.3.0, cut.1 ∙ w.2.3.1, cut.2 ∙ ap (λ f. record f { at = c.task.fork.at }) w.2.3.2), w.2.4)) in
+            elim (turn.4 (omega (at_, some)) (omega (at_, six))) [
+            | inl stays ↦ old_ (omega (under, done, stays))
+            | inr more ↦
+                let half : (at < a.job.done) ⊎ (a.job.done ≤ at) = omega in
+                elim half [
+                | inl lt ↦ old_ lt
+                | inr ge ↦
+                    let far : at_phase a.job ≢ 1 = (let here : at_phase a.job ≡ 5 = grind only (more.0) in omega (here)) in
+                    (n, omega, (more.0, ge, omega (under, done, more.1), settled far, more.2)) ] ]) )) )
+
+all_turns : (s : ℕ → ℕ) (start end : ℕ → Shell) (before after : ℕ → Volumes Token Medium) (was : ℕ → Machine) (n : ℕ)
+    → (start 0).job.phase ≡ 1 → (start 0).job.done ≡ 0 → (start 0).job.cancel ≡ 0 → (start 0).job.generation ≢ 18446744073709551615 → (start 0).task.image.at ≡ 0
+    → ((i : ℕ) → i ≤ n → (start i).job.kind ≡ 1)
+    → ((i : ℕ) → i < n → (start i).job.phase ≡ 5 → Gave (after i) s (start i).task.image.at (start i).task.fork.count (start i).job.done (start i).task.fork.size)
+    → ((i : ℕ) → i < n → SaveTurn (start i) (before i) (end i) (after i) (was i)) → ((i : ℕ) → i < n → Between (end i) (start (suc i)))
+    → Before s start end before after was n (start n)
+all_turns s start end before after was zero one none early last at kinds gave turns between =
+    (kinds 0 omega, (λ _ _. (early, refl, refl, begun_knows s (start 0).job (start 0).task one none at, (λ _ x under. absurd (omega (none, under))))))
+all_turns s start end before after was (suc n) one none early last at kinds gave turns between =
+    let had = all_turns s start end before after was n one none early last at (λ i low. kinds i (omega (low))) (λ i low. gave i (omega (low))) (λ i low. turns i (omega (low))) (λ i low. between i (omega (low))) in
+    one_more s start end before after was n last (kinds (suc n) omega) (gave n omega) had (turns n omega) (between n omega)
+
+published : (s : ℕ → ℕ) (job : Job) (task : Task) → job.kind ≡ 1 → job.phase ≡ 6 → Blank s task.fork.count → Saves s job task → SumsAll s task.image.crcs task.fork.size × (job.done ≡ task.fork.size)
+unfolding Saves
+published s job task one six blank is =
+    let here : at_phase job ≡ 6 = grind only (six) in
+    ((is one).1 blank).1 (omega (here)) (omega (here))
+
+-- ---- From the turn that asked the drive to publish to the one that hears that it did.
+
+-- The turn before one of phases 1 to 10 was in one of them, and in the same or the one before.
+turn_back : (a b c : Shell) (d e : Volumes Token Medium) (m : Machine) → SaveTurn a d b e m → Between b c → 1 ≤ at_phase c.job → at_phase c.job ≤ 10
+    → (1 ≤ at_phase a.job) × (at_phase a.job ≤ 10) × ((at_phase c.job ≡ at_phase a.job) ⊎ (at_phase c.job ≡ next_phase 1 (at_phase a.job))) × (at_phase a.job ≢ 1 → SameCut a.task c.task)
+unfolding SaveTurn
+turn_back a b c d e m turn between some low =
+    let same : c.job ≡ b.job = between_at b c between low in
+    let at_ : at_phase c.job ≡ at_phase b.job = ap (λ (j : Job). at_phase j) same in
+    let step = turn.3 (omega (at_, some)) (omega (at_, low)) in
+    let task : c.task ≡ record b.task { looked = c.task.looked; why = c.task.why } = between.1 in
+    let cut : at_phase a.job ≢ 1 → SameCut a.task c.task = λ far.
+        let s_ = turn.2.1 far in
+        (ap (λ (t : Task). t.plan) task ∙ turn.2.0, ap (λ (t : Task). t.image.id) task ∙ s_.0,
+          ap (λ (t : Task). t.fork) task ∙ s_.1 ∙ ap (λ x. record a.task.fork { at = x }) (sym (ap (λ (t : Task). t.fork.at) task))) in
+    elim step.2 [
+    | inl stays ↦ (omega (at_, stays, some), omega (at_, stays, low), inl (at_ ∙ stays), cut)
+    | inr up ↦
+        let here : at_phase a.job ≡ a.job.phase = grind only (up.1) in
+        let there : at_phase b.job ≡ next_phase 1 a.job.phase = grind only (up.2, on_time a.job.phase) in
+        (omega (here, up.0), omega (here, up.1), inr (at_ ∙ there ∙ ap (λ p. next_phase 1 p) (sym here)), cut) ]
+
+phase_on : (p : ℕ) → 6 ≤ p → 1 ≤ next_phase 1 p → 6 ≤ next_phase 1 p
+phase_on p high some = grind
+
+cut_on : (x y z : Task) → SameCut x y → SameCut y z → SameCut x z
+cut_on x y z one two = (two.0 ∙ one.0, two.1 ∙ one.1, two.2 ∙ ap (λ f. record f { at = z.fork.at }) one.2)
+
+-- **So all of the turns from the one to the other are of that phase, of the same image and the same cut.**
+all_publish : (start end : ℕ → Shell) (before after : ℕ → Volumes Token Medium) (was : ℕ → Machine) (k n : ℕ)
+    → ((i : ℕ) → i < n → SaveTurn (start i) (before i) (end i) (after i) (was i)) → ((i : ℕ) → i < n → Between (end i) (start (suc i)))
+    → at_phase (start k).job ≡ 6 → k ≤ n → 1 ≤ at_phase (start n).job → at_phase (start n).job ≤ 10 → (6 ≤ at_phase (start n).job) × SameCut (start k).task (start n).task
+all_publish start end before after was k zero turns between at le some low =
+    let is : k ≡ 0 = omega (le) in
+    subst (λ i. (6 ≤ at_phase (start 0).job) × SameCut (start i).task (start 0).task) (sym is)
+      (omega (subst (λ i. at_phase (start i).job ≡ 6) is at), (refl, refl, refl))
+all_publish start end before after was k (suc n) turns between at le some low =
+    let which : (k ≡ suc n) ⊎ (k ≤ n) = omega (le) in
+    elim which [
+    | inl is ↦
+        subst (λ i. (6 ≤ at_phase (start (suc n)).job) × SameCut (start i).task (start (suc n)).task) (sym is)
+          (omega (subst (λ i. at_phase (start i).job ≡ 6) is at), (refl, refl, refl))
+    | inr under ↦
+        let back = turn_back (start n) (end n) (start (suc n)) (before n) (after n) (was n) (turns n omega) (between n omega) some low in
+        let had = all_publish start end before after was k n (λ i lt. turns i (omega (lt))) (λ i lt. between i (omega (lt))) at under back.0 back.1 in
+        ( elim back.2 [
+          | inl stays ↦ omega (stays, had.0)
+          | inr up ↦ (let on = phase_on (at_phase (start n).job) had.0 (omega (up, some)) in omega (up, on)) ],
+          cut_on (start k).task (start n).task (start (suc n)).task had.1 (back.3 (omega (had.0)))) ]
+
+still_one : (b c : Shell) → Between b c → c.job.kind ≡ 1 → b.job.kind ≡ 1
+still_one b c between one = elim between.0 [ | inl same ↦ sym (ap (λ (j : Job). j.kind) same) ∙ one | inr cut ↦ sym cut.2 ∙ one ]
+
+-- The turn `k` asked the drive to publish the image, which it hadn't before, and `bank` is what it has.
+abbrev pub AskedIn : (start : ℕ → Shell) (before after : ℕ → Volumes Token Medium) → List ℕ → ℕ → Type 0
+AskedIn start before after bank k = ((start k).job.phase ≡ 6) × ((before k).mounted ≡ true)
+  × (SuspendedBy (before k).work.old.graph ((start k).task.plan.slot % 64) (start k).task.image.id → ⊥) × Finds (after k) bank
+
+-- **The machine is published as suspended only by an image whose header has the checksums of all that is in the state**, of the profile, the 64 records, the devices with who the
+-- machine is, and all of the memory (`SumsAll`); **and each byte of that memory was given to the drive in an earlier turn of this very job, of the same image and the same cut,
+-- as it was in the machine while none of its processors could run** (`CopiedIn`).
+-- **And that header says of the image what the inventory says, and what the machine is that is suspended**, to its volumes, its size and its processors (`HeadRight`): of the
+-- turn in which it was written, which is this one, or, if the drive had taken it then and nobody heard of it, an earlier one of the same image and the same cut.
+-- What the last turn itself did is `SaveTaken`: that header is then at the start of the state, or the machine was suspended before and nothing is changed.
+-- `s` is what the state has. That such a drive came back with what it was asked for in one of these turns (`came`), that the drive has there what each turn gave it, and still has it (`gave`), and zeros where no turn writes (`blank`), is what is said of the drive.
+pub saved_whole : (s : ℕ → ℕ) (start end : ℕ → Shell) (before after : ℕ → Volumes Token Medium) (was : ℕ → Machine) (n : ℕ)
+    → (start 0).job.phase ≡ 1 → (start 0).job.done ≡ 0 → (start 0).job.cancel ≡ 0 → (start 0).job.generation ≢ 18446744073709551615 → (start 0).task.image.at ≡ 0
+    → ((i : ℕ) → i ≤ n → (start i).job.kind ≡ 1)
+    → ((i : ℕ) → i < n → (start i).job.phase ≡ 5 → Gave (after i) s (start i).task.image.at (start i).task.fork.count (start i).job.done (start i).task.fork.size)
+    → Blank s (start n).task.fork.count
+    → ((i : ℕ) → i ≤ n → SaveTurn (start i) (before i) (end i) (after i) (was i)) → ((i : ℕ) → i < n → Between (end i) (start (suc i)))
+    → (start n).job.phase ≡ 6 → (end n).job.phase ≡ 7 → (end n).task.why ≡ 0
+    → (SuspendedBy (before n).work.old.graph ((start n).task.plan.slot % 64) (start n).task.image.id → (k : ℕ) × (k < n) × AskedIn start before after (before n).work.old.graph k)
+    → SuspendedBy (after n).work.old.graph ((start 0).task.plan.slot % 64) (start n).task.image.id × SaveTaken (before n) (after n) (start n).task
+      × ((k : ℕ) × (k ≤ n) × ((start k).job.phase ≡ 6) × SameCut (start k).task (start n).task × SumsAll s (start k).task.image.crcs (start n).task.fork.size
+          × ((h : List ℕ) × HeadRight h (before k) (after n).work.old.graph (start k).task))
+      × SumsAll s (start n).task.image.crcs (start n).task.fork.size
+      × ((at : ℕ) → at < (start n).task.fork.size → (k : ℕ) × (k < n) × CopiedIn start end before after was (start n) at k)
+unfolding SaveTurn SaveTaken ImageReady ImageAsked
+saved_whole s start end before after was n one none early last at kinds gave blank turns between six seven why came =
+    let had = all_turns s start end before after was n one none early last at kinds gave (λ i low. turns i (omega (low))) between in
+    let a = start n in
+    let here : at_phase a.job ≡ 6 = grind only (six) in
+    let is = had.1 (omega (here)) (omega (here)) in
+    let sums = published s a.job a.task had.0 six blank is.3 in
+    let its = (turns n omega).5 six seven why in
+    let ready : (k : ℕ) × (k ≤ n) × ((start k).job.phase ≡ 6) × SameCut (start k).task a.task × SumsAll s (start k).task.image.crcs a.task.fork.size
+          × ((h : List ℕ) × HeadRight h (before k) (after n).work.old.graph (start k).task) = elim its.1 [
+        | inl already ↦
+            let from_ = came (subst (λ g. SuspendedBy g (a.task.plan.slot % 64) a.task.image.id) already.2 its.0) in
+            let k = from_.0 in
+            let there : at_phase (start k).job ≡ 6 = grind only (from_.2.0) in
+            let cut = (all_publish start end before after was k n (λ i low. turns i (omega (low))) between there (omega (from_.1)) (omega (here)) (omega (here))).1 in
+            let then_ = all_turns s start end before after was k one none early last at (λ i low. kinds i (omega (low, from_.1))) (λ i low. gave i (omega (low, from_.1)))
+                (λ i low. turns i (omega (low, from_.1))) (λ i low. between i (omega (low, from_.1))) in
+            let fork : a.task.fork ≡ record (start k).task.fork { at = a.task.fork.at } = cut.2 in
+            let sum = published s (start k).job (start k).task then_.0 from_.2.0 (subst (λ c. Blank s c) (ap (λ (f : Rattle.rv_vm.types.Fork). f.count) fork) blank) (then_.1 (omega (there)) (omega (there))).3 in
+            let runs : (end k).job.kind ≡ 1 = still_one (end k) (start (suc k)) (between k from_.1) (kinds (suc k) (omega (from_.1))) in
+            let now_ : SuspendedBy (before n).work.old.graph ((start k).task.plan.slot % 64) (start k).task.image.id =
+                subst (λ i. SuspendedBy (before n).work.old.graph ((start k).task.plan.slot % 64) i) cut.1
+                  (subst (λ (p : Plan). SuspendedBy (before n).work.old.graph (p.slot % 64) a.task.image.id) cut.0
+                    (subst (λ g. SuspendedBy g (a.task.plan.slot % 64) a.task.image.id) already.2 its.0)) in
+            let head = (turns k (omega (from_.1))).6 from_.2.0 runs from_.2.1 from_.2.2 (before n).work.old.graph from_.2.3 now_ in
+            (k, omega (from_.1), from_.2.0, cut, subst (λ z. SumsAll s (start k).task.image.crcs z) (sym (ap (λ (f : Rattle.rv_vm.types.Fork). f.size) fork)) sum.0,
+              (head.0, subst (λ g. HeadRight head.0 (before k) g (start k).task) (sym already.2) head.1))
+        | inr new_ ↦ (n, omega, six, (refl, refl, refl), sums.0, (take 512 new_.0.work.old.words, new_.3)) ] in
+    ( subst (λ (p : ℕ). SuspendedBy (after n).work.old.graph (p % 64) a.task.image.id) (ap (λ (p : Plan). p.slot) is.2) its.0, its.1, ready, sums.0,
+      (λ x under. is.4 (omega (here)) x (omega (under, sums.1))) )

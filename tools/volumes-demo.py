@@ -73,6 +73,8 @@ class Shell:
         start = time.time()
         self.until(re.escape(PROMPT + line) + r"\r*\n", 20)
         said = self.until(r"\n\r?" + PROMPT, seconds) if line != "system reboot" else ""
+        if re.search(r"job \d+ has begun", said):     # what became of a job comes above another prompt
+            said += "\n" + self.until(r"\n\r?" + PROMPT, seconds)
         answer = [part.strip() for part in re.split(r"[\r\n]+", said)]
         return "\n".join(a for a in answer if a and a != PROMPT.strip()), time.time() - start
 
@@ -182,7 +184,7 @@ def linux(shell, report, ask):
     there("app", "sudo sha256sum /boot/vmlinuz*", None)
     leave()
     ask("stor delete ubuntu", "a machine's disk is not deleted", r"^not deleted")
-    ask("vm clone app copy", "the machine is cloned while it runs", r"^created vm 1 copy with volume 1 copy$")
+    ask("vm clone app copy cold", "the machine's disk is cloned while it runs", r"^created vm 1 copy with volume 1 copy$")
     ask("stor list", "each has its own", r"volume 0 ubuntu: .*vm app\nvolume 1 copy: .*vm copy")
     ask("vm start copy", "the clone starts", r"^started vm copy")
     login("copy")
@@ -241,7 +243,7 @@ def volumes(shell, report, ask, greet):
     ask("stor create beta 64", "a name that is taken is refused", r"^not created: a volume with that name already exists$")
     ask("stor create 1 64", "a number where a new name is required is refused", r"^a name must begin with a lowercase letter, not a number$")
     ask("stor write alpha 2097152 past the end", "a sector past the end is refused", r"no such sector")
-    ask("stor format", "volumes are not lost by `stor format`", r"^no: the partition is not empty")
+    ask("stor format", "volumes are not lost by `stor format`", r"^not done: the partition has an inventory$")
     before = ask("stor list", "both are there, and only what the clone wrote took room", r"volume 0 alpha: 1024 MiB\nvolume 1 beta: 1024 MiB\n.*3832 chunks of 3834")
     report.say("\n== The machine is reset ==")
     ask("system reboot")

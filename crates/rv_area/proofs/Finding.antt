@@ -1,0 +1,171 @@
+-- **What the drive can come back with after the end of a save**, whatever came of it: the inventory from before, or the one that says that the save is over.
+
+from RattleGenerated.Prelude use ThisTarget, true, false
+mod Finding ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from Rattle.rv_area.crate.needs use end_state-returns-then-vol-ge128-clause-front-goal, end_state-returns-then-not-matches-clause-front-goal, end_state-returns-clause-front-goal,
+    end_saving-returns-then-not-end_state-clause-found-goal, end_saving-returns-then-not-matches-clause-found-goal, end_saving-returns-clause-found-goal
+from Rattle.rv_area.crate.proofs.Serving use kept_left, left_in
+from Rattle.rv_area.crate.proofs.Volumes use low_front, opened, shown_front
+from Rattle.rv_area.specs use Copied, Covers, Disk, Finds, FoundBy, Front, Image, Kept, Left, Loaded, Medium, Orderly, Reads, Saved, Serving, Shown, Sound, Token, crc_of, disk_of, plain, word_of
+from Rattle.rv_area.types use Disks, Volumes
+from Rattle.rv_volumes.specs use Aside, Chosen, Published, Publishing, Selector, bank_at, sealed, selector_word
+from native.List use ext_get_or, get_or, length, take
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Before anything is asked of it a crash leaves the words before the maps as they are.
+rests : (d : Disk) (s : Image) → Loaded d → Left d.since s → Front d.now s
+rests d s loaded left w lt _ = (kept_left d s loaded left).1 w omega
+
+synced : (d n : Disk) (s : Image) → Covers (Kept d) d n → Left n.since s → Front d.now s
+synced d n s covers left w lt _ = (covers.2 s left).1 w omega
+
+after : (m n s : Image) → Front m n → Front n s → Front m s
+after m n s one two w lt out = two w lt out ∙ one w lt out
+
+-- And while the header is written to the state, only that volume's record may be another.
+headed : (m : Image) (d n : Disk) (s : Image) (v : ℕ) (words : List ℕ) → d.now ≡ m → v < 128 → Covers (Serving d v 0 words) d n → Left n.since s → Front m s
+unfolding Serving
+headed m d n s v words same lt covers left = low_front m d.now s v same lt (covers.2 s left).0.1
+
+now_left : (v : Volumes Token Medium) → Sound v → v.mounted ≡ true → Left (disk_of v).since (disk_of v).now
+now_left v sound on = left_in (disk_of v).since (disk_of v).now (opened v sound on).2.2
+
+pub end_state-returns-then-vol-ge128-clause-front {𝓁} : end_state-returns-then-vol-ge128-clause-front-goal {𝓁}
+end_state-returns-then-vol-ge128-clause-front known on s left =
+    let old = known.args.disks.old.volumes in
+    rests (disk_of old) s (opened old known.requires.0 on).2 (subst (λ (d : Disks Token Medium). Left (disk_of d.volumes).since s) known.end-disks left)
+
+pub end_state-returns-then-not-matches-clause-front {𝓁} : end_state-returns-then-not-matches-clause-front-goal {𝓁}
+end_state-returns-then-not-matches-clause-front known on s left =
+    let old = known.args.disks.old.volumes in
+    let mid = known.matches!borrow-sync_next.new.volumes in
+    let one = known.matches!sync_next.ensures in
+    let small : known.state_target-vol.result < 128 = omega (known.if-vol-ge128.is) in
+    let at : (d : Disks Token Medium) → known.args.disks.new ≡ d → Left (disk_of d.volumes).since s =
+        λ d is. subst (λ (x : Disks Token Medium). Left (disk_of x.volumes).since s) is left in
+    elim known.after-match-sync_next-2.branch [
+    | inl way ↦ elim way.after-match-sync_next-3.branch [
+      | inl failed ↦ synced (disk_of old) (disk_of mid) s one.crash (at known.matches!borrow-sync_next.new (known.end-disks ∙ way.disks-is ∙ failed.disks-is))
+      | inr put ↦
+          headed (disk_of old).now (disk_of mid) (disk_of put.borrow-put_header.new.volumes) s known.state_target-vol.result (take 512 mid.work.old.words) (one.same (grind only (put.if-not-matches.is, known.matches!match-sync_next.branch))) small
+            put.put_header.ensures.crash (at put.borrow-put_header.new (known.end-disks ∙ way.disks-is ∙ put.disks-is)) ]
+    | inr way ↦
+        let head = way.borrow-put_header.new.volumes in
+        let last = way.matches!borrow-sync_next-else-not-put_header.new.volumes in
+        let e = way.put_header.ensures in
+        let there = now_left head e.value.0.0 (e.done way.if-not-put_header.is).0 in
+        after (disk_of old).now (disk_of head).now s
+          (headed (disk_of old).now (disk_of mid) (disk_of head) (disk_of head).now known.state_target-vol.result (take 512 mid.work.old.words) (one.same (grind only (way.if-not-matches.is, known.matches!match-sync_next.branch))) small e.crash there)
+          (synced (disk_of head) (disk_of last) s way.matches!sync_next-else-not-put_header.ensures.crash (at way.matches!borrow-sync_next-else-not-put_header.new (known.end-disks ∙ way.disks-is))) ]
+
+pub end_state-returns-clause-front {𝓁} : end_state-returns-clause-front-goal {𝓁}
+end_state-returns-clause-front known on s left =
+    let old = known.args.disks.old.volumes in
+    let mid = known.matches!borrow-sync_next.new.volumes in
+    let one = known.matches!sync_next.ensures in
+    let small : known.state_target-vol.result < 128 = omega (known.if-vol-ge128.is) in
+    let head = known.borrow-put_header.new.volumes in
+    let last = known.matches!borrow-sync_next-else-not-put_header.new.volumes in
+    let e = known.put_header.ensures in
+    let there = now_left head e.value.0.0 (e.done known.if-not-put_header.is).0 in
+    after (disk_of old).now (disk_of head).now s
+      (headed (disk_of old).now (disk_of mid) (disk_of head) (disk_of head).now known.state_target-vol.result (take 512 mid.work.old.words) (one.same (grind only (known.if-not-matches.is, known.matches!match-sync_next.branch))) small e.crash there)
+      (synced (disk_of head) (disk_of last) s known.matches!sync_next-else-not-put_header.ensures.crash (subst (λ (x : Disks Token Medium). Left (disk_of x.volumes).since s) known.end-disks left))
+
+-- **A selector names one generation.**
+one_gen : (s : Image) (a b g h t u : ℕ) → Selector s a g t → Selector s b h u → g ≡ h
+unfolding sealed selector_word
+one_gen s a b g h t u one two = sym (one 3 omega) ∙ two 3 omega
+
+gen_of : (s : Image) (a g t : ℕ) → Selector s a g t → s 67 ≡ g
+unfolding sealed selector_word
+gen_of s a g t is = is 3 omega
+
+-- So what is found where that word and its bank are what they were is the inventory that was there.
+same_there : (m s : Image) (a b g h t u : ℕ) (was found_ : List ℕ) → Shown m a g t was → Shown s b h u found_ → 1 ≤ h → length was ≡ 16384 → length found_ ≡ 16384
+    → s 67 ≡ m 67 → ((i : ℕ) → i < 16384 → s (bank_at g * 64 + i) ≡ m (bank_at g * 64 + i)) → found_ ≡ was
+unfolding Shown
+same_there m s a b g h t u was found_ is now_ some long wide word bank =
+    let gen : h ≡ g = sym (gen_of s b h u now_.0.1) ∙ word ∙ gen_of m a g t is.0.1 in
+    ext_get_or 0 found_ was (wide ∙ sym long) (λ i lt.
+      let small : i < 16384 = omega (lt, wide) in
+      now_.1 some i lt ∙ ap (λ (k : ℕ). s (bank_at k * 64 + i)) gen ∙ bank i small ∙ sym (is.1 (omega (some, gen)) i (omega (small, long))))
+
+bank_low : (g : ℕ) → (bank_at g ≡ 192) × (bank_at (g + 1) ≡ 448) ⊎ (bank_at g ≡ 448) × (bank_at (g + 1) ≡ 192)
+unfolding bank_at
+bank_low g = grind
+
+-- Nothing was published.
+none_asked : (old new : Volumes Token Medium) (lo hi sum : ℕ) → Sound old → old.mounted ≡ true → length old.work.old.graph ≡ 16384
+    → ((s : Image) → Left (disk_of new).since s → Front (disk_of old).now s) → FoundBy old new lo hi sum
+unfolding FoundBy
+none_asked old new lo hi sum sound on long front graph found_ =
+    let s = found_.0 in
+    let f = front s found_.1 in
+    let place = bank_low old.seal.generation in
+    inl (same_there (disk_of old).now s old.seal.area found_.2 old.seal.generation found_.3 old.seal.sum found_.4 old.work.old.graph graph (opened old sound on).5 found_.7 found_.5 long found_.6
+      (f 67 omega (inl omega)) (λ i lt. elim place [
+        | inl a ↦ f (bank_at old.seal.generation * 64 + i) (omega (a.0, lt)) (inr (omega (a.0, lt)))
+        | inr b ↦ f (bank_at old.seal.generation * 64 + i) (omega (b.0, lt)) (inr (omega (b.0, lt))) ]))
+
+-- `words` was, after the generation that `d` had selected.
+was_asked : (old new : Volumes Token Medium) (d : Disk) (mid words : List ℕ) (lo hi sum : ℕ) → Sound old → old.mounted ≡ true → length old.work.old.graph ≡ 16384 → length words ≡ 16384
+    → Front (disk_of old).now d.now → Copied old.work.old.graph mid → Saved mid words lo hi sum
+    → Covers (Publishing d old.seal.area old.seal.generation words) d (disk_of new) → FoundBy old new lo hi sum
+unfolding FoundBy Shown
+was_asked old new d mid words lo hi sum sound on long wide front copied saved covers graph found_ =
+    let s = found_.0 in
+    let p = covers.2 s found_.1 in
+    let shown = (opened old sound on).5 in
+    let gen = old.seal.generation in
+    elim p.3 [
+    | inl still ↦
+        let place = bank_low gen in
+        inl (same_there (disk_of old).now s old.seal.area found_.2 gen found_.3 old.seal.sum found_.4 old.work.old.graph graph shown found_.7 found_.5 long found_.6
+          (still 3 omega ∙ front 67 omega (inl omega)) (λ i lt. elim place [
+            | inl a ↦ p.1 (bank_at gen * 64 + i) (omega (a.0, lt)) (inr (omega (a.0, lt))) (inl (omega (a.0, a.1, lt))) ∙ front (bank_at gen * 64 + i) (omega (a.0, lt)) (inr (omega (a.0, lt)))
+            | inr b ↦ p.1 (bank_at gen * 64 + i) (omega (b.0, lt)) (inr (omega (b.0, lt))) (inr (omega (b.0, b.1, lt))) ∙ front (bank_at gen * 64 + i) (omega (b.0, lt)) (inr (omega (b.0, lt))) ]))
+    | inr new_ ↦
+        let same : found_.3 ≡ gen + 1 = one_gen s found_.2 old.seal.area found_.3 (gen + 1) found_.4 (crc_of (word_of words) 16384) found_.7.0.1 new_.0.1 in
+        let is : graph ≡ words = ext_get_or 0 graph words (found_.6 ∙ sym wide) (λ i lt.
+              found_.7.1 found_.5 i lt ∙ ap (λ (k : ℕ). s (bank_at k * 64 + i)) same ∙ sym (new_.1 i (omega (lt, wide, found_.6)))) in
+        inr (mid, copied, subst (λ g. Saved mid g lo hi sum) (sym is) saved) ]
+
+pub end_saving-returns-then-not-end_state-clause-found {𝓁} : end_saving-returns-then-not-end_state-clause-found-goal {𝓁}
+end_saving-returns-then-not-end_state-clause-found known on =
+    none_asked known.args.disks.old.volumes known.args.disks.new.volumes known.args.lo known.args.hi _ known.requires.0 on (grind only (known.ranges))
+      (λ s left. known.end_state.ensures.front on s (subst (λ (x : Disks Token Medium). Left (disk_of x.volumes).since s) known.end-disks left))
+
+pub end_saving-returns-then-not-matches-clause-found {𝓁} : end_saving-returns-then-not-matches-clause-found-goal {𝓁}
+end_saving-returns-then-not-matches-clause-found known on =
+    let same : disk_of known.args.disks.new.volumes ≡ disk_of known.borrow-end_state-2.new.volumes =
+        ap (λ (x : Disks Token Medium). disk_of x.volumes) known.end-disks ∙ ap (λ (x : Medium). plain x.disk) known.draft.ensures.same.4 in
+    none_asked known.args.disks.old.volumes known.args.disks.new.volumes known.args.lo known.args.hi _ known.requires.0 on (grind only (known.ranges))
+      (λ s left. known.end_state.ensures.front on s (subst (λ (d : Disk). Left d.since s) same left))
+
+pub end_saving-returns-clause-found {𝓁} : end_saving-returns-clause-found-goal {𝓁}
+unfolding Copied
+end_saving-returns-clause-found known on =
+    let old = known.args.disks.old.volumes in
+    let new = known.args.disks.new.volumes in
+    let e = known.end_state.ensures in
+    let is_done = e.done known.if-not-end_state.is in
+    let d = known.draft.ensures in
+    let mid = known.borrow-draft.new.volumes.work.old.draft in
+    let words = known.borrow-end_save.new in
+    let state = disk_of known.borrow-end_state-2.new.volumes in
+    let same : disk_of known.borrow-draft.new.volumes ≡ state = ap (λ (x : Medium). plain x.disk) d.same.4 in
+    let seal : known.borrow-draft.new.volumes.seal ≡ old.seal = d.same.2 ∙ e.graph.1 in
+    let there : Left state.since state.now = subst (λ l. Left l state.now) (sym (e.kept known.if-not-end_state.is)) (left_in (state.now ∷ []) state.now (inl refl)) in
+    let saved : Saved mid words known.args.lo known.args.hi (crc_of (word_of (take 512 old.work.old.words)) 512) =
+        subst (λ n. Saved mid words known.args.lo known.args.hi n) is_done.2 (known.end_save-change.ensures.value (grind only (known.if-not-matches.is, known.matches!match-change.branch))) in
+    let covers : Covers (Publishing state old.seal.area old.seal.generation words) state (disk_of new) =
+        subst (λ (x : Disks Token Medium). Covers (Publishing state old.seal.area old.seal.generation words) state (disk_of x.volumes)) (sym known.end-disks)
+          (subst (λ (y : Rattle.rv_volumes.types.Seal). Covers (Publishing state y.area y.generation words) state (disk_of known.borrow-publish_kept.new.volumes)) seal
+            (subst (λ (z : Disk). Covers (Publishing z known.borrow-draft.new.volumes.seal.area known.borrow-draft.new.volumes.seal.generation words) z (disk_of known.borrow-publish_kept.new.volumes)) same known.publish_kept.ensures.crash)) in
+    was_asked old new state mid words known.args.lo known.args.hi (crc_of (word_of (take 512 old.work.old.words)) 512) known.requires.0 on (grind only (known.ranges)) known.ranges-returned-disks-volumes-work-draft.disks-volumes-work-draft-length
+      (e.front on state.now there) (λ i ne. d.copied i ne ∙ ap (λ g. get_or g i 0) e.graph.0) saved covers

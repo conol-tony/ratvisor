@@ -1,6 +1,6 @@
 pub mod Allows
 
-from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌*◌, ◌≤◌, ◌<◌
+from Prim.Native.Nat use bit_xor, ℕ, suc, zero, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌*◌, ◌≤◌, ◌<◌
 from native.Bool use eqb, leb, ltb
 pub from native.List use get_or, length
 from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
@@ -64,7 +64,9 @@ NameOk n = (n ≡ no_name) ⊎ (valid_name n ≡ true)
 
 -- What is asked of the volumes, for whoever keeps a drive to that: `kind` is 1 to make volume `vol` with `other` sectors
 -- and name `name_from words`, 2 to make volume `other` a clone of volume `vol` with name `name_from words`, 3 to delete
--- volume `vol`, 4 to write `words` to volume `vol` from its sector `other` on, and 0 for nothing that changes a volume.
+-- volume `vol`, 4 to write `words` to volume `vol` from its sector `other` on, 5 to make volume `vol` with the record `words`,
+-- 6 to make volume `other` a clone of volume `vol` with the record `words`, 7 to publish `words` after generation `other` of area
+-- `vol`, 8 to make an area of 0.1 one of 0.2 with the ID `other`, and else nothing that changes a volume.
 -- `now` and `since` are what the area held then, as in `Disk`.
 pub record Request : Type 0 where
   pub kind : ℕ
@@ -263,10 +265,14 @@ total m p n = sum (λ v. cond (there m v) (uses m v p 65536) 0) n
 abbrev pub free_below : List ℕ → ℕ → ℕ
 free_below refs n = sum (λ p. cond (eqb (get_or refs p 0) 0) 1 0) n
 
+-- The first word of an area of 0.1, or of 0.2.
+unfoldable pub IsArea : Image → Type 0
+IsArea m = (m 0 ≡ 8315172638107334258) ⊎ (m 0 ≡ 3616497589117089394)
+
 -- The area holds volumes, each with a size that it may have, and maps that lead only to chunks that the
 -- area has.
 abbrev pub WellFormed : Image → Type 0
-WellFormed m = (m 0 ≡ 8315172638107334258) × (m 1 ≤ 16777216)
+WellFormed m = IsArea m × (m 1 ≤ 16777216)
   × ((v : ℕ) → v < 128 → there m v ≡ true
       → (size_of m v ≤ 33554432) × ((c : ℕ) → c < 65536 → raw m v c ≤ m 1))
 
@@ -301,9 +307,17 @@ Survives d s u v = (there s v ≡ there d.now u) × (size_of s v ≡ size_of d.n
   × (name_of s v ≡ name_of d.now u)
   × ((x : ℕ) → x < 33554432 → Held d s u v x)
 
+-- The area's first 1024 sectors, which are all but the maps and the chunks, have what they had: its header, the selector and the
+-- banks of the inventory, and every word of the volumes' records. In the second, all but volume `v`'s record have.
+abbrev pub Low : Image → Image → Type 0
+Low m s = (w : ℕ) → w < 65536 → s w ≡ m w
+
+abbrev pub LowBut : Image → Image → ℕ → Type 0
+LowBut m s v = (w : ℕ) → w < 65536 → (w < 4096 + v * 64) ⊎ (4096 + v * 64 + 64 ≤ w) → s w ≡ m w
+
 -- What a crash leaves can be loaded, and has every volume but `v`.
 abbrev pub Recovers : Disk → Image → ℕ → Type 0
-Recovers d s v = WellFormed s × (s 1 ≡ d.now 1) × ((u : ℕ) → u < 128 → u ≢ v → Survives d s u u)
+Recovers d s v = WellFormed s × LowBut d.now s v × ((u : ℕ) → u < 128 → u ≢ v → Survives d s u u)
 
 -- The request is for whole sectors of a volume that is there, at least one, within its size and within
 -- one of its chunks.
@@ -320,16 +334,18 @@ Written m n v sector words = Others m n v
 
 -- In `s`, which a crash left, volume `v` keeps its presence, size, and name, and each sector of it is
 -- what it was, up to what was not flushed; or it is one of those from `sector` on, and has what was to be written to it.
+-- No word of its record is another.
 abbrev pub PartWritten : Disk → Image → ℕ → ℕ → List ℕ → Type 0
 PartWritten d s v sector words = (there s v ≡ there d.now v) × (size_of s v ≡ size_of d.now v)
   × (name_of s v ≡ name_of d.now v)
   × ((x : ℕ) → x < 33554432 → Held d s v v x
       ⊎ ((sector ≤ x) × (x < sector + length words / 64)
           × ((i : ℕ) → i < 64 → content s v (x * 64 + i) ≡ get_or words ((x - sector) * 64 + i) 0)))
+  × Low d.now s
 
 -- What a crash leaves where no volume is being changed: every volume.
 abbrev pub Kept : Disk → Image → Type 0
-Kept d s = WellFormed s × (s 1 ≡ d.now 1) × ((u : ℕ) → u < 128 → Survives d s u u)
+Kept d s = WellFormed s × Low d.now s × ((u : ℕ) → u < 128 → Survives d s u u)
 
 -- What a crash while volume `v` is made with `sectors` sectors and name `name` can leave: every volume as it was,
 -- or the others and all of the new one, where there was none.
@@ -358,12 +374,317 @@ abbrev pub Putting : Disk → ℕ → ℕ → List ℕ → Image → Type 0
 Putting d v sector words s = Kept d s
   ⊎ (Valid d.now v sector (length words) × Recovers d s v × PartWritten d s v sector words)
 
+-- ---- What 0.2 has besides (docs/INVENTORY.md) ----
+
+-- One bit of CRC32C, `n` of them, and all 64 bits of each of the first `n` words, from the lowest up.
+unfoldable pub crc_bit : ℕ → ℕ
+crc_bit x = cond (eqb (x % 2) 0) (x / 2) (bit_xor (x / 2) 2197175160)
+
+unfoldable pub crc_bits : ℕ → ℕ → ℕ
+crc_bits zero x = x
+crc_bits (suc n) x = crc_bits n (crc_bit x)
+
+unfoldable pub crc_run : (ℕ → ℕ) → ℕ → ℕ
+crc_run f zero = 4294967295
+crc_run f (suc n) = crc_bits 64 (bit_xor (crc_run f n) (f n))
+
+unfoldable pub crc_of : (ℕ → ℕ) → ℕ → ℕ
+crc_of f n = bit_xor (crc_run f n) 4294967295
+
+abbrev pub word_of : List ℕ → ℕ → ℕ
+word_of words i = get_or words i 0
+
+-- A sector's words with their CRC in the last one, which is taken as zero for that.
+unfoldable pub blank : (ℕ → ℕ) → ℕ → ℕ
+blank f i = cond (eqb i 63) 0 (f i)
+
+unfoldable pub sealed : (ℕ → ℕ) → ℕ → ℕ
+sealed f i = cond (eqb i 63) (crc_of (blank f) 64) (f i)
+
+-- The words of an area's header, and of a selector: of the generation `gen` whose bank has the CRC `sum`, or, if it is 0, of none.
+unfoldable pub header_word : ℕ → ℕ → ℕ → ℕ
+header_word chunks area i = cond (eqb i 0) 3616497589117089394 (cond (eqb i 1) chunks (cond (eqb i 2) area (cond (eqb i 3) 2 0)))
+
+unfoldable pub bank_of : ℕ → ℕ
+bank_of gen = cond (eqb gen 0) 0 (cond (eqb (gen % 2) 1) 1 2)
+
+unfoldable pub long_of : ℕ → ℕ
+long_of gen = cond (eqb gen 0) 0 256
+
+unfoldable pub selector_word : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+selector_word chunks area gen sum_ i = cond (eqb i 0) 3544386148857247346 (cond (eqb i 1) 1 (cond (eqb i 2) area
+  (cond (eqb i 3) gen (cond (eqb i 4) (bank_of gen) (cond (eqb i 5) (long_of gen) (cond (eqb i 6) sum_ (cond (eqb i 8) chunks 0)))))))
+
+-- The first sector of the bank that a generation is in: A for the odd ones, and B for the even ones.
+unfoldable pub bank_at : ℕ → ℕ
+bank_at gen = cond (eqb (gen % 2) 1) 192 448
+
+abbrev pub Header : Image → ℕ → Type 0
+Header m area = (1 ≤ area) × (m 1 ≤ 16777216) × ((i : ℕ) → i < 64 → m i ≡ sealed (header_word (m 1) area) i)
+
+abbrev pub Selector : Image → ℕ → ℕ → ℕ → Type 0
+Selector m area gen sum_ = (i : ℕ) → i < 64 → m (64 + i) ≡ sealed (selector_word (m 1) area gen sum_) i
+
+-- The bank of the generation is that generation's, and has that CRC.
+abbrev pub Bank : Image → ℕ → ℕ → ℕ → Type 0
+Bank m area gen sum_ = (m (bank_at gen * 64) ≡ 3560219069269898866) × (m (bank_at gen * 64 + 1) ≡ 1)
+  × (m (bank_at gen * 64 + 2) ≡ area) × (m (bank_at gen * 64 + 3) ≡ gen)
+  × (sum_ ≡ crc_of (λ i. m (bank_at gen * 64 + i)) 16384)
+
+-- The area `area` has generation `gen` selected, with that CRC. Generation 0 is an inventory that nothing was published in.
+abbrev pub Chosen : Image → ℕ → ℕ → ℕ → Type 0
+Chosen m area gen sum_ = Header m area × Selector m area gen sum_
+  × (((gen ≡ 0) × (sum_ ≡ 0)) ⊎ ((1 ≤ gen) × Bank m area gen sum_))
+
+-- `words` is what generation `gen` says.
+abbrev pub Published : Image → ℕ → ℕ → List ℕ → Type 0
+Published m area gen words = Chosen m area gen (crc_of (word_of words) 16384) × Reads m (bank_at gen) words
+
+-- The record of volume `v`.
+abbrev pub Recorded : Image → ℕ → List ℕ → Type 0
+Recorded m v words = (i : ℕ) → i < 64 → m (4096 + v * 64 + i) ≡ get_or words i 0
+
+-- The first 1024 sectors but the selector and the bank that generation `gen` goes to: so the area's header, each word of each
+-- record, and the bank of the generation before.
+abbrev pub Aside : Image → Image → ℕ → Type 0
+Aside m s gen = (w : ℕ) → w < 65536 → (w < 64) ⊎ (128 ≤ w)
+  → (w < bank_at gen * 64) ⊎ (bank_at gen * 64 + 16384 ≤ w) → s w ≡ m w
+
+abbrev pub Alike : Image → Image → Type 0
+Alike m n = (u : ℕ) → u < 128 → Same m n u u × (name_of n u ≡ name_of m u)
+
+-- What a crash can leave while `words` is published after generation `gen`: every volume, and either the selector as it was, whose
+-- bank is as it was too, or the new generation in full.
+abbrev pub Publishing : Disk → ℕ → ℕ → List ℕ → Image → Type 0
+Publishing d area gen words s = WellFormed s × Aside d.now s (gen + 1) × ((u : ℕ) → u < 128 → Survives d s u u)
+  × (((i : ℕ) → i < 64 → s (64 + i) ≡ d.now (64 + i)) ⊎ Published s area (gen + 1) words)
+
+-- And while an area of 0.1 becomes one of 0.2: every volume, and either the old header, with the selector as it was or an
+-- empty one, or the new header with an empty selector.
+abbrev pub Upgrading : Disk → ℕ → Image → Type 0
+Upgrading d area s = WellFormed s × ((w : ℕ) → 128 ≤ w → w < 65536 → s w ≡ d.now w) × ((u : ℕ) → u < 128 → Survives d s u u)
+  × ( (((i : ℕ) → i < 64 → s i ≡ d.now i)
+        × (((i : ℕ) → i < 64 → s (64 + i) ≡ d.now (64 + i)) ⊎ Selector s area 0 0))
+    ⊎ Chosen s area 0 0 )
+
+-- And while volume `v` is made with the whole record `words`, or is made a clone of volume `u` with it: it is there with
+-- every word of its record, or not at all.
+abbrev pub Making : Disk → ℕ → List ℕ → Image → Type 0
+Making d v words s = Kept d s ⊎ (Creating d v (get_or words 1 0) no_name s × Recorded s v words)
+
+abbrev pub Branching : Disk → ℕ → ℕ → List ℕ → Image → Type 0
+Branching d u v words s = Kept d s ⊎ (Cloning d u v no_name s × Recorded s v words)
+
+-- An area of 0.1 that can become one of 0.2 with the ID `area`: it has that ID or none; the words that 0.1 left free in its header and in
+-- the records of its volumes are zeros; and so is the selector's sector, or it is what an upgrade that was cut off left there.
+abbrev pub Upgradable : Image → ℕ → Type 0
+Upgradable m area = (1 ≤ area) × (m 0 ≡ 8315172638107334258) × ((m 2 ≡ 0) ⊎ (m 2 ≡ area))
+  × ((i : ℕ) → 3 ≤ i → i < 64 → m i ≡ 0)
+  × (((i : ℕ) → i < 64 → m (64 + i) ≡ 0) ⊎ Selector m area 0 0)
+  × ((v : ℕ) → v < 128 → there m v ≡ true → (i : ℕ) → 4 ≤ i → i < 64 → m (4096 + v * 64 + i) ≡ 0)
+
+-- A record that volume `v` can be made with, and one for a clone of volume `u`: without a name, whatever else it says.
+abbrev pub Makable : Image → ℕ → List ℕ → Type 0
+Makable m v words = (v < 128) × (there m v ≡ false) × (get_or words 0 0 ≡ 7308626878879135346) × (get_or words 1 0 ≤ 33554432)
+  × (get_or words 2 0 ≡ 0) × (get_or words 3 0 ≡ 0)
+
+abbrev pub Branchable : Image → ℕ → ℕ → List ℕ → Type 0
+Branchable m u v words = (u < 128) × (v < 128) × (there m u ≡ true) × (there m v ≡ false) × (get_or words 0 0 ≡ 7308626878879135346)
+  × (get_or words 1 0 ≡ size_of m u) × (get_or words 2 0 ≡ 0) × (get_or words 3 0 ≡ 0)
+
+-- ---- What a bank says of the volumes ----
+
+-- A volume's number plus 1, or 129 for what is no volume's.
+unfoldable pub marked : ℕ → ℕ
+marked n = cond (ltb n 128) (n + 1) 129
+
+-- Which volume place `k` of a bank refers to, as such a mark, or 0: 128 bindings, the states and then the roots of 128 images, and
+-- the 4 targets of the pending operation.
+unfoldable pub refers : List ℕ → ℕ → ℕ
+refers b k = cond (ltb k 128) (cond (eqb (get_or b (6272 + k * 8) 0) 0) 0 (marked (get_or b (6272 + k * 8 + 1) 0)))
+  (cond (ltb k 256) (cond (eqb (get_or b (7296 + (k - 128) * 64) 0) 0) 0 (marked (get_or b (7296 + (k - 128) * 64 + 7) 0)))
+  (cond (ltb k 384) (cond (eqb (get_or b (7296 + (k - 256) * 64) 0) 0) 0
+      (cond (eqb (get_or b (7296 + (k - 256) * 64 + 8) 0) 128) 0 (marked (get_or b (7296 + (k - 256) * 64 + 8) 0))))
+  (cond (eqb (get_or b (24 + (k - 384) * 8) 0) 0) 0 (marked (get_or b (24 + (k - 384) * 8) 0 - 1)))))
+
+-- No volume is referred to from two places: so none is the target of the pending operation and of a row as well.
+abbrev pub Exclusive : List ℕ → Type 0
+Exclusive b = (i j : ℕ) → i < j → j < 388 → refers b i ≡ refers b j → refers b i ≡ 0
+
+-- The stable ID in place `k`: 64 machines, 8 switches, 128 bindings and 128 images.
+unfoldable pub named : List ℕ → ℕ → ℕ
+named b k = get_or b (cond (ltb k 64) (64 + k * 64) (cond (ltb k 72) (4160 + (k - 64) * 64)
+  (cond (ltb k 200) (6272 + (k - 72) * 8) (7296 + (k - 200) * 64)))) 0
+
+abbrev pub Once : List ℕ → Type 0
+Once b = (i j : ℕ) → i < j → j < 328 → named b i ≡ named b j → named b i ≡ 0
+
+-- A row begins at `at`, of those from `from` on with `long` words each.
+abbrev pub Stepped : ℕ → ℕ → ℕ → Type 0
+Stepped from_ long at = (n : ℕ) × (at ≡ from_ + n * long)
+
+-- Word `i` of a bank.
+abbrev pub at_word : List ℕ → ℕ → ℕ
+at_word b i = get_or b i 0
+
+-- The machine in the row at `m` is the one that the image in the row at `a` was made of, as large as that says, and either suspended (1) on the very
+-- disk that it had then, or for branches only (2), without a disk and with a root in the image.
+unfoldable pub Owns : List ℕ → ℕ → ℕ → Type 0
+Owns b m a = (at_word b (m + 7) ≡ at_word b a) × (at_word b m ≡ at_word b (a + 3)) × (at_word b (m + 2) ≡ at_word b (a + 12)) × (at_word b (m + 3) ≡ at_word b (a + 13))
+  × (((at_word b (m + 6) ≡ 1) × (at_word b (m + 8) ≢ 1) × (at_word b (m + 9) ≡ at_word b (a + 9)) × (at_word b (m + 10) ≡ at_word b (a + 11)))
+      ⊎ ((at_word b (m + 6) ≡ 2) × (at_word b (m + 8) ≡ 0) × (at_word b (a + 8) ≢ 128)))
+
+-- The image in the row at `a` is ready, its state has room for all of the memory, it has a root if and only if it was made of a disk, and the
+-- machine that it seals, if it seals one, is there and is as it says.
+unfoldable pub Seals : List ℕ → ℕ → Type 0
+Seals b a = (at_word b (a + 16) ≡ 1) × (at_word b (a + 10) ≡ 2048 + at_word b (a + 12) * 2048)
+  × (at_word b (a + 8) ≡ 128 → at_word b (a + 9) ≡ 0) × (at_word b (a + 9) ≡ 0 → at_word b (a + 8) ≡ 128)
+  × (at_word b (a + 17) ≢ 0 → (s : ℕ) × (s < 64) × (at_word b (64 + s * 64) ≡ at_word b (a + 17)) × Owns b (64 + s * 64) a)
+
+-- So is each of the first `n` images.
+unfoldable pub Sealing : List ℕ → ℕ → Type 0
+Sealing b n = (i : ℕ) → i < n → at_word b (7296 + i * 64) ≢ 0 → Seals b (7296 + i * 64)
+
+-- Each of the first `n` machines that is no ordinary one has an image, which seals it and no other.
+unfoldable pub Imaged : List ℕ → ℕ → Type 0
+Imaged b n = (s : ℕ) → s < n → at_word b (64 + s * 64) ≢ 0 → at_word b (64 + s * 64 + 6) ≢ 0
+  → (i : ℕ) × (i < 128) × (at_word b (7296 + i * 64) ≡ at_word b (64 + s * 64 + 7)) × (at_word b (7296 + i * 64) ≢ 0) × (at_word b (7296 + i * 64 + 17) ≡ at_word b (64 + s * 64))
+
+-- **A suspended machine is whole**: the machine in place `s` has an image, which is ready, has the ID that the machine's row gives, was made of this very
+-- machine with this very disk, and seals it; and no other image has that ID.
+unfoldable pub Whole : List ℕ → ℕ → Type 0
+Whole b s = (i : ℕ) × (i < 128) × (at_word b (7296 + i * 64) ≢ 0) × (at_word b (7296 + i * 64 + 17) ≡ at_word b (64 + s * 64))
+  × Owns b (64 + s * 64) (7296 + i * 64) × (at_word b (7296 + i * 64 + 16) ≡ 1)
+  × ((j : ℕ) → j < 128 → at_word b (7296 + j * 64) ≡ at_word b (64 + s * 64 + 7) → j ≡ i)
+
+-- The bank with other 64 words from `at` on, and nothing else changed.
+unfoldable pub Rowed : List ℕ → List ℕ → ℕ → List ℕ → Type 0
+Rowed old new at row = ((i : ℕ) → at ≤ i → i < at + 64 → at_word new i ≡ at_word row (i - at)) × ((i : ℕ) → (i < at) ⊎ (at + 64 ≤ i) → at_word new i ≡ at_word old i)
+
+-- The first 12 words are as they were, and all behind them are zeros.
+unfoldable pub Quieted : List ℕ → List ℕ → Type 0
+Quieted old new = ((i : ℕ) → i < 12 → at_word new i ≡ at_word old i) × ((i : ℕ) → 12 ≤ i → i < 64 → at_word new i ≡ 0)
+
+unfoldable pub Unbound : List ℕ → List ℕ → ℕ → Type 0
+Unbound old new at = ((i : ℕ) → at ≤ i → i < at + 8 → at_word new i ≡ 0) × ((i : ℕ) → (i < at) ⊎ (at + 8 ≤ i) → at_word new i ≡ at_word old i)
+
+-- The head `head` has that operation pending in place of what the bank's has, without a target yet; the rest of it is as it was.
+unfoldable pub Asks : List ℕ → List ℕ → ℕ → Type 0
+Asks b head operation = ((i : ℕ) → i < 12 → at_word head i ≡ at_word b i) × (at_word head 12 ≡ operation) × ((i : ℕ) → 17 ≤ i → i < 64 → at_word head i ≡ 0)
+
+-- Target `i` of the head is volume `vol` now, of that kind, and nothing else is changed but that and how many there are.
+unfoldable pub Aimed : List ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Aimed old new i vol kind sectors = (at_word new (24 + i * 8) ≡ vol + 1) × (at_word new (24 + i * 8 + 1) ≡ kind) × (at_word new (24 + i * 8 + 2) ≡ sectors)
+  × ((j : ℕ) → (j < 24 + i * 8) ⊎ (32 + i * 8 ≤ j) → j ≢ 21 → at_word new j ≡ at_word old j)
+
+-- Nothing refers to volume `vol`.
+abbrev pub Unnamed : List ℕ → ℕ → Type 0
+Unnamed b vol = (vol < 128) × ((k : ℕ) → k < 388 → refers b k ≢ vol + 1)
+
+-- Behind the head nothing is changed but whether the machine in the row at `m` is an ordinary one, and the image's row at `a`.
+unfoldable pub Beside : List ℕ → List ℕ → ℕ → ℕ → Type 0
+Beside old new m a = (i : ℕ) → 64 ≤ i → i ≢ m + 6 → i ≢ m + 7 → (i < a) ⊎ (a + 64 ≤ i) → at_word new i ≡ at_word old i
+
+-- **A save begins**: of an ordinary machine whose disk is no partition, and whose row names the place that it is in; its volumes are ones that nothing referred to; and no row is changed.
+unfoldable pub Saving : List ℕ → List ℕ → ℕ → ℕ → ℕ → Type 0
+Saving old new slot state root = (slot < 64) × (at_word old 12 ≡ 0) × (at_word new 12 ≡ 1) × (at_word old (64 + slot * 64 + 6) ≡ 0) × (at_word old (64 + slot * 64 + 8) ≢ 1)
+  × ((i : ℕ) → 64 ≤ i → at_word new i ≡ at_word old i)
+  × Unnamed old state × (at_word new 24 ≡ state + 1) × (at_word new 25 ≡ 2)
+  × (at_word old (64 + slot * 64 + 8) ≡ 2 → Unnamed old root × (root ≢ state) × (at_word new 32 ≡ root + 1) × (at_word new 33 ≡ 3) × (at_word new 34 ≡ at_word old (64 + slot * 64 + 10)))
+  × (at_word old (64 + slot * 64 + 8) ≢ 2 → at_word new 32 ≡ 0) × (at_word old (64 + slot * 64 + 1) ≡ slot)
+
+-- A row of a machine, of an image, or of a volume that something refers to, begins there.
+abbrev pub MachineRow : ℕ → Type 0
+MachineRow m = Stepped 64 64 m × (m + 64 ≤ 4160)
+
+abbrev pub ImageRow : ℕ → Type 0
+ImageRow a = Stepped 7296 64 a × (a + 64 ≤ 15488)
+
+abbrev pub VolumeRow : ℕ → Type 0
+VolumeRow b = Stepped 6272 8 b × (b + 8 ≤ 7296)
+
+-- **The image in the row at `a` says what the machine in the row at `m` is**, which it is made of: its size, its processors, its place, whose copy it is and, if it has a disk, how
+-- large that is; and it has the name `lo`, `hi`. The place that it names is the one that the row at `m` is in. The pending operation made a second volume just if the machine has a disk.
+unfoldable pub Described : List ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Described old new m a lo hi = (at_word new (a + 1) ≡ lo) × (at_word new (a + 2) ≡ hi) × (at_word new (a + 4) ≡ at_word old (m + 4)) × (at_word new (a + 5) ≡ at_word old (m + 5))
+  × (at_word new (a + 6) ≡ at_word old (m + 1)) × (at_word new (a + 12) ≡ at_word old (m + 2)) × (at_word new (a + 13) ≡ at_word old (m + 3))
+  × (at_word old (m + 8) ≡ 2 → (at_word old 21 ≡ 2) × (at_word new (a + 11) ≡ at_word old (m + 10)) × (at_word new (a + 8) < 128))
+  × (at_word old (m + 8) ≢ 2 → (at_word old 21 ≡ 1) × (at_word new (a + 11) ≡ 0)) × (m ≡ 64 + at_word new (a + 6) * 64)
+
+-- **It ends**: in one generation the image is ready, with the targets as its volumes and the machine's own disk as what it was made of, the machine, which
+-- is the one that the pending operation was begun for, is suspended and sealed by just this image, which says what it is (`Described`), and no operation is pending.
+unfoldable pub Saved : List ℕ → List ℕ → ℕ → ℕ → ℕ → Type 0
+Saved old new lo hi total = (m a : ℕ) × MachineRow m × ImageRow a × (at_word old 12 ≡ 1) × (at_word new 12 ≡ 0) × (at_word old a ≡ 0) × Beside old new m a
+  × (at_word old (m + 6) ≡ 0) × (at_word new (m + 6) ≡ 1) × (at_word new (m + 7) ≡ at_word old 20)
+  × (at_word new a ≡ at_word old 20) × (at_word new (a + 7) + 1 ≡ at_word old 24) × (at_word new (a + 9) ≡ at_word old (m + 9))
+  × (at_word old (m + 8) ≡ 2 → at_word new (a + 8) + 1 ≡ at_word old 32) × (at_word old (m + 8) ≢ 2 → at_word new (a + 8) ≡ 128)
+  × (at_word new (a + 15) ≡ total) × (at_word new (a + 16) ≡ 1) × (at_word new (a + 17) ≡ at_word old m)
+  × (at_word old m ≡ at_word old 15) × Described old new m a lo hi
+
+-- The image in the row at `a` is gone, and just its volumes are to be removed; the machine that it sealed, in the row at `m`, is an ordinary one, and no
+-- other machine, no disk and nothing of the network is changed.
+unfoldable pub Dropped : List ℕ → List ℕ → ℕ → ℕ → Type 0
+Dropped old new a m = Beside old new m a × (at_word new 12 ≡ 2) × ((i : ℕ) → a ≤ i → i < a + 64 → at_word new i ≡ 0)
+  × (at_word new 24 ≡ at_word old (a + 7) + 1) × (at_word old (a + 8) < 128 → at_word new 32 ≡ at_word old (a + 8) + 1) × (at_word old (a + 8) ≡ 128 → at_word new 32 ≡ 0)
+  × ((i : ℕ) → 40 ≤ i → i < 64 → at_word new i ≡ 0)
+  × (at_word old (a + 17) ≢ 0 → (at_word new (m + 6) ≡ 0) × (at_word new (m + 7) ≡ 0))
+  × (at_word old (a + 17) ≡ 0 → (at_word new (m + 6) ≡ at_word old (m + 6)) × (at_word new (m + 7) ≡ at_word old (m + 7)))
+
+-- **A resume**: only of a suspended machine, by the image that seals it, and with the image gone in the same generation. Its disk is as it was.
+unfoldable pub Consumed : List ℕ → List ℕ → ℕ → Type 0
+Consumed old new slot = (a : ℕ) × ImageRow a × (slot < 64) × (at_word old 12 ≡ 0) × (at_word old (64 + slot * 64 + 6) ≡ 1) × (at_word old (64 + slot * 64) ≢ 0)
+  × (at_word old a ≡ at_word old (64 + slot * 64 + 7)) × (at_word old (a + 17) ≡ at_word old (64 + slot * 64)) × Dropped old new a (64 + slot * 64)
+
+-- **A discard**: of nobody's image, or of a suspended machine's, and never of the only one that a machine for branches has.
+unfoldable pub Discarded : List ℕ → List ℕ → ℕ → Type 0
+Discarded old new id = (a m : ℕ) × ImageRow a × MachineRow m × (id ≢ 0) × (at_word old 12 ≡ 0) × (at_word old a ≡ id)
+  × (at_word old (a + 17) ≢ 0 → (at_word old m ≡ at_word old (a + 17)) × (at_word old (m + 6) ≡ 1)) × Dropped old new a m
+
+-- **A restore begins**: the branch is a volume that nothing referred to, as large as the image's root; and no row is changed.
+unfoldable pub Restoring : List ℕ → List ℕ → ℕ → ℕ → Type 0
+Restoring old new id vol = (a : ℕ) × ImageRow a × (id ≢ 0) × (at_word old a ≡ id) × (at_word old (a + 8) < 128) × (at_word old 12 ≡ 0) × (at_word new 12 ≡ 1)
+  × Unnamed old vol × (at_word new 24 ≡ vol + 1) × (at_word new 25 ≡ 1) × (at_word new 26 ≡ at_word old (a + 11)) × (at_word new 32 ≡ 0)
+  × ((i : ℕ) → 64 ≤ i → at_word new i ≡ at_word old i)
+
+-- **It ends**: one machine, which was the one that the image seals or is new, is an ordinary one on the branch, or without a disk if the image has no root.
+-- The image's own machine keeps its ID, its place and all that its row says of the network, and the image seals it no more; a new one leaves the image as it was.
+abbrev pub Branched : List ℕ → List ℕ → ℕ → ℕ → ℕ → Type 0
+Branched old new id a m = (id ≢ 0) × (at_word old a ≡ id) × (at_word new 12 ≡ 0) × (at_word old m ≡ 0 ⊎ at_word old m ≡ at_word old (a + 17))
+  × (at_word new (m + 6) ≡ 0) × (at_word new (m + 7) ≡ 0)
+  × (at_word old m ≢ 0 → at_word new (a + 17) ≡ 0) × (at_word old m ≡ 0 → at_word new (a + 17) ≡ at_word old (a + 17))
+  × (at_word old m ≢ 0 → (i : ℕ) → m ≤ i → i < m + 26 → (i < m + 2) ⊎ (m + 12 ≤ i) → at_word new i ≡ at_word old i)
+
+-- The image is as it was, but that it seals this machine no more; and no other machine and no other volume's row is changed.
+unfoldable pub Restored : List ℕ → List ℕ → ℕ → Type 0
+Restored old new id =
+    ((a m b : ℕ) × ImageRow a × MachineRow m × VolumeRow b × Branched old new id a m × (at_word old (a + 8) < 128) × (at_word old 12 ≡ 1) × (at_word old b ≡ 0)
+      × (at_word new b ≡ at_word new (m + 9)) × (at_word new (b + 1) + 1 ≡ at_word old 24) × (at_word new (m + 8) ≡ 2) × (at_word new b ≡ at_word old 27) × (at_word new b ≢ 0)
+      × ((i : ℕ) → 64 ≤ i → (i < m) ⊎ (m + 64 ≤ i) → (i < b) ⊎ (b + 8 ≤ i) → i ≢ a + 17 → at_word new i ≡ at_word old i))
+  ⊎ ((a m : ℕ) × ImageRow a × MachineRow m × Branched old new id a m × (128 ≤ at_word old (a + 8)) × (at_word old 12 ≡ 0) × (at_word new (m + 8) ≡ 0)
+      × ((i : ℕ) → 64 ≤ i → (i < m) ⊎ (m + 64 ≤ i) → i ≢ a + 17 → at_word new i ≡ at_word old i))
+
+-- **The disk of a suspended machine goes**: just that volume is to be removed, the image stays as it is, and the machine is there for branches of it only.
+unfoldable pub Unrooted : List ℕ → List ℕ → ℕ → Type 0
+Unrooted old new slot = (a b : ℕ) × ImageRow a × VolumeRow b × (slot < 64) × (at_word old 12 ≡ 0) × (at_word new 12 ≡ 2)
+  × (at_word old (64 + slot * 64 + 6) ≡ 1) × (at_word new (64 + slot * 64 + 6) ≡ 2) × (at_word new (64 + slot * 64 + 8) ≡ 0) × (at_word new (64 + slot * 64 + 9) ≡ 0)
+  × (at_word new (64 + slot * 64 + 7) ≡ at_word old (64 + slot * 64 + 7)) × (at_word old a ≡ at_word old (64 + slot * 64 + 7)) × (at_word old (a + 8) < 128)
+  × (at_word old b ≡ at_word old (64 + slot * 64 + 9)) × (at_word new 24 ≡ at_word old (b + 1) + 1) × (at_word new 32 ≡ 0) × (at_word new b ≡ 0)
+  × ((i : ℕ) → 64 ≤ i → (i < 64 + slot * 64) ⊎ (128 + slot * 64 ≤ i) → (i < b) ⊎ (b + 8 ≤ i) → at_word new i ≡ at_word old i)
+
+-- Each volume that a row refers to is there.
+abbrev pub Backed : Image → List ℕ → Type 0
+Backed m b = (k v : ℕ) → k < 384 → v < 128 → refers b k ≡ v + 1 → there m v ≡ true
+
+-- And no target of the pending operation is.
+abbrev pub Cleaned : Image → List ℕ → Type 0
+Cleaned m b = (i v : ℕ) → i < 4 → v < 128 → refers b (384 + i) ≡ v + 1 → there m v ≡ false
+
 -- The area as it was when that was asked, as far as these speak of it.
 abbrev pub before : Request → Disk
 before r = record { frame = record { size = 0; free = 0; request = r }; now = r.now; since = r.since; past = []; failed = 0 }
 
 -- What a crash may leave, whenever it comes, by what was asked of the volumes: all of what `Kept`, `Creating`, `Cloning`,
--- `Deleting` or `Putting` says. So every volume but the one at hand is as it was, and the area has as many chunks.
+-- `Deleting`, `Putting`, `Making`, `Branching`, `Publishing` or `Upgrading` says. So every volume but the one at hand is as it was, and the area has as many chunks.
 --
 -- Volume-name contracts (the 128-record uniqueness scan lives inside `rv_volumes::create` and
 -- `rv_volumes::clone` via `check_name` so `Covers (Creating ...)` and `Covers (Cloning ...)` establish
@@ -380,7 +701,12 @@ meant zero r s = Kept (before r) s
 meant (suc zero) r s = Creating (before r) r.vol r.other (name_from r.words) s
 meant (suc (suc zero)) r s = Cloning (before r) r.vol r.other (name_from r.words) s
 meant (suc (suc (suc zero))) r s = Deleting (before r) r.vol s
-meant (suc (suc (suc (suc _)))) r s = Putting (before r) r.vol r.other r.words s
+meant (suc (suc (suc (suc zero)))) r s = Putting (before r) r.vol r.other r.words s
+meant (suc (suc (suc (suc (suc zero))))) r s = Making (before r) r.vol r.words s
+meant (suc (suc (suc (suc (suc (suc zero)))))) r s = Branching (before r) r.vol r.other r.words s
+meant (suc (suc (suc (suc (suc (suc (suc zero))))))) r s = Publishing (before r) r.vol r.other r.words s
+meant (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) r s = Upgrading (before r) r.other s
+meant (suc (suc (suc (suc (suc (suc (suc (suc (suc _))))))))) r s = Kept (before r) s
 
 abbrev pub Meant : Request → Image → Type 0
 Meant r s = meant r.kind r s

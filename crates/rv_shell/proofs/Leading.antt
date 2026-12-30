@@ -1,0 +1,94 @@
+-- The ways in are the rows of the inventory's forwards, each once: one more row of them, with a forward or without.
+
+from RattleGenerated.Prelude use Some, ThisTarget, ◌≢◌
+mod Leading ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.rv_shell.crate.needs use lead_back-loop-i-init-goal, lead_back-loop-i-preserved-goal
+from Rattle.rv_shell.specs use WayFollowed, WaysFollowed
+from Rattle.rv_net.specs use PutBack
+from Rattle.rv_net.types use Ways, Wires
+from Rattle.rv_switch.types use Graph
+from native.Decide use ℕ_discrete
+from native.List use get_elem?, get_elem?-eq-get_or, get_or
+from std.List use List
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- There is no way yet, and no row was looked at.
+no_way_yet : (bank : List ℕ) (g : Graph) (w : Ways) → ((i : ℕ) → i < 64 → get_or w.ways i 0 ≡ 0) → WaysFollowed bank g w 0
+unfolding WaysFollowed
+no_way_yet bank g w none = ((λ i lt _. absurd (omega (lt))), (λ i _ lt. none i lt), (λ i j li _ some _ _. absurd (some (none i li))))
+
+-- The next row is empty.
+no_forward : (bank : List ℕ) (g : Graph) (w : Ways) (n : ℕ) → n < 64 → get_or bank (5696 + n * 8) 0 ≡ 0
+    → WaysFollowed bank g w n → WaysFollowed bank g w (n + 1)
+unfolding WaysFollowed
+no_forward bank g w n lt row f =
+    ( (λ i li l. elim (ℕ_discrete i n) [
+        | yes is ↦ subst (λ k. WayFollowed bank g w k) (sym is) ((λ _. f.1 n omega lt), (λ some. absurd (some row)))
+        | no ne ↦ f.0 i (omega (li, ne)) l ]),
+      (λ i le l. f.1 i (omega (le)) l), f.2 )
+
+-- The next row's forward is made, as way `n`; it is from a port from which there was none.
+one_forward : (bank : List ℕ) (w : Wires) (old new : Ways) (n vm : ℕ) → n < 64 → get_or bank (5696 + n * 8) 0 ≢ 0 → get_or bank (5696 + n * 8 + 1) 0 ≢ 0
+    → get_or bank (64 + vm * 64) 0 ≡ get_or bank (5696 + n * 8 + 1) 0
+    → PutBack w old new n (get_or bank (5696 + n * 8) 0) vm (get_or bank (5696 + n * 8 + 2) 0) (get_or bank (5696 + n * 8 + 3) 0)
+    → WaysFollowed bank w.graph old n → WaysFollowed bank w.graph new (n + 1)
+unfolding WaysFollowed
+one_forward bank w old new n vm lt row id its p f =
+    let from : get_or new.ways n 0 % 65536 ≡ get_or bank (5696 + n * 8) 0 = omega (p.9, p.3, p.4) in
+    let others : (i : ℕ) → i ≢ n → get_or new.ways i 0 ≡ get_or old.ways i 0 = p.10 in
+    ( (λ i li l. elim (ℕ_discrete i n) [
+        | yes is ↦ subst (λ k. WayFollowed bank w.graph new k) (sym is)
+            ((λ z. absurd (row z)), (λ _. (vm, p.0, id, its, p.1, p.9, p.3, p.4)))
+        | no ne ↦
+            let same = others i ne in
+            let b = f.0 i (omega (li, ne)) l in
+            ((λ z. same ∙ b.0 z), (λ some. let x = b.1 some in (x.0, x.1, x.2, x.3, x.4, same ∙ x.5, x.6, x.7))) ]),
+      (λ i le l. others i (omega (le)) ∙ f.1 i (omega (le)) l),
+      (λ i j li lj wi wj same. elim (ℕ_discrete i n) [
+        | yes i_is ↦ elim (ℕ_discrete j n) [
+            | yes j_is ↦ i_is ∙ sym j_is
+            | no j_ne ↦ absurd (p.11 j lj (λ z. wj (others j j_ne ∙ z))
+                (ap (λ v. v % 65536) (sym (others j j_ne)) ∙ sym same ∙ ap (λ k. get_or new.ways k 0 % 65536) i_is ∙ from)) ]
+        | no i_ne ↦ elim (ℕ_discrete j n) [
+            | yes j_is ↦ absurd (p.11 i li (λ z. wi (others i i_ne ∙ z))
+                (ap (λ v. v % 65536) (sym (others i i_ne)) ∙ same ∙ ap (λ k. get_or new.ways k 0 % 65536) j_is ∙ from))
+            | no j_ne ↦ f.2 i j li lj (λ z. wi (others i i_ne ∙ z)) (λ z. wj (others j j_ne ∙ z))
+                (ap (λ v. v % 65536) (sym (others i i_ne)) ∙ same ∙ ap (λ v. v % 65536) (others j j_ne)) ] ]) )
+
+pub lead_back-loop-i-init {𝓁} : lead_back-loop-i-init-goal {𝓁}
+lead_back-loop-i-init known =
+    let e = known.forwards_anew.ensures in
+    (omega, e.graph, no_way_yet known.args.bank.now known.borrow-forwards_anew-2.new.graph known.borrow-forwards_anew.new e.none)
+
+pub lead_back-loop-i-preserved {𝓁} : lead_back-loop-i-preserved-goal {𝓁}
+lead_back-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let n = known.loop-i.i in
+    let bank = known.args.bank.now in
+    let w = known.borrow-forwards_anew-2.new in
+    let lt : n < 64 = known.loop-i-test.is in
+    let port : get_or bank (5696 + n * 8) 0 ≡ known.element-bank.value = grind (known.ranges, get_elem?-eq-get_or) in
+    let next : known.i.result ≡ n + 1 = known.i.is in
+    ( omega (lt, next), inv.1,
+      subst (λ k. WaysFollowed bank w.graph known.if-bank-ne0.ways k) (sym next) (elim known.if-bank-ne0.branch [
+      | inl some ↦ elim some.if-bank-eq0.branch [
+          | inl none ↦ absurd (omega (none.vm-is, (some.forward_back.ensures.made some.if-forward_back-ne0.is).0))
+          | inr its ↦
+              let p = some.forward_back.ensures.made some.if-forward_back-ne0.is in
+              let id : get_or bank (5696 + n * 8 + 1) 0 ≡ some.element-bank-2.value = grind (known.ranges, get_elem?-eq-get_or) in
+              let binding : get_or bank (5696 + n * 8 + 2) 0 ≡ some.element-bank-3.value = grind (known.ranges, get_elem?-eq-get_or) in
+              let inner : get_or bank (5696 + n * 8 + 3) 0 ≡ some.element-bank-4.value = grind (known.ranges, get_elem?-eq-get_or) in
+              let vm = some.if-bank-eq0.vm in
+              subst (λ x. WaysFollowed bank w.graph x (n + 1)) (sym some.ways-is)
+                (one_forward bank w known.loop-i.ways some.borrow-forward_back.new n vm lt (λ z. some.if-bank-ne0.is (sym port ∙ z))
+                  (λ z. its.if-bank-eq0.is (sym id ∙ z))
+                  (ap (λ k. get_or bank (64 + k * 64) 0) its.vm-is ∙ its.place_of-vm.ensures.its (omega (p.0, its.vm-is)) ∙ sym id)
+                  (subst (λ x. PutBack w known.loop-i.ways some.borrow-forward_back.new n x vm (get_or bank (5696 + n * 8 + 2) 0) (get_or bank (5696 + n * 8 + 3) 0)) (sym port)
+                    (subst (λ x. PutBack w known.loop-i.ways some.borrow-forward_back.new n known.element-bank.value vm x (get_or bank (5696 + n * 8 + 3) 0)) (sym binding)
+                      (subst (λ x. PutBack w known.loop-i.ways some.borrow-forward_back.new n known.element-bank.value vm some.element-bank-3.value x) (sym inner) p)))
+                  inv.2) ]
+      | inr none ↦ subst (λ x. WaysFollowed bank w.graph x (n + 1)) (sym none.ways-is)
+          (no_forward bank w.graph known.loop-i.ways n lt (port ∙ none.if-bank-ne0.is) inv.2) ]) )

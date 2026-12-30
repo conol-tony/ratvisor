@@ -1,0 +1,330 @@
+-- What is known of a machine's state on the drive while it is read, piece by piece, over many turns of a job: the checksums of its parts.
+
+from RattleGenerated.Prelude use Some, ThisTarget, ◌≢◌
+mod Sums ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌/◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.rv_area.specs use HeaderRead, ImageAt, Medium, StateRead, Token, at_word, content, disk_of
+from Rattle.rv_area.types use Volumes
+from Rattle.rv_state.specs use HeadFits, crc_word, crc_words
+from Rattle.rv_shell.specs use HasState, HeadOf, InPart, ReadOn, Loads, ReadTo, Right, SoFar, SumRead, Whole, crc_end, run_from, state_end, sum_at, words_from
+from Rattle.rv_shell.types use Image as JobImage
+from native.Decide use dec_lt
+from native.List use get_or, length, take
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A list that has them word by word begins with them.
+pub take_from : (l : List ℕ) (s : ℕ → ℕ) (from n : ℕ) → n ≤ length l → ((i : ℕ) → i < n → get_or l i 0 ≡ s (from + i)) → take n l ≡ words_from s from n
+unfolding words_from
+take_from l s from zero le at = refl
+take_from [] s from (suc n) le at = absurd (omega (le))
+take_from (x ∷ l) s from (suc n) le at =
+    ap (λ y. y ∷ take n l) (at 0 omega ∙ ap s omega)
+      ∙ ap (λ r. s from ∷ r) (take_from l s (from + 1) n (omega (le)) (λ i lt. at (suc i) (omega (lt)) ∙ ap s omega))
+
+pub words_from_get : (s : ℕ → ℕ) (from n i : ℕ) → i < n → get_or (words_from s from n) i 0 ≡ s (from + i)
+unfolding words_from
+words_from_get s from zero i lt = absurd (omega (lt))
+words_from_get s from (suc n) zero lt = ap s omega
+words_from_get s from (suc n) (suc i) lt = words_from_get s (from + 1) n i (omega (lt)) ∙ ap s omega
+
+-- The checksum of some words and of those after them is that of all of them.
+pub crc_on : (s : ℕ → ℕ) (from a b c : ℕ) → crc_words (words_from s (from + a) b) (crc_words (words_from s from a) c) ≡ crc_words (words_from s from (a + b)) c
+unfolding words_from crc_words
+crc_on s from zero b c =
+    let none : crc_words (words_from s from 0) c ≡ c = refl in
+    let here : from + 0 ≡ from = omega in
+    let nothing : b ≡ 0 + b = omega in
+    ap (λ k. crc_words (words_from s k b) (crc_words (words_from s from 0) c)) here ∙ ap (λ k. crc_words (words_from s from b) k) none
+      ∙ ap (λ n. crc_words (words_from s from n) c) nothing
+crc_on s from (suc a) b c =
+    let one : crc_words (words_from s from (suc a)) c ≡ crc_words (words_from s (from + 1) a) (crc_word c (s from)) = refl in
+    let here : from + suc a ≡ (from + 1) + a = omega in
+    let more : suc a + b ≡ suc (a + b) = omega in
+    let rest : crc_words (words_from s from (suc a + b)) c ≡ crc_words (words_from s (from + 1) (a + b)) (crc_word c (s from)) =
+        ap (λ n. crc_words (words_from s from n) c) more in
+    ap (λ k. crc_words (words_from s k b) (crc_words (words_from s from (suc a)) c)) here ∙ ap (λ k. crc_words (words_from s ((from + 1) + a) b) k) one
+      ∙ crc_on s (from + 1) a b (crc_word c (s from)) ∙ sym rest
+
+pub run_on : (s : ℕ → ℕ) (from a b : ℕ) → crc_words (words_from s (from + a) b) (run_from s from a) ≡ run_from s from (a + b)
+run_on s from a b = crc_on s from a b 4294967295
+
+-- What was read of a state is what it has there.
+pub state_words : (old mid : Volumes Token Medium) (id sector count n : ℕ) (s : ℕ → ℕ) → HasState old id s → StateRead old mid id sector count
+    → length mid.work.old.words ≡ 16384 → count ≤ 256 → n ≤ count * 64 → take n mid.work.old.words ≡ words_from s (sector * 64) n
+unfolding HasState StateRead
+state_words old mid id sector count n s has (a, row, read) long most le =
+    take_from mid.work.old.words s (sector * 64) n (omega (long, most, le))
+      (λ i lt. read.2 i (omega (lt, le)) ∙ has a row (sector * 64 + i) (omega (lt, le, read.0)))
+
+-- One piece more: the checksum goes on from that of all before it, and where one of the header's ends, all of the part has it.
+pub one_more : (was now : JobImage) (old : Volumes Token Medium) (s : ℕ → ℕ) (a : ℕ) → HasState old was.id s → ReadOn was now old → a ≤ was.at → SoFar s was a
+    → ((now.at ≢ 16) × (now.at ≢ 1040) × (now.at ≢ 2048) × (2048 < now.at → now.at ≢ state_end was.mib) → SoFar s now a)
+      × ((now.at ≡ 16) ⊎ (now.at ≡ 1040) ⊎ (now.at ≡ 2048) ⊎ (2048 < now.at) × (now.at ≡ state_end was.mib)
+          → Right s was.crcs a now.at (sum_at now.at) × (now.crc ≡ 4294967295))
+unfolding ReadOn SoFar Right
+one_more was now old s a has (mid, count, some, most, same, read, chunk, next, ends, zeros, goes, long, part) le had =
+    let words = state_words old mid was.id was.at count (count * 64) s has read long most omega in
+    let all : crc_words (take (count * 64) mid.work.old.words) was.crc ≡ run_from s (a * 64) ((now.at - a) * 64) =
+        ap (λ l. crc_words l was.crc) words ∙ ap (λ c. crc_words (words_from s (was.at * 64) (count * 64)) c) had
+          ∙ ap (λ k. crc_words (words_from s k (count * 64)) (run_from s (a * 64) ((was.at - a) * 64))) (omega (le))
+          ∙ run_on s (a * 64) ((was.at - a) * 64) (count * 64) ∙ ap (λ n. run_from s (a * 64) n) (omega (le, next)) in
+    ( (λ off. goes off ∙ all), (λ end. (ap crc_end (sym all) ∙ (ends end).0, (ends end).1)) )
+
+-- What was read as the header of an image is what the state begins with.
+pub header_words : (old mid : Volumes Token Medium) (id : ℕ) (s : ℕ → ℕ) → HasState old id s → HeaderRead old mid id → length mid.work.old.words ≡ 16384
+    → take 512 mid.work.old.words ≡ words_from s 0 512
+unfolding HasState HeaderRead
+header_words old mid id s has (a, row, eight, read, sum) long =
+    take_from mid.work.old.words s 0 512 (omega (long)) (λ i lt. read i lt ∙ has a row i (omega (lt, eight)) ∙ ap s omega)
+
+-- What a piece is, whatever it says.
+moves : (was now : JobImage) (old : Volumes Token Medium) → ReadOn was now old → was.at < now.at
+unfolding ReadOn
+moves was now old on = omega (on.2, on.7)
+
+in_part : (was now : JobImage) (old : Volumes Token Medium) → ReadOn was now old → InPart was.at now.at was.mib
+unfolding ReadOn
+in_part was now old on = on.12
+
+starts : (was now : JobImage) (old : Volumes Token Medium) → ReadOn was now old
+    → (now.at ≡ 16) ⊎ (now.at ≡ 1040) ⊎ (now.at ≡ 2048) ⊎ (2048 < now.at) × (now.at ≡ state_end was.mib) → now.crc ≡ 4294967295
+unfolding ReadOn
+starts was now old on end = (on.8 end).1
+
+-- What the header says of the size.
+mib_fits : (s : ℕ → ℕ) (image : JobImage) → HeadOf s image → (1 ≤ image.mib) × (image.mib ≤ 15360)
+unfolding HeadOf HeadFits
+mib_fits s image (fits, id, mib, crcs) =
+    let at : get_or (words_from s 0 512) 12 0 ≡ s 12 = words_from_get s 0 512 12 omega in
+    omega (at, mib, fits.5, fits.6)
+
+abbrev AtEnd : ℕ → ℕ → Type 0
+AtEnd at mib = (at ≡ 16) ⊎ (at ≡ 1040) ⊎ (at ≡ 2048) ⊎ (2048 < at) × (at ≡ state_end mib)
+
+-- Nothing has the checksum that each part begins with.
+nothing_yet : (s : ℕ → ℕ) (image : JobImage) (a : ℕ) → image.at ≡ a → image.crc ≡ 4294967295 → SoFar s image a
+unfolding SoFar words_from crc_words
+nothing_yet s image a at crc =
+    let none : 0 ≡ (image.at - a) * 64 = omega (at) in
+    crc ∙ ap (λ n. run_from s (a * 64) n) none
+
+-- One part, from sector `a` to before sector `b`, after one piece more, wherever that is.
+part_on : (was now : JobImage) (old : Volumes Token Medium) (s : ℕ → ℕ) (a b k : ℕ) → HasState old was.id s → ReadOn was now old → now.crcs ≡ was.crcs
+    → AtEnd b was.mib → sum_at b ≡ k → a < b → (was.at < a → (now.at ≤ a) × AtEnd a was.mib) → (was.at < b → now.at ≤ b) → (a < now.at → now.at < b → AtEnd now.at was.mib → ⊥)
+    → (a ≤ was.at → was.at < b → SoFar s was a) → (b ≤ was.at → Right s was.crcs a b k)
+    → (a ≤ now.at → now.at < b → SoFar s now a) × (b ≤ now.at → Right s now.crcs a b k)
+part_on was now old s a b k has on crcs end is_k some before within none_in had done =
+    let more = moves was now old on in
+    elim (dec_lt was.at a) [
+    | yes early ↦
+        ( (λ ge lt. let at : now.at ≡ a = omega (ge, (before early).0) in nothing_yet s now a at (starts was now old on (subst (λ x. AtEnd x was.mib) (sym at) (before early).1))),
+          (λ ge. absurd (omega (ge, some, (before early).0))) )
+    | no here ↦ elim (dec_lt was.at b) [
+      | yes in_it ↦
+          let its = one_more was now old s a has on (omega (here)) (had (omega (here)) in_it) in
+          ( (λ ge lt.
+              let past : a < now.at = omega (here, more) in
+              its.0 ((λ e. none_in past lt (inl e)), (λ e. none_in past lt (inr (inl e))), (λ e. none_in past lt (inr (inr (inl e)))), (λ big e. none_in past lt (inr (inr (inr (big, e))))))),
+            (λ ge.
+              let at : now.at ≡ b = omega (ge, within in_it) in
+              subst (λ c. Right s c a b k) (sym crcs)
+                (subst (λ x. Right s was.crcs a b x) (ap sum_at at ∙ is_k) (subst (λ x. Right s was.crcs a x (sum_at now.at)) at (its.1 (subst (λ x. AtEnd x was.mib) (sym at) end)).0))) )
+      | no past ↦
+          ( (λ ge lt. absurd (omega (lt, past, more))),
+            (λ ge. subst (λ c. Right s c a b k) (sym crcs) (done (omega (past)))) ) ] ]
+
+-- The parts of a state that end before `now`, or are under way, after one piece more.
+pub read_to : (was now : JobImage) (old : Volumes Token Medium) (s : ℕ → ℕ) → HasState old was.id s → ReadOn was now old
+    → now ≡ record was { at = now.at; crc = now.crc } → ReadTo s was → ReadTo s now
+unfolding ReadTo HeadOf
+read_to was now old s has on same_ to =
+    let mib : now.mib ≡ was.mib = ap (λ (i : JobImage). i.mib) same_ in
+    let crcs : now.crcs ≡ was.crcs = ap (λ (i : JobImage). i.crcs) same_ in
+    let id : now.id ≡ was.id = ap (λ (i : JobImage). i.id) same_ in
+    let head : HeadOf s now = (to.0.0, to.0.1 ∙ sym id, to.0.2 ∙ sym mib, (λ i lt. ap (λ l. get_or l i 0) crcs ∙ to.0.3 i lt)) in
+    let m = mib_fits s was to.0 in
+    let end : state_end was.mib ≡ 2048 + was.mib * 2048 = omega (m) in
+    let more = moves was now old on in
+    let in_ = in_part was now old on in
+    let one = part_on was now old s 8 16 0 has on crcs (inl refl) refl omega (λ early. absurd (omega (early, to.1))) (λ lt. omega (lt, in_))
+        (λ low high is. omega (low, high, is, end, m)) (λ _ lt. to.2 lt) to.3 in
+    let two = part_on was now old s 16 1040 1 has on crcs (inr (inl refl)) refl omega (λ early. (omega (early, in_), inl refl)) (λ lt. omega (lt, in_))
+        (λ low high is. omega (low, high, is, end, m)) to.4 to.5 in
+    let three = part_on was now old s 1040 2048 2 has on crcs (inr (inr (inl refl))) refl omega (λ early. (omega (early, in_), inr (inl refl))) (λ lt. omega (lt, in_))
+        (λ low high is. omega (low, high, is, end, m)) to.6 to.7 in
+    let last : sum_at (state_end was.mib) ≡ 3 = grind (end, m) in
+    let four = part_on was now old s 2048 (state_end was.mib) 3 has on crcs (inr (inr (inr (omega (end, m), refl)))) last (omega (end, m)) (λ early. (omega (early, in_), inr (inr (inl refl))))
+        (λ lt. omega (lt, in_, end, m)) (λ low high is. omega (low, high, is, end, m)) to.8 to.9 in
+    ( head, omega (to.1, more), (λ lt. one.0 (omega (to.1, more)) lt), one.1, two.0, two.1, three.0, three.1,
+      (λ ge lt. four.0 ge (subst (λ x. now.at < state_end x) mib lt)),
+      (λ ge. subst (λ x. Right s now.crcs 2048 (state_end x) 3) (sym mib) (four.1 (subst (λ x. state_end x ≤ now.at) mib ge))) )
+
+-- ---- Resume and restore ----
+
+-- It matters of a drive only what it has, and what its inventory says.
+pub state_read_from : (old by new : Volumes Token Medium) (id sector count : ℕ) → disk_of by ≡ disk_of old → by.work.old.graph ≡ old.work.old.graph
+    → StateRead by new id sector count → StateRead old new id sector count
+unfolding StateRead
+state_read_from old by new id sector count disk graph (a, row, read) =
+    ( a, subst (λ g. ImageAt g id a) graph row, (subst (λ g. sector + count ≤ at_word g (a + 10)) graph read.0, read.1,
+       λ i lt. read.2 i lt ∙ ap (λ d. content d.now (at_word by.work.old.graph (a + 7)) (sector * 64 + i)) disk
+        ∙ ap (λ g. content (disk_of old).now (at_word g (a + 7)) (sector * 64 + i)) graph) )
+
+-- What was looked at of a state, with its checksum, is so of what it has.
+pub sum_has : (old : Volumes Token Medium) (id sector count len sum : ℕ) (s : ℕ → ℕ) → HasState old id s → SumRead old id sector count len sum → count ≤ 256
+    → len ≤ count * 64 → sum ≡ run_from s (sector * 64) len
+unfolding SumRead
+sum_has old id sector count len sum s has (mid, same, read, is, long) most le =
+    sym is ∙ ap (λ l. crc_words l 4294967295) (state_words old mid id sector count len s has read long most le)
+
+pub head_same : (s : ℕ → ℕ) (a b : JobImage) → b.id ≡ a.id → b.mib ≡ a.mib → b.crcs ≡ a.crcs → HeadOf s a → HeadOf s b
+unfolding HeadOf
+head_same s a b id mib crcs h = (h.0, h.1 ∙ sym id, h.2 ∙ sym mib, (λ i lt. ap (λ l. get_or l i 0) crcs ∙ h.3 i lt))
+
+pub right_same : (s : ℕ → ℕ) (old new : List ℕ) (a b k : ℕ) → new ≡ old → Right s old a b k → Right s new a b k
+right_same s old new a b k is r = subst (λ c. Right s c a b k) (sym is) r
+
+pub right_is : (s : ℕ → ℕ) (crcs : List ℕ) (a b k sum : ℕ) → sum ≡ run_from s (a * 64) ((b - a) * 64) → crc_end sum ≡ get_or crcs k 0 → Right s crcs a b k
+unfolding Right
+right_is s crcs a b k sum is end = ap crc_end (sym is) ∙ end
+
+pub so_far_is : (s : ℕ → ℕ) (image : JobImage) (a : ℕ) → image.crc ≡ run_from s (a * 64) ((image.at - a) * 64) → SoFar s image a
+unfolding SoFar
+so_far_is s image a is = is
+
+pub state_long : (mib : ℕ) → 2048 ≤ state_end mib
+state_long mib = omega
+
+abbrev pub KnownFirst : (ℕ → ℕ) → ℕ → ℕ → JobImage → Type 0
+KnownFirst s step size image = (1 ≤ step → HeadOf s image) × (2 ≤ step → Right s image.crcs 8 16 0)
+  × (step ≡ 3 → (1114 ≤ image.at) × (image.at < 2048 → SoFar s image 1040) × (2048 ≤ image.at → Right s image.crcs 1040 2048 2))
+  × (3 ≤ step → image.part ≡ run_from s 66560 4736) × (4 ≤ step → Right s image.crcs 1040 2048 2) × (5 ≤ step → size ≡ image.mib * 1048576)
+
+pub known_first : (s : ℕ → ℕ) (step done size : ℕ) (image : JobImage) → Loads s 1 step done size image → KnownFirst s step size image
+unfolding Loads
+known_first s step done size image loads = let k = loads.0 refl in (k.1, k.2, k.3, k.4, k.5, k.6)
+
+pub first_known : (s : ℕ → ℕ) (step size : ℕ) (image : JobImage) → KnownFirst s step size image → Loads s 1 step 0 size image
+unfolding Loads
+first_known s step size image k =
+    ( (λ _. (refl, k.0, k.1, k.2, k.3, k.4, k.5)), (λ is. absurd (elim is [ | inl l ↦ omega (l) | inr r ↦ omega (r) ])), (λ is. absurd (omega (is))),
+      (λ is. absurd (omega (is))), (λ le _. absurd (omega (le))) )
+
+pub placed_known : (s : ℕ → ℕ) (size : ℕ) (image : JobImage) → HeadOf s image → Right s image.crcs 8 16 0 → image.part ≡ run_from s 66560 4736 → Right s image.crcs 1040 2048 2
+    → size ≡ image.mib * 1048576 → image.at ≡ 0 → image.crc ≡ 4294967295 → Loads s 4 0 0 size image
+unfolding Loads
+placed_known s size image head profile part devices is at crc =
+    ( (λ one. absurd (omega (one))), (λ _. (head, profile, part, devices, is)), (λ _. (refl, at, crc)), (λ five. absurd (omega (five))), (λ le _. absurd (omega (le))) )
+
+-- One piece more of the zeros behind the devices.
+pub rest_on : (was now : JobImage) (old : Volumes Token Medium) (s : ℕ → ℕ) → HasState old was.id s → ReadOn was now old
+    → now ≡ record was { at = now.at; crc = now.crc } → HeadOf s was → 1114 ≤ was.at → was.at < 2048 → SoFar s was 1040
+    → (1114 ≤ now.at) × (now.at < 2048 → SoFar s now 1040) × (2048 ≤ now.at → Right s now.crcs 1040 2048 2)
+rest_on was now old s has on same_ head from lt had =
+    let crcs : now.crcs ≡ was.crcs = ap (λ (i : JobImage). i.crcs) same_ in
+    let m = mib_fits s was head in
+    let end : state_end was.mib ≡ 2048 + was.mib * 2048 = omega (m) in
+    let more = moves was now old on in
+    let in_ = in_part was now old on in
+    let one = part_on was now old s 1040 2048 2 has on crcs (inr (inr (inl refl))) refl omega (λ early. absurd (omega (early, from))) (λ low. omega (low, in_))
+        (λ low high is. omega (low, high, is, end, m)) (λ _ _. had) (λ ge. absurd (omega (ge, lt))) in
+    (omega (from, more), one.0 (omega (from, more)), one.1)
+
+-- What is so in the copying phase of what was read before it, and of how far it is.
+abbrev Before : (ℕ → ℕ) → ℕ → JobImage → Type 0
+Before s size image = HeadOf s image × Right s image.crcs 8 16 0 × (image.part ≡ run_from s 66560 4736) × Right s image.crcs 1040 2048 2 × (size ≡ image.mib * 1048576)
+
+abbrev Far : (ℕ → ℕ) → ℕ → ℕ → JobImage → Type 0
+Far s done size image = (done ≤ size) × (done < size → image.at ≡ 0) × (image.at ≤ 129) × (image.at ≡ 0 → image.crc ≡ run_from s 131072 (done / 8))
+  × (1 ≤ image.at → Right s image.crcs 2048 (state_end image.mib) 3)
+  × (1 ≤ image.at → image.at ≤ 65 → image.crc ≡ run_from s 1024 ((image.at - 1) * 1024))
+  × (66 ≤ image.at → Right s image.crcs 16 1040 1 × (image.crc ≡ run_from s 1024 ((image.at - 65) * 1024)))
+
+copying : (s : ℕ → ℕ) (step done size : ℕ) (image : JobImage) → Loads s 5 step done size image → Before s size image × Far s done size image
+unfolding Loads
+copying s step done size image loads = (loads.1 (inr refl), loads.3 refl)
+
+copied : (s : ℕ → ℕ) (step done size : ℕ) (image : JobImage) → Before s size image → Far s done size image → Loads s 5 step done size image
+unfolding Loads
+copied s step done size image before far =
+    ( (λ one. absurd (omega (one))), (λ _. before), (λ four. absurd (omega (four))), (λ _. far), (λ le _. absurd (omega (le))) )
+
+-- Another `at` and another `crc` say nothing else of what was read before.
+before_same : (s : ℕ → ℕ) (size : ℕ) (old new : JobImage) → new ≡ record old { at = new.at; crc = new.crc } → Before s size old → Before s size new
+before_same s size old new is b =
+    let crcs : new.crcs ≡ old.crcs = ap (λ (i : JobImage). i.crcs) is in
+    let mib : new.mib ≡ old.mib = ap (λ (i : JobImage). i.mib) is in
+    ( head_same s old new (ap (λ (i : JobImage). i.id) is) mib crcs b.0, right_same s old.crcs new.crcs 8 16 0 crcs b.1,
+      ap (λ (i : JobImage). i.part) is ∙ b.2, right_same s old.crcs new.crcs 1040 2048 2 crcs b.3, b.4 ∙ ap (λ m. m * 1048576) (sym mib) )
+
+-- 128 KiB more of the memory.
+pub window_on : (s : ℕ → ℕ) (step done size : ℕ) (old new : JobImage) → Loads s 5 step done size old → new ≡ record old { at = old.at; crc = new.crc }
+    → done < size → done % 131072 ≡ 0 → 131072 ≤ size - done → new.crc ≡ crc_words (words_from s ((2048 + done / 512) * 64) 16384) old.crc → Loads s 5 step (done + 131072) size new
+window_on s step done size old new loads is lt whole room crc =
+    let had = copying s step done size old loads in
+    let at : new.at ≡ 0 = ap (λ (i : JobImage). i.at) is ∙ had.1.1 lt in
+    let sum : new.crc ≡ run_from s 131072 ((done + 131072) / 8) =
+        crc ∙ ap (λ c. crc_words (words_from s ((2048 + done / 512) * 64) 16384) c) (had.1.3 (had.1.1 lt))
+          ∙ ap (λ k. crc_words (words_from s k 16384) (run_from s 131072 (done / 8))) (omega (whole))
+          ∙ run_on s 131072 (done / 8) 16384 ∙ ap (λ n. run_from s 131072 n) (omega (whole)) in
+    let is2 : new ≡ record old { at = new.at; crc = new.crc } = subst (λ k. new ≡ record old { at = k; crc = new.crc }) (sym (ap (λ (i : JobImage). i.at) is)) is in
+    copied s step (done + 131072) size new (before_same s size old new is2 had.0)
+      ( omega (room, lt), (λ _. at), omega (at), (λ _. sum), (λ one. absurd (omega (one, at))), (λ one _. absurd (omega (one, at))), (λ more. absurd (omega (more, at))) )
+
+-- All of the memory has its checksum.
+pub memory_right : (s : ℕ → ℕ) (step done size : ℕ) (old new : JobImage) → Loads s 5 step done size old → size ≤ done → old.at ≡ 0 → crc_end old.crc ≡ get_or old.crcs 3 0
+    → new ≡ record old { at = new.at; crc = new.crc } → new.at ≡ 1 → new.crc ≡ 4294967295 → Loads s 5 step done size new
+unfolding words_from crc_words
+memory_right s step done size old new loads all none end is at crc =
+    let had = copying s step done size old loads in
+    let m = mib_fits s old had.0.0 in
+    let crcs : new.crcs ≡ old.crcs = ap (λ (i : JobImage). i.crcs) is in
+    let mib : new.mib ≡ old.mib = ap (λ (i : JobImage). i.mib) is in
+    let long : done / 8 ≡ (state_end old.mib - 2048) * 64 = omega (had.1.0, all, had.0.4, m) in
+    let right : Right s old.crcs 2048 (state_end old.mib) 3 =
+        right_is s old.crcs 2048 (state_end old.mib) 3 old.crc (had.1.3 none ∙ ap (λ n. run_from s 131072 n) long) end in
+    copied s step done size new (before_same s size old new is had.0)
+      ( had.1.0, (λ lt. absurd (omega (lt, all))), omega (at), (λ z. absurd (omega (z, at))),
+        (λ _. subst (λ x. Right s new.crcs 2048 (state_end x) 3) (sym mib) (right_same s old.crcs new.crcs 2048 (state_end old.mib) 3 crcs right)),
+        (λ _ _. crc ∙ ap (λ k. run_from s 1024 ((k - 1) * 1024)) (sym at)), (λ more. absurd (omega (more, at))) )
+
+-- One processor's record more, the first time or the second; and in between all of them have their checksum.
+pub record_on : (s : ℕ → ℕ) (step done size sum : ℕ) (old new : JobImage) → Loads s 5 step done size old → size ≤ done → old.at ≢ 0 → old.at ≤ 128
+    → (old.at ≡ 65) × (crc_end old.crc ≡ get_or old.crcs 1 0) × (sum ≡ 4294967295) ⊎ (old.at ≢ 65) × (sum ≡ old.crc)
+    → new ≡ record old { at = new.at; crc = new.crc } → new.at ≡ old.at + 1 → new.crc ≡ crc_words (words_from s ((16 + (old.at - 1) % 64 * 16) * 64) 1024) sum
+    → Loads s 5 step done size new
+unfolding words_from crc_words
+record_on s step done size sum old new loads all some most between is at crc =
+    let had = copying s step done size old loads in
+    let far = had.1 in
+    let crcs : new.crcs ≡ old.crcs = ap (λ (i : JobImage). i.crcs) is in
+    let mib : new.mib ≡ old.mib = ap (λ (i : JobImage). i.mib) is in
+    let one : 1 ≤ old.at = omega (some) in
+    let k = (old.at - 1) % 64 in
+    let before : sum ≡ run_from s 1024 (k * 1024) = elim between [
+        | inl way ↦ let zero_ : 0 ≡ k * 1024 = omega (way.0) in way.2 ∙ ap (λ n. run_from s 1024 n) zero_
+        | inr way ↦ elim (dec_lt old.at 65) [
+          | yes first ↦ let n : (old.at - 1) * 1024 ≡ k * 1024 = omega (first, one) in way.1 ∙ far.5 one (omega (first)) ∙ ap (λ n. run_from s 1024 n) n
+          | no second ↦ let n : (old.at - 65) * 1024 ≡ k * 1024 = omega (second, way.0, most) in way.1 ∙ (far.6 (omega (second, way.0))).1 ∙ ap (λ n. run_from s 1024 n) n ] ] in
+    let next : new.crc ≡ run_from s 1024 (k * 1024 + 1024) =
+        crc ∙ ap (λ c. crc_words (words_from s ((16 + k * 16) * 64) 1024) c) before
+          ∙ ap (λ j. crc_words (words_from s j 1024) (run_from s 1024 (k * 1024))) omega ∙ run_on s 1024 (k * 1024) 1024 in
+    let right : 65 ≤ old.at → Right s old.crcs 16 1040 1 = λ ge. elim between [
+        | inl way ↦ right_is s old.crcs 16 1040 1 old.crc (far.5 one (omega (way.0)) ∙ (let n : (old.at - 1) * 1024 ≡ (1040 - 16) * 64 = omega (way.0) in ap (λ n. run_from s 1024 n) n)) way.1
+        | inr way ↦ (far.6 (omega (ge, way.0))).0 ] in
+    copied s step done size new (before_same s size old new is had.0)
+      ( far.0, (λ lt. absurd (omega (lt, all))), omega (at, most), (λ z. absurd (omega (z, at))),
+        (λ _. subst (λ x. Right s new.crcs 2048 (state_end x) 3) (sym mib) (right_same s old.crcs new.crcs 2048 (state_end old.mib) 3 crcs (far.4 one))),
+        (λ _ le. let n : k * 1024 + 1024 ≡ (new.at - 1) * 1024 = omega (at, le, one) in next ∙ ap (λ n. run_from s 1024 n) n),
+        (λ ge. (right_same s old.crcs new.crcs 16 1040 1 crcs (right (omega (ge, at))), (let n : k * 1024 + 1024 ≡ (new.at - 65) * 1024 = omega (at, ge, most) in next ∙ ap (λ n. run_from s 1024 n) n))) )
+
+-- All of it had its checksum, and each place its record.
+pub all_right : (s : ℕ → ℕ) (step next done size : ℕ) (image : JobImage) → Loads s 5 step done size image → 128 < image.at → Loads s 6 next done size image
+unfolding Loads Whole
+all_right s step next done size image loads past =
+    let had = copying s step done size image loads in
+    ( (λ one. absurd (omega (one))), (λ is. absurd (elim is [ | inl l ↦ omega (l) | inr r ↦ omega (r) ])), (λ four. absurd (omega (four))), (λ five. absurd (omega (five))),
+      (λ _ _. ((had.0.0, had.0.1, (had.1.6 (omega (past))).0, had.0.3, had.1.4 (omega (past))), omega (past, had.1.2))) )

@@ -1,0 +1,270 @@
+-- What a save knows of the state that it makes, from one turn of its job to the next, however the step before was counted.
+
+from RattleGenerated.Prelude use Bool, ThisTarget, false, true, ◌≢◌
+mod Counting ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.rv_area.specs use Medium, Token
+from Rattle.rv_area.types use Disks, Volumes
+from Rattle.rv_shell.crate.needs use job_step-returns-clause-save-goal
+from Rattle.rv_shell.crate.proofs.Heading use unasked
+from Rattle.rv_shell.specs use has_steps, Blank, CutSaved, Gave, ImageAsked, OwnersAre, SameSave, SaveTaken, SaveTurn, SaveWork, Saves, SavesBy, SumsAll, SumsTo, SuspendedBy, at_phase, next_phase
+from Rattle.rv_shell.types use Image as JobImage, Job, Shell, Task, Vms
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+both : (r : Bool) → (r ≡ true) ⊎ (r ≡ false)
+both true = inl refl
+both false = inr refl
+
+-- The phases of a save come one after another.
+save_next : (p : ℕ) → 1 ≤ p → p < 11 → next_phase 1 p ≢ 0 → (next_phase 1 p ≡ p + 1) × (p ≤ 7)
+save_next p some low goes = grind
+
+never_blocked : (p : ℕ) → next_phase 1 p ≢ 12
+never_blocked p is = grind
+
+-- Nothing is made yet.
+nothing_made : (s : ℕ → ℕ) (image : JobImage) (done size all : ℕ) → image.at ≡ 0 → done ≡ 0 → SumsTo s image done size all
+unfolding SumsTo
+nothing_made s image done size all at none =
+    ( omega (at), (λ _. none), omega (none), (λ ge. absurd (omega (ge, at))), (λ ge _. absurd (omega (ge, at))), (λ ge. absurd (omega (ge, at))), (λ ge. absurd (omega (ge, at))),
+      (λ ge _. absurd (omega (ge, at))) )
+
+-- A piece that the drive has but that isn't counted: it is one more than the job has to copy, and of such a job nothing is said of its memory.
+not_counted : (s : ℕ → ℕ) (image : JobImage) (done size all : ℕ) → SumsTo s image (done + 131072) size all → (size ≤ all → ⊥) → SumsTo s image done size all
+unfolding SumsTo
+not_counted s image done size all had none =
+    ( had.0, (λ lt. absurd (omega (had.1 lt))), omega (had.2), had.3, had.4, had.5, had.6, (λ _ fits. absurd (none fits)) )
+
+fits_in : (s : ℕ → ℕ) (image : JobImage) (done size all : ℕ) → SumsTo s image done size all → done ≤ size
+unfolding SumsTo
+fits_in s image done size all had = had.2
+
+-- **A report is counted for what it is**, also here.
+save_counted : (s : ℕ → ℕ) (dv : Vms) (old new : Job) (t now : Task) (what bytes : ℕ) (r : Bool)
+    → old.kind ≡ 1 → SavesBy s what old t → (what ≡ 0 → bytes ≡ 131072) → now ≡ record t { why = now.why } → (old.phase ≡ 5 → OwnersAre dv old)
+    → (what ≡ 0 → (old.phase ≡ 5) ⊎ (old.phase ≡ 11) ⊎ (old.phase ≡ 12) ⊎ (old.phase ≡ 0))
+    → (r ≡ false → new ≡ old)
+    → (new.phase ≡ 6 → old.phase ≢ 6 → old.phase ≢ 12 → old.done ≡ old.all)
+    → (r ≡ true → old.phase < 11 → what ≡ 1 → (new.kind ≡ 0) × (new.phase ≡ 0) ⊎ (next_phase old.kind old.phase ≢ 0) × (new ≡ record old { phase = next_phase old.kind old.phase }))
+    → (r ≡ true → old.phase < 11 → what ≡ 0 → new ≡ record old { done = old.done + bytes })
+    → (r ≡ true → old.phase < 12 → what ≡ 2 → new ≡ record old { phase = 12; stuck = old.phase })
+    → (r ≡ true → old.phase ≡ 12 → (what ≡ 3) × (new ≡ record old { phase = old.stuck; stuck = 0 }))
+    → (r ≡ true → old.phase ≡ 11 → what ≢ 2 → (new.kind ≡ 0) × (new.phase ≡ 0))
+    → (r ≡ true → (1 ≤ old.phase) × (old.phase ≤ 12)) → (r ≡ true → old.phase < 11 → what ≤ 2)
+    → (old.phase ≡ 5 → OwnersAre dv old → (what ≡ 0 → 1 ≤ bytes → bytes ≤ 131072 → old.done + bytes ≤ old.all → r ≡ true) × (what ≡ 2 → r ≡ true))
+    → Saves s new now
+unfolding Saves SavesBy
+save_counted s dv old new t now what bytes r one had size same owned where_ missed done_ on counts waits wakes undone begun says taken kind =
+    let was = had one in
+    let image : now.image ≡ t.image = ap (λ (x : Task). x.image) same in
+    let fork : now.fork ≡ t.fork = ap (λ (x : Task). x.fork) same in
+    let blank_ : Blank s now.fork.count → Blank s t.fork.count = λ blank. subst (λ f. Blank s f.count) fork blank in
+    let to : (d a : ℕ) → SumsTo s t.image d t.fork.size a → SumsTo s now.image d now.fork.size a =
+        λ d a sums. subst (λ (x : Task). SumsTo s x.image d x.fork.size a) (sym same) sums in
+    let all_ : (d e : ℕ) → e ≡ d → SumsAll s t.image.crcs t.fork.size × (d ≡ t.fork.size) → SumsAll s now.image.crcs now.fork.size × (e ≡ now.fork.size) =
+        λ d e is sums. (subst (λ (x : Task). SumsAll s x.image.crcs x.fork.size) (sym same) sums.0, is ∙ subst (λ (x : Task). d ≡ x.fork.size) (sym same) sums.1) in
+    let at0 : t.image.at ≡ 0 → now.image.at ≡ 0 = λ is. ap (λ (i : JobImage). i.at) image ∙ is in
+    elim (both r) [
+    | inr left_ ↦
+        let still = missed left_ in
+        subst (λ (j : Job). (1 ≤ at_phase j → at_phase j < 5 → (now.image.at ≡ 0) × (j.done ≡ 0))
+            × (Blank s now.fork.count → (j.phase ≡ 5 → SumsTo s now.image j.done now.fork.size j.all) × (6 ≤ at_phase j → at_phase j ≤ 10 → SumsAll s now.image.crcs now.fork.size × (j.done ≡ now.fork.size)))) (sym still)
+          ( (λ some low. let its = was.0 some low in (at0 its.0, its.1)),
+            (λ blank.
+              let sums = was.2 (blank_ blank) in
+              ( (λ five.
+                  let its = sums.0 five in
+                  let not_yes : r ≡ true → ⊥ = λ sure. absurd (grind only (sure, left_)) in
+                  let c : (what ≡ 0) ⊎ (what ≡ 1) ⊎ (what ≡ 2) ⊎ (what ≢ 0) × (what ≢ 1) × (what ≢ 2) = omega in
+                  to old.done old.all (elim c [
+                    | inl z ↦
+                        let more = its.0 z in
+                        not_counted s t.image old.done t.fork.size old.all more (λ fits.
+                          not_yes ((taken five (owned five)).0 z (omega (size z)) (omega (size z)) (omega (size z, fits, fits_in s t.image (old.done + 131072) t.fork.size old.all more))))
+                    | inr (inl o) ↦ (its.1 o).0
+                    | inr (inr (inl w)) ↦ absurd (not_yes ((taken five (owned five)).1 w))
+                    | inr (inr (inr n)) ↦ its.2 n.0 n.1 n.2 ])),
+                (λ high top. all_ old.done old.done refl (sums.1 high top)) )) )
+    | inl sure ↦
+        let from_ = begun sure in
+        let gone : new.kind ≡ 0 → ⊥ = λ none. absurd (omega (none, kind)) in
+        let half : (old.phase < 11) ⊎ (old.phase ≡ 11) ⊎ (old.phase ≡ 12) = omega (from_.1) in
+        elim half [
+        | inl low ↦
+            let top = says sure low in
+            let here : at_phase old ≡ old.phase = grind only (low) in
+            let c : (what ≡ 0) ⊎ (what ≡ 1) ⊎ (what ≡ 2) = omega (top) in
+            elim c [
+            | inl z ↦
+                let is = counts sure low z in
+                let five : old.phase ≡ 5 = elim (where_ z) [ | inl p ↦ p | inr (inl p) ↦ absurd (omega (p, low)) | inr (inr (inl p)) ↦ absurd (omega (p, low)) | inr (inr (inr p)) ↦ absurd (omega (p, from_.0)) ] in
+                let phase : new.phase ≡ 5 = ap (λ (j : Job). j.phase) is ∙ five in
+                let at : at_phase new ≡ 5 = grind only (phase) in
+                let done : new.done ≡ old.done + 131072 = ap (λ (j : Job). j.done) is ∙ ap (λ n. old.done + n) (size z) in
+                let all : new.all ≡ old.all = ap (λ (j : Job). j.all) is in
+                ( (λ _ under. absurd (omega (at, under))),
+                  (λ blank.
+                    ( (λ _. subst (λ d. SumsTo s now.image d now.fork.size new.all) (sym done) (subst (λ a. SumsTo s now.image (old.done + 131072) now.fork.size a) (sym all)
+                        (to (old.done + 131072) old.all (((was.2 (blank_ blank)).0 five).0 z)))),
+                      (λ high _. absurd (omega (at, high))) )) )
+            | inr (inl o) ↦ elim (on sure low o) [
+              | inl none ↦ absurd (gone none.0)
+              | inr goes ↦
+                  let kind_ : next_phase old.kind old.phase ≡ next_phase 1 old.phase = ap (λ k. next_phase k old.phase) one in
+                  let next = save_next old.phase from_.0 low (λ zero_. goes.0 (kind_ ∙ zero_)) in
+                  let phase : new.phase ≡ old.phase + 1 = ap (λ (j : Job). j.phase) goes.1 ∙ kind_ ∙ next.0 in
+                  let at : at_phase new ≡ old.phase + 1 = (let below : new.phase ≢ 12 = omega (phase, next.1) in grind only (below, phase)) in
+                  let done : new.done ≡ old.done = ap (λ (j : Job). j.done) goes.1 in
+                  ( (λ _ under. let its = was.0 (omega (here, from_.0)) (omega (here, at, under)) in (at0 its.0, done ∙ its.1)),
+                    (λ blank.
+                      ( (λ five. let its = was.0 (omega (here, from_.0)) (omega (here, phase, five)) in nothing_made s now.image new.done now.fork.size new.all (at0 its.0) (done ∙ its.1)),
+                        (λ high _.
+                          let sums = was.2 (blank_ blank) in
+                          let which : (old.phase ≡ 5) ⊎ (6 ≤ old.phase) = omega (at, high) in
+                          all_ old.done new.done done (elim which [
+                            | inl five ↦
+                                let its = (sums.0 five).1 o in
+                                (its.2 (omega (its.1, done_ (omega (phase, five)) (omega (five)) (omega (five)))), its.1)
+                            | inr far ↦ sums.1 (omega (here, far)) (omega (here, low)) ])) )) ) ]
+            | inr (inr w) ↦
+                let is = waits sure (omega (low)) w in
+                let phase : new.phase ≡ 12 = ap (λ (j : Job). j.phase) is in
+                let stuck : new.stuck ≡ old.phase = ap (λ (j : Job). j.stuck) is in
+                let at : at_phase new ≡ at_phase old = grind only (phase, stuck, here) in
+                ( (λ some under. let its = was.0 (omega (at, some)) (omega (at, under)) in (at0 its.0, ap (λ (j : Job). j.done) is ∙ its.1)),
+                  (λ blank. ( (λ five. absurd (omega (five, phase))), (λ high most. all_ old.done new.done (ap (λ (j : Job). j.done) is) ((was.2 (blank_ blank)).1 (omega (at, high)) (omega (at, most)))) )) ) ]
+        | inr (inl p) ↦
+            let c : (what ≡ 2) ⊎ (what ≢ 2) = omega in
+            elim c [
+            | inl w ↦
+                let is = waits sure (omega (p)) w in
+                let phase : new.phase ≡ 12 = ap (λ (j : Job). j.phase) is in
+                let stuck : new.stuck ≡ 11 = ap (λ (j : Job). j.stuck) is ∙ p in
+                let at : at_phase new ≡ 11 = grind only (phase, stuck) in
+                ( (λ _ under. absurd (omega (at, under))), (λ blank. ( (λ five. absurd (omega (five, phase))), (λ _ most. absurd (omega (at, most))) )) )
+            | inr n ↦ absurd (gone (undone sure p n).0) ]
+        | inr (inr p) ↦
+            let up = wakes sure p in
+            let phase : new.phase ≡ old.stuck = ap (λ (j : Job). j.phase) up.1 in
+            let stuck : new.stuck ≡ 0 = ap (λ (j : Job). j.stuck) up.1 in
+            let not_five : old.stuck ≢ 5 = was.1 up.0 p in
+            let at : (at_phase new ≡ at_phase old) ⊎ (at_phase new ≡ 0) = grind only (phase, stuck, p) in
+            let there : at_phase old ≡ old.stuck = grind only (p) in
+            elim at [
+            | inr none ↦ ( (λ some _. absurd (omega (some, none))), (λ blank. ( (λ five. absurd (not_five (sym phase ∙ five))), (λ high _. absurd (omega (none, high))) )) )
+            | inl at_ ↦
+                ( (λ some under. let its = was.0 (omega (at_, some)) (omega (at_, under)) in (at0 its.0, ap (λ (j : Job). j.done) up.1 ∙ its.1)),
+                  (λ blank. ( (λ five. absurd (not_five (sym phase ∙ five))), (λ high most. all_ old.done new.done (ap (λ (j : Job). j.done) up.1) ((was.2 (blank_ blank)).1 (omega (at_, high)) (omega (at_, most)))) )) ) ] ] ]
+
+-- No turn of a save does what the ninth phase does unless the job was past the seventh.
+not_nine : (p q : ℕ) → (q ≡ p) ⊎ (1 ≤ p) × (p < 11) × (q ≡ next_phase 1 p) → p < 8 → q ≢ 9
+not_nine p q how low nine = elim how [
+  | inl same ↦ omega (same, low, nine)
+  | inr on ↦
+      let goes : next_phase 1 p ≢ 0 = λ none. omega (on.2, nine, none) in
+      let next = save_next p on.0 on.1 goes in
+      omega (on.2, next.0, low, nine) ]
+
+-- It is only of this kind that anything is said.
+only_saves : (s : ℕ → ℕ) (job : Job) (task : Task) → (job.kind ≡ 1 → Saves s job task) → Saves s job task
+unfolding Saves
+only_saves s job task is = λ one. is one one
+
+pub job_step-returns-clause-save {𝓁} : job_step-returns-clause-save-goal {𝓁}
+unfolding SaveTurn SaveWork
+job_step-returns-clause-save known one =
+    let does = known.job_does-what.ensures in
+    let e = known.job_report-moved.ensures in
+    let a = known.job_after.ensures in
+    let old = known.args.shell.old in
+    let d = known.borrow-job_does-3.new in
+    let dd = known.borrow-job_does-4.new in
+    let m = known.borrow-job_report.new in
+    let new = known.args.shell.new in
+    let what = known.job_does-what.result in
+    let saved = does.saved one in
+    let steps : has_steps old.job.kind ≡ true = ap has_steps one in
+    let kind : d.job.kind ≡ 1 = does.kind ∙ one in
+    let some : d.job.kind ≢ 0 = omega (kind) in
+    let size : what ≡ 0 → known.if-what-eq0.value ≡ 131072 = λ zero_. elim known.if-what-eq0.branch [ | inl w ↦ w.value-is | inr w ↦ absurd (w.if-what-eq0.is zero_) ] in
+    let same : new.job ≡ m = a.kept.1 in
+    let which : (m.kind ≡ 0) ⊎ (m.kind ≢ 0) = omega in
+    let four : m.kind ≡ 0 → (d.task.kind ≢ 8) ⊎ (what ≡ 4) = λ none. elim (e.ends none some) [
+        | inl undone ↦ inr undone.1
+        | inr done_ ↦ elim (does.mine steps) [
+          | inl its ↦ inl (λ eight. omega (eight, its, kind))
+          | inr (inl two) ↦ absurd (omega (two, done_.2))
+          | inr (inr undone) ↦ inr undone ] ] in
+    let task : (new.task ≡ record d.task { why = new.task.why; over = new.task.over }) × (new.task.why ≡ 0 → d.task.why ≡ 0) = elim which [
+        | inl none ↦ a.over (four none)
+        | inr goes ↦ ((a.task goes).0 ∙ ap (λ o. record d.task { why = new.task.why; over = o }) (sym (ap (λ (t : Task). t.over) (a.task goes).0)), (a.task goes).1) ] in
+    let still : m.kind ≢ 0 → m.phase ≢ 9 → known.args.disks.new ≡ dd = λ goes nine. (a.still goes (inr (inl nine))).0 in
+    let how : m.kind ≢ 0 → (at_phase m ≡ at_phase d.job) ⊎ (1 ≤ d.job.phase) × (d.job.phase < 11) × (at_phase m ≡ next_phase 1 d.job.phase) × (m.phase ≡ next_phase 1 d.job.phase) = λ goes.
+        elim (e.at goes) [
+        | inl is ↦ inl is
+        | inr up ↦
+            let to : m.phase ≡ next_phase 1 d.job.phase = up.3 ∙ ap (λ k. next_phase k d.job.phase) kind in
+            let phase : next_phase 1 d.job.phase ≢ 12 = never_blocked d.job.phase in
+            inr (up.0, up.1, grind only (to, phase), to) ] in
+    let gone : 1 ≤ at_phase m → m.kind ≢ 0 = λ low none. elim (both known.job_report-moved.result) [
+        | inl sure ↦ (let zero_ : m.phase ≡ 0 = e.over sure none in absurd (grind only (zero_, low)))
+        | inr missed ↦ some (sym (ap (λ (j : Job). j.kind) (e.no missed)) ∙ none) ] in
+    -- Where the job is afterwards, by where it was before.
+    let at : 1 ≤ at_phase m → at_phase m ≤ 10 → (1 ≤ at_phase d.job) × (at_phase d.job ≤ 10)
+            × ((at_phase m ≡ at_phase old.job) ⊎ (1 ≤ old.job.phase) × (old.job.phase < 11) × (m.phase ≡ next_phase 1 old.job.phase) × (at_phase m ≡ next_phase 1 old.job.phase)) = λ low high.
+        elim (how (gone low)) [
+        | inl is ↦
+            let its = saved.1 (omega (is, low)) (omega (is, high)) in
+            (omega (is, low), omega (is, high), inl (is ∙ its.2))
+        | inr up ↦
+            let here : at_phase d.job ≡ d.job.phase = grind only (up.1) in
+            let its = saved.1 (omega (here, up.0)) (omega (here, up.1)) in
+            let phase = its.3 up.1 in
+            (omega (here, up.0), omega (here, up.1), inr (omega (up.0, phase), omega (up.1, phase), up.3 ∙ ap (λ p. next_phase 1 p) phase, up.2 ∙ ap (λ p. next_phase 1 p) phase)) ] in
+    let report : m.kind ≢ 0 → (m.cancel ≡ d.job.cancel) × (m.generation ≡ d.job.generation) = λ goes.
+        (ap (λ (j : Job). j.cancel) (e.stays goes), ap (λ (j : Job). j.generation) (e.stays goes)) in
+    ( (λ s cancel last gave had.
+        subst (λ (j : Job). Saves s j new.task) (sym same)
+          (only_saves s m new.task (λ first.
+            let goes : m.kind ≢ 0 = omega (first) in
+            let there : old.job.phase ≡ 5 → known.args.disks.new ≡ dd = λ five.
+                still goes (λ nine.
+                  let at_m : at_phase m ≡ 9 = grind only (nine) in
+                  let its = at (omega (at_m)) (omega (at_m)) in
+                  let from_ : at_phase old.job ≡ 5 = grind only (five) in
+                  absurd (not_nine (at_phase old.job) (at_phase m)
+                    (elim its.2 [ | inl is ↦ inl is | inr up ↦ inr (omega (from_), omega (from_), up.3 ∙ ap (λ p. next_phase 1 p) (five ∙ sym from_)) ]) (omega (from_)) at_m)) in
+            let made = does.saves s one cancel last
+                (λ five. subst (λ (x : Disks Token Medium). Gave x.volumes s old.task.image.at old.task.fork.count old.job.done old.task.fork.size) (there five) (gave five)) had in
+            save_counted s d.vms d.job m d.task new.task what known.if-what-eq0.value known.job_report-moved.result kind made size (a.task goes).0
+              (λ five. does.held one five) saved.2 e.no (λ six low blocked. (e.publishes six low blocked).2)
+              e.on e.counts e.waits e.wakes e.undone e.begun e.says
+              (λ five own. let its = e.taken (omega (five)) (omega (five)) some refl own in ((λ zero_ low high room. its.0 zero_ five low high room), its.1))))),
+      subst (λ (j : Job). (j.kind ≡ 1) ⊎ (j.kind ≡ 0) × (j.phase ≡ 0)) (sym same) (elim which [
+        | inl none ↦ elim (both known.job_report-moved.result) [
+          | inl sure ↦ inr (none, e.over sure none) | inr missed ↦ absurd (some (sym (ap (λ (j : Job). j.kind) (e.no missed)) ∙ none)) ]
+        | inr goes ↦ inl (ap (λ (j : Job). j.kind) (e.stays goes) ∙ kind) ]),
+      subst (λ (t : Task). SameSave (at_phase old.job) old.task t) (sym task.0) saved.0,
+      subst (λ (j : Job). 1 ≤ at_phase j → at_phase j ≤ 10 → (j.cancel ≡ old.job.cancel) × (j.generation ≡ old.job.generation)
+          × ((at_phase j ≡ at_phase old.job) ⊎ (1 ≤ old.job.phase) × (old.job.phase < 11) × (j.phase ≡ next_phase 1 old.job.phase))) (sym same)
+        (λ low high.
+          let its = at low high in
+          let was = saved.1 its.0 its.1 in
+          let is = report (gone low) in
+          (is.0 ∙ was.0, is.1 ∙ was.1, elim its.2 [ | inl x ↦ inl x | inr x ↦ inr (x.0, x.1, x.2) ])),
+      grind,
+      grind,
+      (λ six goes.
+        let runs : m.kind ≢ 0 = omega (sym (ap (λ (j : Job). j.kind) same) ∙ goes) in
+        let here : at_phase old.job ≡ 6 = grind only (six) in
+        let not_nine_ : m.phase ≢ 9 = λ nine.
+            let at_m : at_phase m ≡ 9 = grind only (nine) in
+            let its = at (omega (at_m)) (omega (at_m)) in
+            elim its.2 [
+            | inl is ↦ omega (is, at_m, here)
+            | inr up ↦ (let seven : next_phase 1 old.job.phase ≡ 7 = ap (λ p. next_phase 1 p) six in omega (up.2, nine, seven)) ] in
+        subst (λ (x : Disks Token Medium). ImageAsked known.args.disks.old.volumes x.volumes old.task) (sym (still runs not_nine_)) (elim (saved.5 six) [
+          | inl stays ↦ unasked known.args.disks.old.volumes dd.volumes old.task known.requires.0.0 stays (grind only (known.ranges))
+          | inr asked ↦ asked ])) )

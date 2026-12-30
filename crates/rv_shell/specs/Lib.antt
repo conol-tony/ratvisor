@@ -1,27 +1,38 @@
 pub mod Allows
 
-pub from Rattle.rv_hw.specs use layout_of
+pub from Rattle.rv_hw.specs use VmFits, layout_of, vm_of
 pub from Rv.Launch use LayoutFits
 pub from Rv.Machine use ShareOnly, Shells
 
 from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleGenerated.Prelude use true, false, ◌≡◌, ◌≢◌, ◌⊎◌
 from Rattle.rv_term.specs use Fits
-pub from Rattle.rv_net.specs use Closes, NoTalk, NoTalkSix, NoWay, OnlyWay, talk, talk_six
-from Rattle.rv_net.types use Talk, TalkSix
+pub from Rattle.rv_net.specs use Closes, NoTalk, NoTalkSix, NoWay, OnlyWay, closed, gate, talk, talk_six, wired
+from Rattle.rv_net.types use Talk, TalkSix, Ways
+from Rattle.rv_switch.specs use port, switch_at, gateway, uplink, switch_from, gateway_from, uplink_from, port_from
+from Rattle.rv_switch.specs use turned as card_turned
+from Rattle.rv_switch.types use Graph
 pub from Rattle.rv_serial.specs use WholeLine
-pub from Rattle.rv_area.specs use Holds, Orderly, Others, Same, UnchangedOrFailed, Untouched, Unwritten, content, counts, disk_of, free_below, size_of, there
-from Rattle.rv_area.specs use Medium, Token
+pub from Rattle.rv_area.specs use BuiltFrom, Finds, ImageAt, ImageRow, InSight, SaveOver, at_word, StateRead, Stated, tied, Drafted, Lent, bit_of, bound, Holds, Orderly, Others, Same, UnchangedOrFailed, Untouched, Unwritten, content, counts, disk_of, free_below, size_of, there
+from Rattle.rv_area.specs use Medium, Token, refers
 from Rattle.rv_area.types use Disks, Volumes
+from Rattle.rv_volumes.types use Change
 pub from Rattle.rv_volumes.specs use AllUsedBelow, Image, LowestFree, LowestNamed, Name, NameFree, NameOk, NameUsed, Valid, Written, make_name, name_of, no_name, same_name, valid_name
-from Rattle.rv_shell.types use Cand, Info, Keys, Line, ReportStats, Sent, Shell, Vms
-pub from Rattle.rv_vm.specs use open_places, Ordered, PostsIn
+from Rattle.rv_shell.types use Cand, Info, Job, Keys, Line, Plan, ReportStats, Sent, Shell, Task, Vms
+from Rattle.rv_shell.types use Image as JobImage
+pub from Rattle.rv_vm.specs use Freed, Handed, SameFork, SendsItsOwn, turn_of, Looked, open_places, card_mac, Ordered, PostsIn
+pub from Rv.Machine use WordsOnlyIn
 from Rv.Machine use Machine
-from Rv.Share use Quiet
-from native.Bool use eqb, ltb
+pub from Rv.Machine use Window
+from Rattle.rv_vm.types use Turns, Fork
+pub from Rv.Share use Quiet
+from native.Bool use leb, eqb, ltb
 pub from native.List use get_or
-from native.List use length
-from std.Bool use Bool, cond, ◌&&◌, ◌||◌
+from native.List use length, take
+pub from Rattle.rv_state.specs use HeadFits, crc_end, crc_words
+from Rattle.rv_volumes.specs use crc_of, word_of
+pub from Rattle.rv_volumes.specs use Unnamed, VolumeRow
+from std.Bool use not, Bool, cond, ◌&&◌, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
 
 -- Two ranges, each a start and a length, that do not meet.
@@ -30,6 +41,10 @@ Disjoint a m b n = (a + m ≤ b) ⊎ (b + n ≤ a)
 
 abbrev pub Present : Vms → ℕ → Type 0
 Present v i = get_or v.state i 0 ≢ 0
+
+-- A machine that has a range in the pool. The pool is never at 0, so a machine whose range starts there has none yet.
+abbrev pub Placed : Vms → ℕ → Type 0
+Placed v i = Present v i × (get_or v.base i 0 ≢ 0)
 
 -- What cannot be.
 abbrev pub No : Type 0
@@ -42,20 +57,27 @@ Inside v base size = (v.pool_base ≤ base) × (base + size ≤ v.pool_base + v.
 -- A range that is in the pool, and meets no machine's.
 abbrev pub Free : Vms → ℕ → ℕ → Type 0
 Free v base size = Inside v base size
-  × ((i : ℕ) → i < 64 → Present v i → Disjoint (get_or v.base i 0) (get_or v.size i 0) base size)
+  × ((i : ℕ) → i < 64 → Placed v i → Disjoint (get_or v.base i 0) (get_or v.size i 0) base size)
 
 -- Where a machine of this size may start, at or after a place: one of more than 3 GiB at a whole GiB.
 abbrev pub from_there : ℕ → ℕ → ℕ
 from_there place size = cond (ltb 3072 size) ((place + 1023) / 1024 * 1024) place
 
--- Why there can be no new machine: a wrong number of processors, no free number, or no room for its memory at
--- the start of the pool or after any machine.
+-- There is no range of this size, neither at the start of the pool nor after the range of any machine.
+abbrev pub NoPlace : Vms → ℕ → Type 0
+NoPlace v size = (Free v (from_there v.pool_base size) size → No)
+  × ((i : ℕ) → i < 64 → Placed v i
+      → Free v (from_there (get_or v.base i 0 + get_or v.size i 0) size) size → No)
+
+-- Why there can be no new machine: a wrong number of processors, no free number, no room for its memory, or a number that is worn out.
 abbrev pub NoRoom : Vms → ℕ → ℕ → Type 0
 NoRoom v size vcpus = ((vcpus ≡ 0) ⊎ (64 < vcpus))
-  ⊎ (((i : ℕ) → i < 64 → Present v i)
-      ⊎ ((Free v (from_there v.pool_base size) size → No)
-          × ((i : ℕ) → i < 64 → Present v i
-              → Free v (from_there (get_or v.base i 0 + get_or v.size i 0) size) size → No)))
+  ⊎ ((((i : ℕ) → i < 64 → Present v i) ⊎ NoPlace v size)
+  ⊎ ((n : ℕ) × (n < 64) × (get_or v.state n 0 ≡ 0) × (18446744073709551612 ≤ get_or v.owner n 0)))
+
+-- An owner's number after a change of its machine. The largest stays, and no job is admitted there.
+abbrev pub owner_after : ℕ → ℕ
+owner_after n = cond (eqb n 18446744073709551615) n (n + 1)
 
 -- A size, in MiB, of whole pages of 2 MiB; one of more than 3 GiB is of whole GiB, which map it.
 abbrev pub Sized : ℕ → Type 0
@@ -72,11 +94,12 @@ Startable base size vcpus = Sized size × (base % 2 ≡ 0) × ((size ≤ 3072) �
 abbrev pub PoolFits : ℕ → ℕ → Type 0
 PoolFits base size = (base % 1024 ≡ 0) × (base + size ≤ 524288) × ((size ≡ 0) ⊎ (4096 ≤ base))
 
--- The pool is where it may be, every machine's memory is in it, no two machines' meet, and each can start.
+-- The pool is where it may be, the memory of every machine that has a place is in it, no two of them meet, and each
+-- machine can start once it has one.
 abbrev pub Good : Vms → Type 0
 Good v = PoolFits v.pool_base v.pool_size
-  × ((i : ℕ) → i < 64 → Present v i → Inside v (get_or v.base i 0) (get_or v.size i 0))
-  × ((i j : ℕ) → i < 64 → j < 64 → i ≢ j → Present v i → Present v j
+  × ((i : ℕ) → i < 64 → Placed v i → Inside v (get_or v.base i 0) (get_or v.size i 0))
+  × ((i j : ℕ) → i < 64 → j < 64 → i ≢ j → Placed v i → Placed v j
       → Disjoint (get_or v.base i 0) (get_or v.size i 0) (get_or v.base j 0) (get_or v.size j 0))
   × ((i : ℕ) → i < 64 → Present v i → Startable (get_or v.base i 0) (get_or v.size i 0) (get_or v.vcpus i 0))
 
@@ -124,6 +147,84 @@ Marked old new n state = (get_or new.state n 0 ≡ state)
   × (new.name_lo ≡ old.name_lo) × (new.name_hi ≡ old.name_hi)
   × (new.pool_base ≡ old.pool_base) × (new.pool_size ≡ old.pool_size)
 
+-- Machine `n` is another owner than before, and no other one is.
+abbrev pub OwnerGrown : Vms → Vms → ℕ → Type 0
+OwnerGrown old new n = (get_or new.owner n 0 ≡ owner_after (get_or old.owner n 0))
+  × ((i : ℕ) → i ≢ n → get_or new.owner i 0 ≡ get_or old.owner i 0)
+
+-- There is no machine; and there is none but such as are stopped.
+unfoldable pub Nobody : Vms → Type 0
+Nobody v = (i : ℕ) → i < 64 → get_or v.state i 0 ≡ 0
+
+-- Machine `n` has the size, processors and name of the inventory's row `n`.
+unfoldable pub RowSame : List ℕ → Vms → ℕ → Type 0
+RowSame bank v n = (get_or v.size n 0 ≡ get_or bank (64 + n * 64 + 2) 0) × (get_or v.vcpus n 0 ≡ get_or bank (64 + n * 64 + 3) 0)
+  × (vm_name v n ≡ make_name (get_or bank (64 + n * 64 + 4) 0) (get_or bank (64 + n * 64 + 5) 0))
+
+-- Way in `i` is just what row `i` of the inventory's forwards says: none, or the one from its port to the inner port of the machine
+-- that has its stable ID, whose port in the graph has the binding that the forward was made for.
+abbrev pub WayFollowed : List ℕ → Graph → Ways → ℕ → Type 0
+WayFollowed bank g w i =
+    let at = 5696 + i * 8 in
+    (get_or bank at 0 ≡ 0 → get_or w.ways i 0 ≡ 0)
+  × (get_or bank at 0 ≢ 0 → (vm : ℕ) × (vm < 64) × (get_or bank (at + 1) 0 ≢ 0) × (get_or bank (64 + vm * 64) 0 ≡ get_or bank (at + 1) 0)
+      × ((wired g vm).binding ≡ get_or bank (at + 2) 0) × (get_or w.ways i 0 ≡ get_or bank at 0 + get_or bank (at + 3) 0 * 65536 + vm * 4294967296)
+      × (1 ≤ get_or bank at 0) × (get_or bank at 0 < 40000))
+
+-- The first `n` rows are all there, each once, there is no other way in, and no two are from the same port.
+unfoldable pub WaysFollowed : List ℕ → Graph → Ways → ℕ → Type 0
+WaysFollowed bank g w n = ((i : ℕ) → i < n → i < 64 → WayFollowed bank g w i)
+  × ((i : ℕ) → n ≤ i → i < 64 → get_or w.ways i 0 ≡ 0)
+  × ((i j : ℕ) → i < 64 → j < 64 → get_or w.ways i 0 ≢ 0 → get_or w.ways j 0 ≢ 0 → get_or w.ways i 0 % 65536 ≡ get_or w.ways j 0 % 65536 → i ≡ j)
+
+-- Machine `n` is there if and only if the inventory has a row `n`, and then is what that says; and one that is suspended there, or has only branches, does not run.
+unfoldable pub RowFollowed : List ℕ → Vms → ℕ → Type 0
+RowFollowed bank v n = (get_or bank (64 + n * 64) 0 ≡ 0 → get_or v.state n 0 ≡ 0)
+  × (get_or bank (64 + n * 64) 0 ≢ 0 → (get_or v.state n 0 ≢ 0) × RowSame bank v n × (get_or bank (64 + n * 64 + 6) 0 ≢ 0 → get_or v.state n 0 ≢ 2))
+
+-- The graph of switches and ports may be used; and the port of place `vm` is what the inventory's row says.
+abbrev pub GraphFine : Graph → Type 0
+GraphFine g = Rattle.rv_switch.specs.Fine g
+
+unfoldable pub PortLoaded : List ℕ → Graph → ℕ → Type 0
+PortLoaded bank g vm = let p = port g vm in (p.mode ≡ get_or bank (64 + vm * 64 + 12) 0) × (p.switch ≡ get_or bank (64 + vm * 64 + 13) 0)
+  × (p.count ≡ get_or bank (64 + vm * 64 + 14) 0) × (p.binding ≡ get_or bank (64 + vm * 64 + 25) 0)
+
+-- `row` is the sector of the inventory that begins at word `at`.
+abbrev pub RowIs : List ℕ → ℕ → List ℕ → Type 0
+RowIs bank at row = (i : ℕ) → i < 64 → get_or row i 0 ≡ get_or bank (at + i) 0
+
+-- What the graph has is what its row of the inventory says, all of it, as `rv_switch` reads a row: a switch; a gateway, whose
+-- network has 24 bits; the uplink; and a machine's port, whose card is the machine's own or, with none, the one of its place.
+unfoldable pub SwitchDecoded : List ℕ → Graph → ℕ → Type 0
+SwitchDecoded bank g i = (row : List ℕ) × RowIs bank (4160 + i * 64) row × (switch_at g i ≡ switch_from row)
+
+unfoldable pub GatewayDecoded : List ℕ → Graph → ℕ → Type 0
+GatewayDecoded bank g i = (row : List ℕ) × RowIs bank (4672 + i * 64) row × (gateway g i ≡ gateway_from row)
+
+unfoldable pub UplinkDecoded : List ℕ → Graph → Type 0
+UplinkDecoded bank g = (row : List ℕ) × RowIs bank 6208 row × (uplink g ≡ uplink_from row)
+
+unfoldable pub PortDecoded : List ℕ → Graph → ℕ → Type 0
+PortDecoded bank g vm = (row : List ℕ) × RowIs bank (64 + vm * 64) row
+  × (get_or row 23 0 ≢ 0 → port g vm ≡ port_from row)
+  × (get_or row 23 0 ≡ 0 → port g vm ≡ record (port_from row) { mac = card_turned (card_mac vm) })
+
+-- The whole graph is what the inventory says: nothing of it is from anywhere else.
+abbrev pub GraphDecoded : List ℕ → Graph → Type 0
+GraphDecoded bank g =
+  ((i : ℕ) → i < 8 → SwitchDecoded bank g i) × ((i : ℕ) → i < 16 → GatewayDecoded bank g i)
+    × ((i : ℕ) → i < 16 → (get_or bank (4672 + i * 64) 0 ≡ 0) ⊎ (get_or bank (4672 + i * 64 + 3) 0 ≡ 24))
+    × UplinkDecoded bank g × ((vm : ℕ) → vm < 64 → PortDecoded bank g vm)
+
+-- Nothing is changed but where the memory of machine `n` is, and that only if it had no place.
+abbrev pub OnlyPlaced : Vms → Vms → ℕ → Type 0
+OnlyPlaced old new n = ((i : ℕ) → i ≢ n → get_or new.base i 0 ≡ get_or old.base i 0)
+  × (get_or old.base n 0 ≢ 0 → new.base ≡ old.base)
+  × (new.state ≡ old.state) × (new.size ≡ old.size) × (new.vcpus ≡ old.vcpus)
+  × (new.name_lo ≡ old.name_lo) × (new.name_hi ≡ old.name_hi) × (new.owner ≡ old.owner)
+  × (new.pool_base ≡ old.pool_base) × (new.pool_size ≡ old.pool_size)
+
 -- Machine `n` is removed and its name slot is cleared to `(0, 0)`; nothing else is changed.
 abbrev pub Removed : Vms → Vms → ℕ → Type 0
 Removed old new n = (get_or new.state n 0 ≡ 0) × (vm_name new n ≡ no_name)
@@ -150,12 +251,12 @@ Housed s pool pool_end = Fine s × PoolIs s.vms pool pool_end
 
 -- The table is what the processors were told, in bytes: a machine that the table does not have as
 -- running is one that no processor holds or can come to hold; and one that has memory is in the table,
--- with that memory.
+-- and has a place there, which is that memory.
 abbrev pub Linked : Machine → Vms → Type 0
 Linked m v = Shells m
   × ((i : ℕ) → i < 64 → get_or v.state i 0 ≢ 2 → Quiet m.share i)
   × ((i : ℕ) → i < 64 → m.share.long i ≢ 0
-      → Present v i × (m.share.at i ≡ get_or v.base i 0 * 1048576) × (m.share.long i ≡ get_or v.size i 0 * 1048576))
+      → Placed v i × (m.share.at i ≡ get_or v.base i 0 * 1048576) × (m.share.long i ≡ get_or v.size i 0 * 1048576))
 
 -- How a typed line is read: from byte `i` on, `n` bytes at most, the first byte that is no space, and the
 -- first that is one.
@@ -465,6 +566,105 @@ the_word_report = [ 114, 101, 112, 111, 114, 116 ]
 abbrev pub the_word_anyway : List ℕ
 the_word_anyway = [ 97, 110, 121, 119, 97, 121 ]
 
+abbrev pub the_word_suspend : List ℕ
+the_word_suspend = [ 115, 117, 115, 112, 101, 110, 100 ]
+
+abbrev pub the_word_resume : List ℕ
+the_word_resume = [ 114, 101, 115, 117, 109, 101 ]
+
+abbrev pub the_word_restore : List ℕ
+the_word_restore = [ 114, 101, 115, 116, 111, 114, 101 ]
+
+abbrev pub the_word_job : List ℕ
+the_word_job = [ 106, 111, 98 ]
+
+abbrev pub the_word_cancel : List ℕ
+the_word_cancel = [ 99, 97, 110, 99, 101, 108 ]
+
+abbrev pub the_word_upgrade : List ℕ
+the_word_upgrade = [ 117, 112, 103, 114, 97, 100, 101 ]
+
+abbrev pub the_word_images : List ℕ
+the_word_images = [ 105, 109, 97, 103, 101, 115 ]
+
+abbrev pub the_word_image : List ℕ
+the_word_image = [ 105, 109, 97, 103, 101 ]
+
+abbrev pub the_word_discard : List ℕ
+the_word_discard = [ 100, 105, 115, 99, 97, 114, 100 ]
+
+abbrev pub the_word_recover : List ℕ
+the_word_recover = [ 114, 101, 99, 111, 118, 101, 114 ]
+
+abbrev pub the_word_switches : List ℕ
+the_word_switches = [ 115, 119, 105, 116, 99, 104, 101, 115 ]
+
+abbrev pub the_word_ports : List ℕ
+the_word_ports = [ 112, 111, 114, 116, 115 ]
+
+abbrev pub the_word_switch : List ℕ
+the_word_switch = [ 115, 119, 105, 116, 99, 104 ]
+
+abbrev pub the_word_unswitch : List ℕ
+the_word_unswitch = [ 117, 110, 115, 119, 105, 116, 99, 104 ]
+
+abbrev pub the_word_plug : List ℕ
+the_word_plug = [ 112, 108, 117, 103 ]
+
+abbrev pub the_word_trunk : List ℕ
+the_word_trunk = [ 116, 114, 117, 110, 107 ]
+
+abbrev pub the_word_unplug : List ℕ
+the_word_unplug = [ 117, 110, 112, 108, 117, 103 ]
+
+abbrev pub the_word_private : List ℕ
+the_word_private = [ 112, 114, 105, 118, 97, 116, 101 ]
+
+abbrev pub the_word_gateway : List ℕ
+the_word_gateway = [ 103, 97, 116, 101, 119, 97, 121 ]
+
+abbrev pub the_word_ungateway : List ℕ
+the_word_ungateway = [ 117, 110, 103, 97, 116, 101, 119, 97, 121 ]
+
+abbrev pub the_word_uplink : List ℕ
+the_word_uplink = [ 117, 112, 108, 105, 110, 107 ]
+
+abbrev pub the_word_unuplink : List ℕ
+the_word_unuplink = [ 117, 110, 117, 112, 108, 105, 110, 107 ]
+
+abbrev pub the_word_cold : List ℕ
+the_word_cold = [ 99, 111, 108, 100 ]
+
+abbrev pub the_word_local : List ℕ
+the_word_local = [ 108, 111, 99, 97, 108 ]
+
+abbrev pub the_word_nat : List ℕ
+the_word_nat = [ 110, 97, 116 ]
+
+abbrev pub the_word_route : List ℕ
+the_word_route = [ 114, 111, 117, 116, 101 ]
+
+abbrev pub the_word_both : List ℕ
+the_word_both = [ 98, 111, 116, 104 ]
+
+abbrev pub the_word_access : List ℕ
+the_word_access = [ 97, 99, 99, 101, 115, 115 ]
+
+-- The words that an argument may be, by the kind of the argument (2 to 5) and their number from 0 on.
+abbrev pub literal_of : ℕ → ℕ → List ℕ
+literal_of kind idx =
+    cond (eqb kind 2) (cond (eqb idx 0) the_word_anyway [])
+      (cond (eqb kind 3) (cond (eqb idx 0) the_word_cold [])
+        (cond (eqb kind 4)
+          (cond (eqb idx 0) the_word_local
+            (cond (eqb idx 1) the_word_nat
+              (cond (eqb idx 2) the_word_route
+                (cond (eqb idx 3) the_word_both []))))
+          (cond (eqb kind 5)
+            (cond (eqb idx 0) the_word_access
+              (cond (eqb idx 1) the_word_trunk []))
+            [])))
+
 -- The single command table's group names, command groups, verb names, and argument bounds.
 abbrev pub group_word : ℕ → List ℕ
 group_word g =
@@ -477,9 +677,9 @@ group_word g =
 abbrev pub cmd_group_of : ℕ → ℕ
 cmd_group_of id =
     cond (eqb id 1) 1
-      (cond (ltb 1 id && ltb id 9) 2
-        (cond (ltb 8 id && ltb id 19) 3
-          (cond (ltb 18 id && ltb id 23) 4
+      (cond ((ltb 1 id && ltb id 9) || (ltb 26 id && ltb id 32)) 2
+        (cond ((ltb 8 id && ltb id 19) || (ltb 31 id && ltb id 37)) 3
+          (cond ((ltb 18 id && ltb id 23) || (ltb 36 id && ltb id 49)) 4
             (cond (ltb 22 id && ltb id 27) 5 0))))
 
 abbrev pub cmd_verb_of : ℕ → List ℕ
@@ -503,23 +703,49 @@ cmd_verb_of id =
                                     (cond (eqb id 23) the_word_usb
                                       (cond (eqb id 24) the_word_boot
                                         (cond (eqb id 25) the_word_reboot
-                                          (cond (eqb id 26) the_word_report [])))))))))))))))))))
+                                          (cond (eqb id 26) the_word_report
+                                            (cond (eqb id 27) the_word_suspend
+                                              (cond (eqb id 28) the_word_resume
+                                                (cond (eqb id 29) the_word_restore
+                                                  (cond (eqb id 30) the_word_job
+                                                    (cond (eqb id 31) the_word_cancel
+                                                      (cond (eqb id 32) the_word_upgrade
+                                                        (cond (eqb id 33) the_word_images
+                                                          (cond (eqb id 34) the_word_image
+                                                            (cond (eqb id 35) the_word_discard
+                                                              (cond (eqb id 36) the_word_recover
+                                                                (cond (eqb id 37) the_word_switches
+                                                                  (cond (eqb id 38) the_word_ports
+                                                                    (cond (eqb id 39) the_word_switch
+                                                                      (cond (eqb id 40) the_word_unswitch
+                                                                        (cond (eqb id 41) the_word_plug
+                                                                          (cond (eqb id 42) the_word_trunk
+                                                                            (cond (eqb id 43) the_word_unplug
+                                                                              (cond (eqb id 44) the_word_private
+                                                                                (cond (eqb id 45) the_word_gateway
+                                                                                  (cond (eqb id 46) the_word_ungateway
+                                                                                    (cond (eqb id 47) the_word_uplink
+                                                                                      (cond (eqb id 48) the_word_unuplink
+                                                                                        [])))))))))))))))))))))))))))))))))))))))))
 
 abbrev pub cmd_min_of : ℕ → ℕ
 cmd_min_of id =
-    cond (eqb id 1 || (eqb id 2 || (eqb id 9 || (eqb id 18 || (eqb id 19 || (eqb id 20 || (eqb id 23 || (eqb id 24 || (eqb id 25 || eqb id 26))))))))) 0
-      (cond (eqb id 4 || (eqb id 5 || (eqb id 6 || (eqb id 7 || (eqb id 12 || (eqb id 13 || (eqb id 17 || eqb id 22))))))) 1
-        (cond (eqb id 8 || (eqb id 10 || (eqb id 11 || (eqb id 14 || eqb id 16)))) 2
-          (cond (eqb id 3 || (eqb id 15 || eqb id 21)) 3 97)))
+    cond (eqb id 1 || (eqb id 2 || (eqb id 9 || (eqb id 18 || (eqb id 19 || (eqb id 20 || (eqb id 23 || (eqb id 24 || (eqb id 25 || (eqb id 26 || (eqb id 28 || (eqb id 30 || (eqb id 31 || (eqb id 32 || (eqb id 33 || (eqb id 36 || (eqb id 37 || (eqb id 38 || eqb id 48)))))))))))))))))) 0
+      (cond (eqb id 3 || (eqb id 15 || (eqb id 21 || (eqb id 42 || eqb id 47)))) 3
+        (cond (eqb id 4 || (eqb id 5 || (eqb id 6 || (eqb id 7 || (eqb id 12 || (eqb id 13 || (eqb id 17 || (eqb id 22 || (eqb id 27 || (eqb id 34 || (eqb id 35 || (eqb id 39 || (eqb id 40 || (eqb id 43 || eqb id 44)))))))))))))) 1
+          (cond (eqb id 8 || (eqb id 10 || (eqb id 11 || (eqb id 14 || (eqb id 16 || (eqb id 29 || (eqb id 41 || eqb id 46))))))) 2
+            (cond (eqb id 45) 4
+              97))))
 
 abbrev pub cmd_max_of : ℕ → ℕ
 cmd_max_of id =
-    cond (eqb id 2 || (eqb id 9 || (eqb id 19 || (eqb id 20 || (eqb id 23 || (eqb id 24 || (eqb id 25 || eqb id 26))))))) 0
-      (cond (eqb id 1 || (eqb id 4 || (eqb id 5 || (eqb id 6 || (eqb id 7 || (eqb id 12 || (eqb id 13 || (eqb id 17 || (eqb id 18 || eqb id 22))))))))) 1
-        (cond (eqb id 8 || (eqb id 10 || (eqb id 11 || (eqb id 14 || eqb id 16)))) 2
-          (cond (eqb id 21) 3
-            (cond (eqb id 3) 4
-              (cond (eqb id 15) 96 0)))))
+    cond (eqb id 1 || (eqb id 4 || (eqb id 5 || (eqb id 6 || (eqb id 7 || (eqb id 12 || (eqb id 13 || (eqb id 17 || (eqb id 18 || (eqb id 22 || (eqb id 28 || (eqb id 34 || (eqb id 35 || (eqb id 39 || (eqb id 40 || (eqb id 43 || eqb id 44)))))))))))))))) 1
+      (cond (eqb id 2 || (eqb id 9 || (eqb id 19 || (eqb id 20 || (eqb id 23 || (eqb id 24 || (eqb id 25 || (eqb id 26 || (eqb id 30 || (eqb id 31 || (eqb id 32 || (eqb id 33 || (eqb id 36 || (eqb id 37 || (eqb id 38 || eqb id 48))))))))))))))) 0
+        (cond (eqb id 3 || eqb id 45) 4
+          (cond (eqb id 8 || (eqb id 21 || (eqb id 29 || (eqb id 41 || (eqb id 42 || eqb id 47))))) 3
+            (cond (eqb id 10 || (eqb id 11 || (eqb id 14 || (eqb id 16 || (eqb id 27 || eqb id 46))))) 2
+              (cond (eqb id 15) 96
+                0)))))
 
 -- Help argument usage strings (`cmd_args(id)`) and argument kinds (`cmd_arg_kind(id, k)`).
 abbrev pub the_word_VM : List ℕ
@@ -561,11 +787,41 @@ args_net_forward = [ 80, 79, 82, 84, 32, 86, 77, 32, 86, 77, 80, 79, 82, 84 ]
 abbrev pub args_net_unforward : List ℕ
 args_net_unforward = [ 80, 79, 82, 84 ]
 
+abbrev pub args_vm_suspend : List ℕ
+args_vm_suspend = [ 86, 77, 32, 91, 73, 77, 65, 71, 69, 93 ]
+
+abbrev pub args_vm_resume : List ℕ
+args_vm_resume = [ 91, 86, 77, 93 ]
+
+abbrev pub args_vm_restore : List ℕ
+args_vm_restore = [ 73, 77, 65, 71, 69, 32, 78, 69, 87, 32, 91, 82, 79, 79, 84, 93 ]
+
+abbrev pub args_image : List ℕ
+args_image = [ 73, 77, 65, 71, 69 ]
+
+abbrev pub args_switch : List ℕ
+args_switch = [ 83, 87 ]
+
+abbrev pub args_net_plug : List ℕ
+args_net_plug = [ 86, 77, 32, 83, 87, 32, 91, 86, 73, 68, 93 ]
+
+abbrev pub args_net_trunk : List ℕ
+args_net_trunk = [ 86, 77, 32, 83, 87, 32, 86, 73, 68, 83 ]
+
+abbrev pub args_net_gateway : List ℕ
+args_net_gateway = [ 83, 87, 32, 86, 73, 68, 32, 67, 73, 68, 82, 32, 77, 79, 68, 69 ]
+
+abbrev pub args_net_ungateway : List ℕ
+args_net_ungateway = [ 83, 87, 32, 86, 73, 68 ]
+
+abbrev pub args_net_uplink : List ℕ
+args_net_uplink = [ 83, 87, 32, 97, 99, 99, 101, 115, 115, 32, 86, 73, 68 ]
+
 abbrev pub cmd_args_of : ℕ → List ℕ
 cmd_args_of id =
     cond (eqb id 1) args_help
       (cond (eqb id 3) args_vm_create
-        (cond (eqb id 4 || (eqb id 5 || (eqb id 6 || (eqb id 7 || eqb id 17)))) args_vm
+        (cond (eqb id 4 || (eqb id 5 || (eqb id 6 || (eqb id 7 || (eqb id 17 || (eqb id 43 || eqb id 44)))))) args_vm
           (cond (eqb id 8) args_vm_clone
             (cond (eqb id 10) args_stor_create
               (cond (eqb id 11) args_stor_clone
@@ -574,15 +830,32 @@ cmd_args_of id =
                     (cond (eqb id 15) args_stor_write
                       (cond (eqb id 16) args_stor_attach
                         (cond (eqb id 21) args_net_forward
-                          (cond (eqb id 22) args_net_unforward [])))))))))))
+                          (cond (eqb id 22) args_net_unforward
+                            (cond (eqb id 27) args_vm_suspend
+                              (cond (eqb id 28) args_vm_resume
+                                (cond (eqb id 29) args_vm_restore
+                                  (cond (eqb id 34 || eqb id 35) args_image
+                                    (cond (eqb id 39 || eqb id 40) args_switch
+                                      (cond (eqb id 41) args_net_plug
+                                        (cond (eqb id 42) args_net_trunk
+                                          (cond (eqb id 45) args_net_gateway
+                                            (cond (eqb id 46) args_net_ungateway
+                                              (cond (eqb id 47) args_net_uplink
+                                                [])))))))))))))))))))))
 
 -- Argument completion kind for command `id` at 0-indexed argument `k`:
---   0 = ARG_NONE, 1 = ARG_VM, 2 = ARG_ANYWAY.
+--   0 = ARG_NONE, 1 = ARG_VM, and 2 = ARG_ANYWAY, 3 = ARG_COLD, 4 = ARG_MODE, 5 = ARG_UPLINK: a word of `literal_of`; and 6 = ARG_IMAGE,
+--   which that has no word for: the names of the images are what `ImageMatches` says.
 abbrev pub cmd_arg_kind_of : ℕ → ℕ → ℕ
 cmd_arg_kind_of id k =
-    cond (eqb k 0 && (eqb id 4 || (eqb id 5 || (eqb id 6 || (eqb id 7 || (eqb id 8 || eqb id 17)))))) 1
+    cond (eqb k 0 && (eqb id 4 || (eqb id 5 || (eqb id 6 || (eqb id 7 || (eqb id 8 || (eqb id 17 || (eqb id 27 || (eqb id 28 || (eqb id 41 || (eqb id 42 || (eqb id 43 || eqb id 44)))))))))))) 1
       (cond (eqb k 1 && (eqb id 16 || eqb id 21)) 1
-        (cond (eqb k 0 && eqb id 18) 2 0))
+        (cond (eqb k 0 && eqb id 18) 2
+          (cond (eqb k 2 && eqb id 8) 3
+            (cond (eqb k 3 && eqb id 45) 4
+              (cond (eqb k 1 && eqb id 47) 5
+                (cond (eqb k 0 && (eqb id 29 || (eqb id 34 || eqb id 35))) 6
+                  0))))))
 
 -- Start of 0-indexed word `k` in a space-separated byte list `bytes` of length `len`.
 unfoldable pub nth_word_start : List ℕ → ℕ → ℕ → ℕ → ℕ
@@ -597,6 +870,13 @@ ArgWordIs args k word =
     let len = length args in
     let s = nth_word_start args len k 0 in
     Says args s (past_word args (len - s) s) word
+
+-- Word `k` of a usage text stands for a machine, which `vm resume` can go without.
+abbrev pub the_word_maybe_VM : List ℕ
+the_word_maybe_VM = [ 91, 86, 77, 93 ]
+
+abbrev pub VmWordAt : List ℕ → ℕ → Type 0
+VmWordAt args k = ArgWordIs args k the_word_VM ⊎ ArgWordIs args k the_word_maybe_VM
 
 -- The word that starts at `start` is the text; and how many argument words follow it.
 abbrev pub WordAt : List ℕ → ℕ → ℕ → List ℕ → Type 0
@@ -662,6 +942,10 @@ ArgsFour bytes len = FourAfter bytes len (second_start bytes len)
 abbrev pub ArgsAtLeastThree : List ℕ → ℕ → Type 0
 ArgsAtLeastThree bytes len = AtLeastThreeAfter bytes len (second_start bytes len)
 
+-- `vm clone VM NEW`, or the same with `cold` after it.
+abbrev pub CloneArgs : List ℕ → ℕ → Type 0
+CloneArgs bytes len = ArgsTwo bytes len ⊎ (ArgsThree bytes len × WordAt bytes len (fifth_start bytes len) the_word_cold)
+
 abbrev pub FormatArgs : List ℕ → ℕ → Type 0
 FormatArgs bytes len = FormatAfter bytes len (second_start bytes len)
 
@@ -684,13 +968,13 @@ MutatesVms bytes len =
   ⊎ ((Pair bytes len the_word_vm the_word_delete × ArgsOne bytes len)
   ⊎ ((Pair bytes len the_word_vm the_word_start × ArgsOne bytes len)
   ⊎ ((Pair bytes len the_word_vm the_word_stop × ArgsOne bytes len)
-  ⊎ ((Pair bytes len the_word_vm the_word_clone × ArgsTwo bytes len)
+  ⊎ ((Pair bytes len the_word_vm the_word_clone × CloneArgs bytes len)
   ⊎ (Pair bytes len the_word_system the_word_boot × ArgsZero bytes len)))))
 
 abbrev pub MutatesNames : List ℕ → ℕ → Type 0
 MutatesNames bytes len =
     (Pair bytes len the_word_vm the_word_create × (ArgsThree bytes len ⊎ ArgsFour bytes len))
-  ⊎ ((Pair bytes len the_word_vm the_word_clone × ArgsTwo bytes len)
+  ⊎ ((Pair bytes len the_word_vm the_word_clone × CloneArgs bytes len)
   ⊎ (Pair bytes len the_word_vm the_word_delete × ArgsOne bytes len))
 
 abbrev pub MutatesWays : List ℕ → ℕ → Type 0
@@ -703,7 +987,7 @@ abbrev pub MutatesAttach : List ℕ → ℕ → Type 0
 MutatesAttach bytes len =
     (Pair bytes len the_word_vm the_word_create × (ArgsThree bytes len ⊎ ArgsFour bytes len))
   ⊎ ((Pair bytes len the_word_vm the_word_delete × ArgsOne bytes len)
-  ⊎ ((Pair bytes len the_word_vm the_word_clone × ArgsTwo bytes len)
+  ⊎ ((Pair bytes len the_word_vm the_word_clone × CloneArgs bytes len)
   ⊎ ((Pair bytes len the_word_stor the_word_attach × ArgsTwo bytes len)
   ⊎ (Pair bytes len the_word_stor the_word_detach × ArgsOne bytes len))))
 
@@ -724,8 +1008,9 @@ TouchesStorage bytes len =
     (Pair bytes len the_word_vm the_word_create × (ArgsThree bytes len ⊎ ArgsFour bytes len))
   ⊎ ((Pair bytes len the_word_vm the_word_start × ArgsOne bytes len)
   ⊎ ((Pair bytes len the_word_vm the_word_delete × ArgsOne bytes len)
-  ⊎ ((Pair bytes len the_word_vm the_word_clone × ArgsTwo bytes len)
-  ⊎ (First bytes len the_word_stor × StorTouchesStorage bytes len (second_start bytes len)))))
+  ⊎ ((Pair bytes len the_word_vm the_word_clone × CloneArgs bytes len)
+  ⊎ ((First bytes len the_word_stor × StorTouchesStorage bytes len (second_start bytes len))
+  ⊎ (Pair bytes len the_word_system the_word_boot × ArgsZero bytes len)))))
 
 -- What comes of a command that takes machine `n` from one state to another: it has; or the machine is not
 -- in that state, or not there; or it was tried and did not work.
@@ -762,6 +1047,33 @@ Cloned old new of_old of_new was now n name = (k v : ℕ) × (k < 64) × (v < 12
   × (get_or of_new k 0 ≡ v + 1) × ((i : ℕ) → i ≢ k → get_or of_new i 0 ≡ get_or of_old i 0)
   × Same was now (get_or of_old n 0 - 1) v × Others was now v
 
+-- There is a new machine like that, at a number that was free, but without a volume, as machine `n` has none; and every other machine
+-- has the volume that it had.
+unfoldable pub ClonedBare : Vms → Vms → List ℕ → List ℕ → ℕ → Name → Type 0
+ClonedBare old new of_old of_new n name = (k : ℕ) × (k < 64) × (n < 64) × (get_or old.state n 0 ≢ 0) × (get_or of_old n 0 ≡ 0)
+  × (valid_name name ≡ true) × VmNameFree old name × Made old new k (get_or old.size n 0) (get_or old.vcpus n 0) name
+  × (get_or of_new k 0 ≡ 0) × ((i : ℕ) → i ≢ k → get_or of_new i 0 ≡ get_or of_old i 0)
+
+-- One or the other, as the machine that is copied has a volume or not. Without one no volume is changed.
+abbrev pub AnyCloned : Vms → Vms → List ℕ → List ℕ → Image → Image → ℕ → Name → Type 0
+AnyCloned old new of_old of_new was now n name =
+  Cloned old new of_old of_new was now n name ⊎ (ClonedBare old new of_old of_new n name × (now ≡ was))
+
+-- Machine `k` has the port of machine `n` in everything but its card, and nothing else in the graph is changed.
+abbrev pub Inherits : Graph → Graph → ℕ → ℕ → Type 0
+Inherits old new n k = (n ≢ k) × GraphFine new
+  × Rattle.rv_switch.specs.Rebound old new k (record (Rattle.rv_switch.specs.port old n) { mac = Rattle.rv_switch.specs.turned (card_mac k) })
+
+-- The one new machine has.
+unfoldable pub PortCloned : Vms → Vms → Graph → Graph → ℕ → Type 0
+PortCloned old new was now n = (k : ℕ) × (k < 64) × (get_or old.state k 0 ≡ 0) × (get_or new.state k 0 ≢ 0) × Inherits was now n k
+
+-- There is one new machine, at a number that was free, of which `bare` now says `bit`; and what it says of every other
+-- machine is what it said.
+unfoldable pub Settled : Vms → Vms → List ℕ → List ℕ → ℕ → Type 0
+Settled old new bare_old bare_new bit = (k : ℕ) × (k < 64) × (get_or old.state k 0 ≡ 0) × (get_or new.state k 0 ≢ 0)
+  × (get_or bare_new k 0 ≡ bit) × ((i : ℕ) → i ≢ k → get_or bare_new i 0 ≡ get_or bare_old i 0)
+
 -- The table has the machines that it had, as they were, including their names.
 abbrev pub Undone : Vms → Vms → Type 0
 Undone old new = (i : ℕ) → (get_or new.state i 0 ≡ get_or old.state i 0)
@@ -790,11 +1102,11 @@ Creates old new was told name size vcpus wants_root =
           × Undone old new)
         ⊎ ((told ≡ 2) × (valid_name name ≡ true) × VmNameFree old name × SizeOk size × Undone old new))
 
--- What comes of `vm clone VM NEW`: a machine and a volume named `NEW` as they should be (source keeping its name),
+-- What comes of `vm clone VM NEW [cold]`: a machine and, if the other has one, a volume named `NEW` as they should be (source keeping its name),
 -- or no new machine, and each has the volume of the number it had.
 abbrev pub Clones : Vms → Vms → List ℕ → List ℕ → Image → Image → ℕ → ℕ → Name → Type 0
 Clones old new of_old of_new was now told n name =
-  (told ≡ 0 → Cloned old new of_old of_new was now n name) × (told ≢ 0 → Undone old new × (of_new ≡ of_old))
+  (told ≡ 0 → AnyCloned old new of_old of_new was now n name) × (told ≢ 0 → Undone old new × (of_new ≡ of_old))
 
 -- The numbers, names, and resolved volume in the two words after `start`.
 abbrev pub number_at : List ℕ → ℕ → ℕ → ℕ
@@ -997,10 +1309,13 @@ abbrev pub count_stopped : Vms → ℕ
 count_stopped v = count_stopped_below v 64
 
 -- Total MiB allocated to present machines (both running and stopped) among slots `0..n-1`.
+abbrev pub taken_by : Vms → ℕ → ℕ
+taken_by v i = cond (eqb (get_or v.state i 0) 0) 0 (cond (eqb (get_or v.base i 0) 0) 0 (get_or v.size i 0))
+
 unfoldable pub allocated_below : Vms → ℕ → ℕ
 allocated_below _ zero = 0
 allocated_below v (suc n) =
-    allocated_below v n + cond (eqb (get_or v.state n 0) 0) 0 (get_or v.size n 0)
+    allocated_below v n + taken_by v n
 
 abbrev pub allocated_mem : Vms → ℕ
 allocated_mem v = allocated_below v 64
@@ -1027,6 +1342,28 @@ store_state_of has_area driven on_usb usb_other usb_present usb_ready usable =
         1)
       0
 
+-- The job, what the shared words say of it, and whether the drive's records are settled.
+abbrev pub SameJob : Shell → Shell → Type 0
+SameJob old new = (new.job ≡ old.job) × (new.posted ≡ old.posted) × (new.pending ≡ old.pending) × (new.task ≡ old.task)
+
+-- What a look at the inventory leaves of the shell: all but the machines, the ways in, the switches, and whether something is pending.
+abbrev pub Attended : Shell → Shell → Type 0
+Attended old new =
+    (new.typed ≡ old.typed)
+  × (new.past ≡ old.past)
+  × (new.begun ≡ old.begun)
+  × (new.term ≡ old.term)
+  × (new.attached ≡ old.attached)
+  × (new.open ≡ old.open)
+  × (new.told ≡ old.told)
+  × (new.info ≡ old.info)
+  × (new.lease ≡ old.lease)
+  × (new.sent ≡ old.sent)
+  × (new.screen ≡ old.screen)
+  × (new.job ≡ old.job)
+  × (new.posted ≡ old.posted)
+  × (new.task ≡ old.task)
+
 -- Every field of `Shell` except `told` is unchanged.
 abbrev pub ShellKept : Shell → Shell → Type 0
 ShellKept old new =
@@ -1039,9 +1376,30 @@ ShellKept old new =
   × (new.open ≡ old.open)
   × (new.info ≡ old.info)
   × (new.ways ≡ old.ways)
+  × (new.wires ≡ old.wires)
   × (new.lease ≡ old.lease)
   × (new.sent ≡ old.sent)
   × (new.screen ≡ old.screen)
+  × SameJob old new
+
+-- Every field of `Shell` except the job's is unchanged.
+abbrev pub OnlyJob : Shell → Shell → Type 0
+OnlyJob old new =
+    (new.vms ≡ old.vms)
+  × (new.typed ≡ old.typed)
+  × (new.past ≡ old.past)
+  × (new.begun ≡ old.begun)
+  × (new.term ≡ old.term)
+  × (new.attached ≡ old.attached)
+  × (new.open ≡ old.open)
+  × (new.told ≡ old.told)
+  × (new.info ≡ old.info)
+  × (new.ways ≡ old.ways)
+  × (new.wires ≡ old.wires)
+  × (new.lease ≡ old.lease)
+  × (new.sent ≡ old.sent)
+  × (new.screen ≡ old.screen)
+  × (new.pending ≡ old.pending)
 
 -- Every field of `Shell` except `screen` is unchanged.
 abbrev pub ShellButScreen : Shell → Shell → Type 0
@@ -1056,8 +1414,10 @@ ShellButScreen old new =
   × (new.told ≡ old.told)
   × (new.info ≡ old.info)
   × (new.ways ≡ old.ways)
+  × (new.wires ≡ old.wires)
   × (new.lease ≡ old.lease)
   × (new.sent ≡ old.sent)
+  × SameJob old new
 
 -- Character extracted from `key` (matching `character(key)` in `src/lib.rt`).
 abbrev pub key_char : ℕ → ℕ
@@ -1096,10 +1456,10 @@ ReportMatches v d has_area driven on_usb usb_other usb_present usb_ready r =
   × (r.present ≤ 64)
   × (r.attached ≡ count_attached d.of)
   × (r.attached ≤ 64)
-  × (r.store_usable ≡ d.volumes.usable)
-  × (r.store_state ≡ store_state_of has_area driven on_usb usb_other usb_present usb_ready d.volumes.usable)
+  × (r.store_usable ≡ (d.volumes.usable || d.volumes.mounted))
+  × (r.store_state ≡ store_state_of has_area driven on_usb usb_other usb_present usb_ready (d.volumes.usable || d.volumes.mounted))
   × (r.store_state ≡ 5
-      → (d.volumes.usable ≡ true)
+      → ((d.volumes.usable || d.volumes.mounted) ≡ true)
         × (r.store_chunks ≡ d.volumes.chunks)
         × (r.store_free_chunks ≡ free_below (counts d.volumes) (length (counts d.volumes)))
         × (r.store_free_mib ≡ r.store_free_chunks / 4))
@@ -1164,41 +1524,61 @@ IsCandidate v bytes len cand =
   ⊎ (((p ≡ 1) × Says bytes w0_s w0_e the_word_help
         × ((g : ℕ) × (2 ≤ g) × (g ≤ 5) × (cand ≡ group_word g)))
   ⊎ (((p ≡ 1) × ((g : ℕ) × (2 ≤ g) × (g ≤ 5) × Says bytes w0_s w0_e (group_word g)
-        × ((id : ℕ) × (2 ≤ id) × (id ≤ 26) × (cmd_group_of id ≡ g) × (cand ≡ cmd_verb_of id))))
-  ⊎ ((2 ≤ p) × ((g : ℕ) × (id : ℕ) × (2 ≤ g) × (g ≤ 5) × (2 ≤ id) × (id ≤ 26) × (cmd_group_of id ≡ g)
+        × ((id : ℕ) × (2 ≤ id) × (id ≤ 48) × (cmd_group_of id ≡ g) × (cand ≡ cmd_verb_of id))))
+  ⊎ ((2 ≤ p) × ((g : ℕ) × (id : ℕ) × (2 ≤ g) × (g ≤ 5) × (2 ≤ id) × (id ≤ 48) × (cmd_group_of id ≡ g)
         × Says bytes w0_s w0_e (group_word g) × Says bytes w1_s w1_e (cmd_verb_of id)
         × (((cmd_arg_kind_of id (p - 2) ≡ 1)
               × ((slot : ℕ) × (slot < 64) × Present v slot × (cand ≡ name_bytes (vm_name v slot))))
-            ⊎ ((cmd_arg_kind_of id (p - 2) ≡ 2) × (cand ≡ the_word_anyway)))))))
+            ⊎ ((2 ≤ cmd_arg_kind_of id (p - 2)) × ((j : ℕ) × (j < 4) × (0 < length (literal_of (cmd_arg_kind_of id (p - 2)) j))
+                × (cand ≡ literal_of (cmd_arg_kind_of id (p - 2)) j))))))))
 
 -- Whether `cand` is a candidate for `(v, bytes, len)` matching the current word.
 abbrev pub MatchingCand : Vms → List ℕ → ℕ → List ℕ → Type 0
 MatchingCand v bytes len cand =
     IsCandidate v bytes len cand × Matches bytes (cur_word_start bytes len) len cand
 
+-- The name of the image in row `i` of the inventory, or nothing if there is none.
+abbrev pub image_text : List ℕ → ℕ → List ℕ
+image_text bank i = cond (eqb (get_or bank (7296 + i * 64) 0) 0) []
+  (name_bytes (make_name (get_or bank (7296 + i * 64 + 1) 0) (get_or bank (7296 + i * 64 + 2) 0)))
+
+-- The image in row `i` may be the one that is meant by what is typed from `start` on.
+abbrev pub ImageMatches : List ℕ → List ℕ → ℕ → ℕ → ℕ → Type 0
+ImageMatches bank bytes start len i = (i < 128) × (0 < length (image_text bank i)) × Matches bytes start len (image_text bank i)
+
 -- Candidate table helpers used internally by `cand_at` and `complete`.
 abbrev pub cand_limit_of : ℕ → ℕ
 cand_limit_of mode =
     cond (eqb mode 1) 5
       (cond (eqb mode 2) 4
-        (cond (eqb mode 3) 25
-          (cond (eqb mode 4) 1
-            (cond (eqb mode 5) 64 0))))
+        (cond (eqb mode 3) 47
+          (cond (eqb mode 4) 64
+            (cond (ltb 4 mode && ltb mode 10) 4 0))))
 
 abbrev pub cand_at_of : Vms → ℕ → ℕ → ℕ → List ℕ
 cand_at_of v mode group idx =
     cond (eqb mode 1) (cond (ltb idx 5) (group_word (idx + 1)) [])
       (cond (eqb mode 2) (cond (ltb idx 4) (group_word (idx + 2)) [])
         (cond (eqb mode 3)
-          (cond (ltb idx 25) (cond (eqb (cmd_group_of (idx + 2)) group) (cmd_verb_of (idx + 2)) []) [])
-          (cond (eqb mode 4) (cond (eqb idx 0) the_word_anyway [])
-            (cond (eqb mode 5)
-              (cond (ltb idx 64) (cond (eqb (get_or v.state idx 0) 0) [] (name_bytes (vm_name v idx))) [])
-              []))))
+          (cond (ltb idx 47) (cond (eqb (cmd_group_of (idx + 2)) group) (cmd_verb_of (idx + 2)) []) [])
+          (cond (eqb mode 4)
+            (cond (ltb idx 64) (cond (eqb (get_or v.state idx 0) 0) [] (name_bytes (vm_name v idx))) [])
+            (cond (ltb 4 mode && ltb mode 10) (cond (ltb idx 4) (literal_of (mode - 3) idx) []) []))))
 
 -- Whether `c : Cand` holds exact byte list `w`.
 abbrev pub CandIs : Cand → List ℕ → Type 0
 CandIs c w = (c.len ≡ length w) × ((i : ℕ) → i < c.len → get_or c.bytes i 0 ≡ get_or w i 0)
+
+-- What the rows below `n` have: none that matches; or the first that does, and how much of its name all of them have.
+abbrev pub ImagesSeen : List ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ → Cand → ℕ → Type 0
+ImagesSeen bank bytes start len n matches first lcp =
+    (matches ≡ 0 → (k : ℕ) → k < n → ImageMatches bank bytes start len k → No)
+  × (matches ≢ 0 → (hit : ℕ) × (hit < n) × ImageMatches bank bytes start len hit × CandIs first (image_text bank hit) × (first.len ≤ 15)
+      × (len - start ≤ lcp) × (lcp ≤ first.len) × (matches ≡ 1 → lcp ≡ first.len)
+      × ((k : ℕ) → k < n → ImageMatches bank bytes start len k
+          → (lcp ≤ length (image_text bank k)) × ((j : ℕ) → j < lcp → get_or first.bytes j 0 ≡ get_or (image_text bank k) j 0)
+            × (matches ≡ 1 → k ≡ hit)))
+  × (2 ≤ matches → (a b : ℕ) × (a ≢ b) × ImageMatches bank bytes start len a × ImageMatches bank bytes start len b)
 
 -- End of the completed word in `new` (excluding any single trailing space appended by `complete`).
 abbrev pub completed_end : Line → Line → ℕ
@@ -1217,13 +1597,14 @@ AcceptedWord v old_bytes old_len new_bytes cs w_end =
   ⊎ (((p ≡ 1) × Says old_bytes w0_s w0_e the_word_help
         × ((g : ℕ) × (2 ≤ g) × (g ≤ 5) × Says new_bytes cs w_end (group_word g)))
   ⊎ (((p ≡ 1) × ((g : ℕ) × (2 ≤ g) × (g ≤ 5) × Says old_bytes w0_s w0_e (group_word g)
-        × ((id : ℕ) × (2 ≤ id) × (id ≤ 26) × (cmd_group_of id ≡ g) × Says new_bytes cs w_end (cmd_verb_of id))))
-  ⊎ ((2 ≤ p) × ((g : ℕ) × (id : ℕ) × (2 ≤ g) × (g ≤ 5) × (2 ≤ id) × (id ≤ 26) × (cmd_group_of id ≡ g)
+        × ((id : ℕ) × (2 ≤ id) × (id ≤ 48) × (cmd_group_of id ≡ g) × Says new_bytes cs w_end (cmd_verb_of id))))
+  ⊎ ((2 ≤ p) × ((g : ℕ) × (id : ℕ) × (2 ≤ g) × (g ≤ 5) × (2 ≤ id) × (id ≤ 48) × (cmd_group_of id ≡ g)
         × Says old_bytes w0_s w0_e (group_word g) × Says old_bytes w1_s w1_e (cmd_verb_of id)
         × (((cmd_arg_kind_of id (p - 2) ≡ 1)
               × (resolve_vm_spec v new_bytes cs w_end < 64)
               × Present v (resolve_vm_spec v new_bytes cs w_end))
-            ⊎ ((cmd_arg_kind_of id (p - 2) ≡ 2) × Says new_bytes cs w_end the_word_anyway))))))
+            ⊎ ((2 ≤ cmd_arg_kind_of id (p - 2)) × ((j : ℕ) × (j < 4) × (0 < length (literal_of (cmd_arg_kind_of id (p - 2)) j))
+                × Says new_bytes cs w_end (literal_of (cmd_arg_kind_of id (p - 2)) j))))))))
 
 -- Complete specification of Tab completion on `(v, old)` producing `new`:
 -- bounds, prefix preservation, unchanged on no match, no candidate ruled out,
@@ -1260,6 +1641,27 @@ Completed v old new =
       × ((cand : List ℕ) → MatchingCand v old.bytes old.len cand
           → Says new.bytes (cur_word_start old.bytes old.len) (completed_end old new) cand
           → AcceptedWord v old.bytes old.len new.bytes (cur_word_start old.bytes old.len) (completed_end old new)))
+
+-- Tab where the name of an image is to be: what is added is what all have in common that could be meant, with a blank if that is one only;
+-- and nothing is added without a drive.
+unfoldable pub ImageCompleted : Volumes Token Medium → Line → Line → Type 0
+ImageCompleted has old new =
+  let start = third_start old.bytes old.len in
+  let bank = has.work.old.graph in
+    ((id : ℕ) × (2 ≤ id) × (id ≤ 48) × (cmd_arg_kind_of id 0 ≡ 6)
+      × Pair old.bytes old.len (group_word (cmd_group_of id)) (cmd_verb_of id))
+  × (start ≤ old.len) × (old.len ≤ new.len) × (new.len ≤ 96)
+  × ((i : ℕ) → i < old.len → get_or new.bytes i 0 ≡ get_or old.bytes i 0)
+  × ((new ≡ old)
+      ⊎ ((has.mounted ≡ true)
+          × (((i : ℕ) → ImageMatches bank old.bytes start old.len i → Matches new.bytes start new.len (image_text bank i))
+              ⊎ ((get_or new.bytes (new.len - 1) 0 ≡ 32)
+                  × ((i : ℕ) × Says new.bytes start (new.len - 1) (image_text bank i)
+                      × ((j : ℕ) → ImageMatches bank old.bytes start old.len j → j ≡ i))))))
+
+-- What Tab does to the line.
+unfoldable pub Tabbed : Vms → Volumes Token Medium → Line → Line → Type 0
+Tabbed v has old new = Completed v old new ⊎ ImageCompleted has old new
 
 -- A whole CRLF-terminated console line suitable for one `rv_serial::put_text` call.
 -- Help-row formatting specification (ratvisor#12): prefix length, padding to column 34,
@@ -1330,7 +1732,7 @@ Obeyed old new area had has bytes len =
     × (Pair bytes len the_word_vm the_word_create → ArgsThree bytes len ⊎ ArgsFour bytes len
         → new.told ≡ 2 → Unmade old.vms area bytes len)
     × (Pair bytes len the_word_vm the_word_create → CreatesDisk old.vms new.vms had.of has.of was now new.told bytes len)
-    × (Pair bytes len the_word_vm the_word_clone → ArgsTwo bytes len
+    × (Pair bytes len the_word_vm the_word_clone → CloneArgs bytes len
         → Clones old.vms new.vms had.of has.of was now new.told (vm_first old.vms bytes len) (name_second bytes len))
     × (First bytes len the_word_stor
         → VolumeCommands old.vms bytes len new.told had.of has.of had.volumes has.volumes new.info)
@@ -1390,5 +1792,588 @@ EndedFirst old new area had has = (mid : Shell) × ((i : ℕ) → i < 64 → Sam
   × Obeyed mid new area had has old.typed.bytes old.typed.len
 
 -- Nothing of the processor differs but what it knows of the machines, and what it had wait for their processors.
+abbrev pub Stirred : Machine → Machine → Type 0
+Stirred old new = new ≡ record old { share = new.share; word = new.word }
+
+-- What a step of the job does to the machine: whose memory is whose, what was copied, what was asked of its
+-- rings, and what was taken of the shared words.
+abbrev pub JobMoves : Machine → Machine → Type 0
+JobMoves old new = new ≡ record old { share = new.share; taken = new.taken; takes = new.takes; asks = new.asks; ask = new.ask; tells = new.tells; told = new.told }
+
 abbrev pub SharesAndPosts : Machine → Machine → Type 0
-SharesAndPosts old new = new ≡ record old { share = new.share; posts = new.posts; posted = new.posted }
+SharesAndPosts old new = new ≡ record old { share = new.share; word = new.word; posts = new.posts; posted = new.posted }
+
+-- What is at byte `done` of the machine's memory, 128 KiB of it, went to the state that the job makes, behind the 1 MiB of the rest, whatever it is;
+-- and with it the checksum of what was written went from `sum` to `next`.
+unfoldable pub WindowSaved : Machine → Fork → Volumes Token Medium → Volumes Token Medium → ℕ → ℕ → ℕ → Type 0
+WindowSaved m f old new done sum next = (mid : Volumes Token Medium) × (disk_of mid ≡ disk_of old) × Window m f.from_base f.size done mid.work.old.words 16384
+  × Stated mid new (2048 + done / 512) 256 × (next ≡ crc_words mid.work.old.words sum)
+
+-- What the state of the image with that ID has there is in the machine's memory.
+unfoldable pub WindowLoaded : Machine → Fork → Volumes Token Medium → Volumes Token Medium → ℕ → ℕ → Type 0
+WindowLoaded m f old new id done = (mid : Volumes Token Medium) × (disk_of mid ≡ disk_of old) × StateRead old mid id (2048 + done / 512) 256
+  × Window m f.to_base f.size done mid.work.old.words 16384
+
+-- `count` sectors of the state of the image with that ID were read from `sector` on, and the first `len` words of them have the checksum `sum`, before its last step.
+unfoldable pub SumRead : Volumes Token Medium → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+SumRead old id sector count len sum = (mid : Volumes Token Medium) × (disk_of mid ≡ disk_of old) × StateRead old mid id sector count
+  × (crc_words (take len mid.work.old.words) 4294967295 ≡ sum) × (length mid.work.old.words ≡ 16384)
+
+-- How many sectors the state of a machine with `mib` MiB has.
+abbrev pub state_end : ℕ → ℕ
+state_end mib = 2048 + mib % 4294967296 * 2048
+
+-- Where the checksums of the header end but for the memory's, and which: the profile's, the records', and the devices' with all that is behind them.
+abbrev pub sum_at : ℕ → ℕ
+sum_at sector = cond (eqb sector 16) 0 (cond (eqb sector 1040) 1 (cond (eqb sector 2048) 2 3))
+
+-- A piece goes from `was` to before `now` within one of the parts that a checksum is of, or what is made of one.
+abbrev pub InPart : ℕ → ℕ → ℕ → Type 0
+InPart was now mib = (was < 16) × (now ≤ 16) ⊎ (16 ≤ was) × (was < 1040) × (now ≤ 1040) ⊎ (1040 ≤ was) × (was < 1114) × (now ≤ 1114)
+  ⊎ (1114 ≤ was) × (was < 2048) × (now ≤ 2048) ⊎ (2048 ≤ was) × (now ≤ state_end mib)
+
+-- The next piece of the state was read, no more than 256 sectors and in one chunk, and the checksum went on by it; where one of the header's ends, it was that,
+-- and another begins; and everywhere else it goes on from what it was.
+unfoldable pub ReadOn : JobImage → JobImage → Volumes Token Medium → Type 0
+ReadOn was now old = (mid : Volumes Token Medium) × (count : ℕ) × (1 ≤ count) × (count ≤ 256) × (disk_of mid ≡ disk_of old) × StateRead old mid was.id was.at count
+  × (was.at / 256 ≡ (was.at + count - 1) / 256) × (now.at ≡ was.at + count)
+  × ((now.at ≡ 16) ⊎ (now.at ≡ 1040) ⊎ (now.at ≡ 2048) ⊎ (2048 < now.at) × (now.at ≡ state_end was.mib)
+      → (crc_end (crc_words (take (count * 64) mid.work.old.words) was.crc) ≡ get_or was.crcs (sum_at now.at) 0) × (now.crc ≡ 4294967295))
+  × (1114 ≤ was.at → was.at < 2048 → (i : ℕ) → i < count * 64 → get_or mid.work.old.words i 0 ≡ 0)
+  × ((now.at ≢ 16) × (now.at ≢ 1040) × (now.at ≢ 2048) × (2048 < now.at → now.at ≢ state_end was.mib)
+      → now.crc ≡ crc_words (take (count * 64) mid.work.old.words) was.crc)
+  × (length mid.work.old.words ≡ 16384) × InPart was.at now.at was.mib
+
+-- It came to the end of the state, which it does only through all of it: `ReadOn` goes from each piece to the one after it.
+abbrev pub AllRead : JobImage → Type 0
+AllRead image = (image.at ≢ 0) × (state_end image.mib ≤ image.at)
+
+-- ---- What is known of a state from one turn of a job to the next ----
+--
+-- `s` is what the state has, word by word. That nothing writes to it while the job reads it is said by `Holds` at each turn; and what the job then knows of it
+-- is in the job's own words, `Task`, which nothing but the job's steps changes.
+
+-- `count` words of it, from word `from` on; and their checksum, before its last step.
+unfoldable pub words_from : (ℕ → ℕ) → ℕ → ℕ → List ℕ
+words_from s from zero = []
+words_from s from (suc n) = s from ∷ words_from s (from + 1) n
+
+abbrev pub run_from : (ℕ → ℕ) → ℕ → ℕ → ℕ
+run_from s from count = crc_words (words_from s from count) 4294967295
+
+-- That is what the drive has as the state of the image with that ID.
+unfoldable pub HasState : Volumes Token Medium → ℕ → (ℕ → ℕ) → Type 0
+HasState v id s = (a : ℕ) → ImageAt v.work.old.graph id a → (i : ℕ) → i < at_word v.work.old.graph (a + 10) * 64
+  → content (disk_of v).now (at_word v.work.old.graph (a + 7)) i ≡ s i
+
+-- What it has from sector `a` to before sector `b` has checksum `k` of the header; and up to sector `at` the checksum that is being made is that of it.
+unfoldable pub Right : (ℕ → ℕ) → List ℕ → ℕ → ℕ → ℕ → Type 0
+Right s crcs a b k = crc_end (run_from s (a * 64) ((b - a) * 64)) ≡ get_or crcs k 0
+
+unfoldable pub SoFar : (ℕ → ℕ) → JobImage → ℕ → Type 0
+SoFar s image a = image.crc ≡ run_from s (a * 64) ((image.at - a) * 64)
+
+-- It begins with a header that `head_check` lets through, which is that of the image with this ID, and the four checksums and the size are what that says.
+unfoldable pub HeadOf : (ℕ → ℕ) → JobImage → Type 0
+HeadOf s image = HeadFits (words_from s 0 512) × (s 4 ≡ image.id) × (s 12 ≡ image.mib) × ((i : ℕ) → i < 4 → get_or image.crcs i 0 ≡ s (23 + i))
+
+-- **All of it is what the header says, to the last word**: the profile, the processors, the devices with the zeros behind them, and the memory.
+unfoldable pub Whole : (ℕ → ℕ) → JobImage → Type 0
+Whole s image = HeadOf s image × Right s image.crcs 8 16 0 × Right s image.crcs 16 1040 1 × Right s image.crcs 1040 2048 2
+  × Right s image.crcs 2048 (state_end image.mib) 3
+
+-- It was read as far as `image.at`, and every checksum that ends before was right.
+unfoldable pub ReadTo : (ℕ → ℕ) → JobImage → Type 0
+ReadTo s image = HeadOf s image × (8 ≤ image.at)
+  × (image.at < 16 → SoFar s image 8) × (16 ≤ image.at → Right s image.crcs 8 16 0)
+  × (16 ≤ image.at → image.at < 1040 → SoFar s image 16) × (1040 ≤ image.at → Right s image.crcs 16 1040 1)
+  × (1040 ≤ image.at → image.at < 2048 → SoFar s image 1040) × (2048 ≤ image.at → Right s image.crcs 1040 2048 2)
+  × (2048 ≤ image.at → image.at < state_end image.mib → SoFar s image 2048) × (state_end image.mib ≤ image.at → Right s image.crcs 2048 (state_end image.mib) 3)
+
+-- What a resume or a restore knows of it in phase `phase` at step `step`, with `done` bytes of the memory, which is `size` bytes long, read: from phase 6 on that is all,
+-- and each of the 64 places for a processor had its record, which `image.at` counts.
+unfoldable pub Loads : (ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ → JobImage → Type 0
+Loads s phase step done size image =
+    (phase ≡ 1 → (done ≡ 0) × (1 ≤ step → HeadOf s image) × (2 ≤ step → Right s image.crcs 8 16 0)
+      × (step ≡ 3 → (1114 ≤ image.at) × (image.at < 2048 → SoFar s image 1040) × (2048 ≤ image.at → Right s image.crcs 1040 2048 2))
+      × (3 ≤ step → image.part ≡ run_from s 66560 4736) × (4 ≤ step → Right s image.crcs 1040 2048 2) × (5 ≤ step → size ≡ image.mib * 1048576))
+  × ((phase ≡ 4) ⊎ (phase ≡ 5) → HeadOf s image × Right s image.crcs 8 16 0 × (image.part ≡ run_from s 66560 4736) × Right s image.crcs 1040 2048 2
+      × (size ≡ image.mib * 1048576))
+  × (phase ≡ 4 → (done ≡ 0) × (image.at ≡ 0) × (image.crc ≡ 4294967295))
+  × (phase ≡ 5 → (done ≤ size) × (done < size → image.at ≡ 0) × (image.at ≤ 129) × (image.at ≡ 0 → image.crc ≡ run_from s 131072 (done / 8))
+      × (1 ≤ image.at → Right s image.crcs 2048 (state_end image.mib) 3)
+      × (1 ≤ image.at → image.at ≤ 65 → image.crc ≡ run_from s 1024 ((image.at - 1) * 1024))
+      × (66 ≤ image.at → Right s image.crcs 16 1040 1 × (image.crc ≡ run_from s 1024 ((image.at - 65) * 1024))))
+  × (6 ≤ phase → phase ≤ 10 → Whole s image × (image.at ≡ 129))
+
+-- The same of a job: with the root that a branch is made of, which the header names (word 6), and with as much memory as the job copies.
+unfoldable pub Known : (ℕ → ℕ) → ℕ → ℕ → ℕ → Task → Type 0
+Known s phase done all task = Loads s phase task.step done task.fork.size task.image
+  × ((phase ≢ 1) ⊎ (1 ≤ task.step) → phase ≤ 10 → s 6 ≡ task.plan.from)
+  × ((4 ≤ phase) ⊎ (phase ≡ 1) × (5 ≤ task.step) → phase ≤ 10 → all ≡ task.fork.size)
+
+-- The phases in which a resume or a restore goes on.
+abbrev pub OfLoad : ℕ → ℕ → Type 0
+OfLoad kind phase = ((kind ≡ 2) ⊎ (kind ≡ 3)) × (phase ≤ 9) × (phase ≢ 0) × (phase ≢ 2) × (phase ≢ 3) × (phase ≢ 7)
+
+-- The disk of the machine in that place is volume `vol`: a row of a volume has the ID that the machine has as its disk's.
+unfoldable pub DiskIs : List ℕ → ℕ → ℕ → Type 0
+DiskIs bank place vol = (b : ℕ) × VolumeRow b × (get_or bank b 0 ≡ get_or bank (64 + place * 64 + 9) 0) × (get_or bank (b + 1) 0 ≡ vol) × (get_or bank b 0 ≢ 0)
+
+-- The inventory has the machine of a resume or a restore as one that goes on: in its place, not suspended, and with nothing under way that would make a volume. After a resume
+-- it is the machine that it was, on the disk that it had, and no image has the ID of the one that it came from. After a restore it is the one that was saved, or the new one with
+-- the ID that the job took, and its disk, if the image has one, is the very volume that the job made.
+unfoldable pub GoesOn : List ℕ → Task → Type 0
+GoesOn bank task = let at = 64 + task.plan.slot % 64 * 64 in
+  (get_or bank at 0 ≢ 0) × (get_or bank (at + 6) 0 ≡ 0) × (get_or bank 12 0 ≢ 1)
+    × (task.kind ≡ 2 → (get_or bank at 0 ≡ task.plan.machine) × (get_or bank (at + 9) 0 ≡ task.plan.id) × (task.image.id ≢ 0 → (a : ℕ) → ImageRow a → get_or bank a 0 ≢ task.image.id))
+    × (task.kind ≢ 2 → (task.image.own ≡ false → get_or bank at 0 ≡ task.plan.machine) × (task.plan.from < 128 → get_or bank (at + 9) 0 ≡ task.plan.id))
+
+-- The task of a resume or a restore goes on as that of the same image, place and root; and after the first phase the ID of its machine's disk is settled. So is the machine's
+-- own but for its publication, which gives a restore's machine its number; and one that is the very machine that was saved never gets another before.
+abbrev pub SameTask : ℕ → Task → Task → Type 0
+SameTask phase old new = (new.kind ≡ old.kind) × (new.image.id ≡ old.image.id) × (new.plan.slot ≡ old.plan.slot) × (new.plan.from ≡ old.plan.from)
+  × (phase ≢ 1 → new.plan.id ≡ old.plan.id) × (new.image.own ≡ old.image.own) × ((phase ≢ 1) × (phase ≢ 6) ⊎ (phase ≢ 6) × (old.image.own ≡ true) ⊎ (old.kind ≡ 2) × (old.image.own ≡ true) → new.plan.machine ≡ old.plan.machine)
+
+-- A resume is of a machine that the inventory has as suspended in its place: it goes on as that very machine, with the disk that it has there.
+abbrev pub Resumes : List ℕ → Plan → JobImage → Type 0
+Resumes bank plan image = let at = 64 + plan.slot % 64 * 64 in
+  (get_or bank at 0 ≢ 0) × (get_or bank (at + 6) 0 ≡ 1) × (plan.machine ≡ get_or bank at 0) × (plan.id ≡ get_or bank (at + 9) 0) × (image.own ≡ true)
+
+-- The machine of a resume keeps the disk that it was admitted with, if no volume is just made (word 12), as none is for it.
+abbrev pub OwnDisk : ℕ → List ℕ → Task → Task → Type 0
+OwnDisk kind bank old new = kind ≡ 2 → get_or bank 12 0 ≢ 1 → new.plan.id ≡ old.plan.id
+
+-- What the first phase of a restore made, if the image has a volume: one that nothing referred to, which the draft has as its own (words 12 and 24) with the ID that the
+-- machine's disk is to have (word 27).
+abbrev pub Branched : List ℕ → List ℕ → Task → Type 0
+Branched old new task = task.plan.from < 128 → (vol : ℕ) × Unnamed old vol × (get_or new 12 0 ≡ 1) × (get_or new 24 0 ≡ vol + 1) × (task.plan.id ≡ get_or new 27 0)
+
+-- And that is the disk of its machine once it is published.
+abbrev pub OnBranch : List ℕ → List ℕ → Task → Type 0
+OnBranch old new task = task.plan.from < 128 → (vol : ℕ) → get_or old 12 0 ≡ 1 → get_or old 24 0 ≡ vol + 1 → task.plan.id ≡ get_or old 27 0
+  → DiskIs new (task.plan.slot % 64) vol
+
+-- The inventory has machine `vm` as suspended by the image with that ID.
+abbrev pub SuspendedBy : List ℕ → ℕ → ℕ → Type 0
+SuspendedBy bank vm id = (get_or bank (64 + vm * 64 + 6) 0 ≡ 1) × (get_or bank (64 + vm * 64 + 7) 0 ≡ id) × (id ≢ 0)
+
+-- The machine with that ID is in place `to`, on the port of the one in place `from` (its mode, switch and VLANs), and no way in leads to it.
+abbrev pub CopyOf : List ℕ → ℕ → ℕ → ℕ → Type 0
+CopyOf bank to from_ id = (get_or bank (64 + to * 64) 0 ≡ id)
+  × ((i : ℕ) → i < 11 → get_or bank (76 + to * 64 + i) 0 ≡ get_or bank (76 + from_ * 64 + i) 0)
+  × ((i : ℕ) → i < 64 → get_or bank (5697 + i * 8) 0 ≢ id)
+
+-- What the inventory has once the job of that kind is published: the machine is suspended by the image that was made, or runs on, or the copy is there.
+unfoldable pub Published : ℕ → List ℕ → Task → Type 0
+Published kind bank task = (kind ≡ 1 → SuspendedBy bank (task.plan.slot % 64) task.image.id)
+  × ((kind ≡ 2) ⊎ (kind ≡ 3) → GoesOn bank task)
+  × (kind ≡ 4 → CopyOf bank (task.plan.slot % 64) (task.source % 64) task.plan.machine)
+
+-- And what it must have for a machine to come to run by the job.
+unfoldable pub Entered : ℕ → List ℕ → Task → Type 0
+Entered kind bank task = (kind ≡ 4) × (get_or bank (64 + task.plan.slot % 64 * 64) 0 ≡ task.plan.machine)
+  ⊎ (kind ≢ 4) × GoesOn bank task
+
+-- The guest of machine `vm` answered the question that the job asked last, with that operation. Only `rv_vm` makes such an answer.
+abbrev pub Heard : Task → ℕ → ℕ → Type 0
+Heard task vm operation = (task.heard.vm ≡ vm) × (task.heard.challenge ≡ task.asked) × (task.heard.operation ≡ operation)
+
+-- Each processor of the copy was given its record: `at` counts them from 1 on, one for each step (`fork_fill`), after the one that gave it its devices.
+abbrev pub AllGiven : Fork → Type 0
+AllGiven f = (1 ≤ f.at) × ((f.count < f.at) ⊎ (64 < f.at))
+
+-- The copy comes to run: each of its processors has its record, the drive has the machine with its ID, and its guest is asked a question that was not asked before.
+abbrev pub Enters : Task → Task → Vms → Volumes Token Medium → Type 0
+Enters old new w d = (new.step ≡ 1) × AllGiven old.fork × (get_or w.state (old.plan.slot % 64) 0 ≡ 2)
+  × (get_or d.work.old.graph (64 + old.plan.slot % 64 * 64) 0 ≡ old.plan.machine) × (new.asked ≢ old.asked)
+
+-- **One step of a clone in phase `phase`**, if nothing was refused before. Its memory is done with a count of 0. In phase 9 it gets its devices first, and with that it is
+-- found out where in its ring begins what it sends of its own (`SendsItsOwn`), and no ring is touched after that; then it gets its processors, one by one; it comes to
+-- run only when all of them have theirs, and the drive has it; and that phase is over only when all of its processors were heard to go on. In phase 10 it is as
+-- itself when its own guest has answered the question that was put to it, and no other one.
+unfoldable pub CopyStep : ℕ → ℕ → Task → Task → Machine → Machine → Turns → Turns → Vms → Vms → Volumes Token Medium → Type 0
+CopyStep phase result old new was now told tnew v w d = old.why ≡ 0 →
+  (phase ≡ 5 → result ≡ 0 → new.fork.at ≡ 0)
+  × (phase ≡ 6 → (new.fork ≡ old.fork) × (new.step ≡ old.step))
+  × (phase ≡ 9 → old.step ≢ 1 → (result ≡ 0) ⊎ (result ≡ 10) → (result ≡ 10)
+      × (old.fork.at ≡ 0 → (new.fork ≡ record old.fork { at = 1 }) × (new.step ≡ old.step) × SendsItsOwn was now tnew (was.share.at (old.plan.slot % 64)) (turn_of (old.plan.slot % 64) 25))
+      × (old.fork.at ≢ 0 → (new.step ≡ old.step) × (new.fork ≡ record old.fork { at = old.fork.at + 1 }) ⊎ Enters old new w d))
+  × (phase ≡ 9 → old.step ≢ 1 → old.fork.at ≢ 0 → tnew ≡ told)
+  × (phase ≡ 9 → (result ≢ 0) × (result ≢ 10) → (new.step ≡ old.step) × (new.fork ≡ old.fork))
+  × (phase ≡ 9 → old.step ≡ 1 → (new.step ≡ 1) × (new.asked ≡ old.asked) × (result ≡ 0 → 2 ≤ old.fork.at))
+  × (phase ≡ 10 → (new.asked ≡ old.asked) × (result ≡ 0 → Heard new (old.plan.slot % 64) 2))
+  × ((phase ≡ 9) ⊎ (phase ≡ 10) → (new.plan ≡ old.plan) × (new.source ≡ old.source))
+
+-- What a turn of its job (`job_step`) does of that in the phase `at` that it is in: `over` if that phase is over by it.
+unfoldable pub CopyTurn : ℕ → Type 0 → Task → Task → Machine → Machine → Turns → Turns → Vms → Volumes Token Medium → Type 0
+CopyTurn at over old new was now told tnew w d = old.why ≡ 0 → new.why ≡ 0 →
+  (at ≡ 5 → over → (new.fork.at ≡ 0) × (new.step ≡ 0))
+  × (at ≡ 6 → (new.fork ≡ old.fork) × (new.step ≡ old.step))
+  × (at ≡ 9 → old.step ≢ 1 → (over → ⊥)
+      × (old.fork.at ≡ 0 → (new.fork ≡ old.fork) × (new.step ≡ old.step)
+          ⊎ (new.fork ≡ record old.fork { at = 1 }) × (new.step ≡ old.step) × SendsItsOwn was now tnew (was.share.at (old.plan.slot % 64)) (turn_of (old.plan.slot % 64) 25))
+      × (old.fork.at ≢ 0 → (tnew ≡ told) × ((new.step ≡ old.step) × ((new.fork ≡ old.fork) ⊎ (new.fork ≡ record old.fork { at = old.fork.at + 1 })) ⊎ Enters old new w d)))
+  × (at ≡ 9 → old.step ≡ 1 → (new.step ≡ 1) × (new.asked ≡ old.asked) × (over → 2 ≤ old.fork.at))
+  × (at ≡ 10 → (new.asked ≡ old.asked) × (over → Heard new (old.plan.slot % 64) 2))
+  × ((at ≡ 9) ⊎ (at ≡ 10) → (new.plan ≡ old.plan) × (new.source ≡ old.source))
+
+-- **A processor of the copy is counted only if it was handed over**: in phase 9 `at` is one more only with its record where the job works (`Handed`), for this very job. A step in
+-- which that failed knows of no such record, and so may not count it.
+unfoldable pub CopyHands : ℕ → Task → Task → Volumes Token Medium → Type 0
+CopyHands phase old new e = phase ≡ 9 → old.step ≢ 1 → old.fork.at ≢ 0 → new.fork.at ≡ old.fork.at + 1 → Handed e.work.old.words old.fork
+
+-- The phases of each kind, in the order of docs/INTERFACES.md.
+abbrev pub next_phase : ℕ → ℕ → ℕ
+next_phase kind phase =
+  cond (eqb phase 1) (cond (eqb kind 1 || eqb kind 4) 2 (cond (eqb kind 5) 3 4))
+    (cond (eqb phase 2) 3 (cond (eqb phase 3) 4
+      (cond (eqb phase 4) (cond (eqb kind 5 || eqb kind 6 || eqb kind 8) 6 5)
+        (cond (eqb phase 5) 6
+          (cond (eqb phase 6) (cond (eqb kind 1) 7 (cond (eqb kind 4) 9 (cond (eqb kind 8) 0 8)))
+            (cond (eqb phase 7) 8
+              (cond (eqb phase 8) (cond (eqb kind 2 || eqb kind 3) 9 0)
+                (cond (eqb phase 9) (cond (eqb kind 4) 10 0) 0))))))))
+
+-- The phase that a job goes on in, also while it is blocked.
+abbrev pub at_phase : Job → ℕ
+at_phase j = cond (eqb j.phase 12) j.stuck j.phase
+
+-- The places that a clone's processors are to have were taken for this very job, from the one machine to the other, as many as that one has.
+abbrev pub Reserves : Vms → Job → Task → Type 0
+Reserves v job task = (task.fork.job ≡ job.generation) × (task.fork.from ≡ task.source % 64) × (task.fork.to ≡ task.plan.slot % 64)
+  × (task.fork.count ≡ get_or v.vcpus (task.source % 64) 0)
+
+-- **What a clone keeps in a step, or a turn, in phase `phase`**: it is of the same two machines; once its places were taken (`Reserves`), which is the first that it does, they
+-- are its places for good, and only `at` is counted; and the owner that its copy got when it came to run stays the one that the job is for.
+unfoldable pub CopyKeeps : ℕ → Type 0 → Task → Task → Job → Job → Vms → Vms → Type 0
+CopyKeeps phase over old new was now v w = (new.plan.slot ≡ old.plan.slot) × (new.source ≡ old.source) × (now.target ≡ was.target)
+  × (1 ≤ at_phase now → at_phase now ≤ 10 → old.why ≡ 0 → new.why ≡ 0 → (now.generation ≡ was.generation)
+      × (phase ≡ 1 → old.step ≡ 0 → (over → ⊥) × ((new.step ≡ 0) ⊎ Reserves v now new))
+      × (phase ≡ 1 → old.step ≢ 0 → new.fork ≡ old.fork)
+      × (2 ≤ phase → phase ≤ 10 → SameFork old.fork new.fork)
+      × ((phase ≡ 10) ⊎ (phase ≡ 9) × (old.step ≡ 1) → now.target_owner ≡ was.target_owner)
+      × (phase ≡ 9 → old.step ≢ 1 → new.step ≡ 1 → now.target_owner ≡ get_or w.owner (old.plan.slot % 64) 0))
+
+-- What is told of a job that is over: that it was done only if it was refused nothing, and its last phase was over.
+abbrev pub ToldDone : Shell → Shell → Type 0
+ToldDone a b = a.job.kind ≢ 0 → b.job.kind ≡ 0 → b.task.kind ≢ 0 → b.task.kind ≢ 8 → b.told ≡ 0
+  → (b.task.why ≡ 0) × (6 ≤ a.job.phase) × (a.job.phase ≤ 10) × (next_phase a.job.kind a.job.phase ≡ 0)
+
+-- **The header `h` says of the image what the inventory says of it in the row at `a`**: its ID, its volumes, its name, whose copy it is, its size, its processors, and how large its
+-- disk is, if it has one, and the place that it has. With the area that it is in, that is all that a resume compares (`head_is`); an image of which it is not so could never be loaded.
+unfoldable pub HeadOfRow : List ℕ → List ℕ → ℕ → Type 0
+HeadOfRow h bank a = (at_word h 4 ≡ at_word bank a) × (at_word h 5 ≡ at_word bank (a + 7)) × (at_word h 6 ≡ at_word bank (a + 8))
+  × (at_word h 7 ≡ at_word bank (a + 1)) × (at_word h 8 ≡ at_word bank (a + 2)) × (at_word h 9 ≡ at_word bank (a + 4)) × (at_word h 10 ≡ at_word bank (a + 5))
+  × (at_word h 12 ≡ at_word bank (a + 12)) × (at_word h 13 ≡ at_word bank (a + 13))
+  × (at_word bank (a + 8) < 128 → at_word h 14 ≡ at_word bank (a + 11)) × (128 ≤ at_word bank (a + 8) → at_word h 14 ≡ 0)
+  × (at_word h 11 ≡ at_word bank (a + 6))
+
+-- A header that a resume or a restore goes by, of the image with that ID.
+unfoldable pub HeadLoaded : List ℕ → Volumes Token Medium → ℕ → Type 0
+HeadLoaded h v id = (a : ℕ) × ImageAt v.work.old.graph id a × HeadOfRow h v.work.old.graph a × (at_word h 3 ≡ v.seal.area)
+
+-- **And of the machine in place `slot` it says what that one is**: its place, its size, its processors, whose copy it is, and how large its disk is; it has a root just if that has a disk.
+unfoldable pub HeadOfMachine : List ℕ → List ℕ → ℕ → Type 0
+HeadOfMachine h bank slot = let m = 64 + slot * 64 in (at_word h 11 ≡ slot) × (at_word h 12 ≡ at_word bank (m + 2)) × (at_word h 13 ≡ at_word bank (m + 3))
+  × (at_word h 9 ≡ at_word bank (m + 4)) × (at_word h 10 ≡ at_word bank (m + 5))
+  × (at_word bank (m + 8) ≡ 2 → (at_word h 6 < 128) × (at_word h 14 ≡ at_word bank (m + 10))) × (at_word bank (m + 8) ≢ 2 → (at_word h 6 ≡ 128) × (at_word h 14 ≡ 0))
+
+-- **The header is right**: `head_check` lets it through; it has the checksums of what the job wrote, and the area; it says what the machine was in the inventory from before, and
+-- what the image's row in the one after it says; and that row has its CRC. The place in the row is the one that the machine's row had.
+unfoldable pub HeadRight : List ℕ → Volumes Token Medium → List ℕ → Task → Type 0
+HeadRight h old bank task = let slot = task.plan.slot % 64 in HeadFits h × ((i : ℕ) → i < 4 → get_or h (23 + i) 0 ≡ get_or task.image.crcs i 0) × (at_word h 3 ≡ old.seal.area)
+  × HeadOfMachine h old.work.old.graph slot × ((a : ℕ) × ImageAt bank task.image.id a × HeadOfRow h bank a
+      × (at_word bank (a + 6) ≡ at_word old.work.old.graph (64 + slot * 64 + 1)) × (at_word bank (a + 15) ≡ crc_of (word_of h) 512))
+
+-- The new generation has the image and its suspended machine (`SaveOver`), and the header that the state begins with is right (`HeadRight`).
+unfoldable pub ImageReady : Volumes Token Medium → Volumes Token Medium → Task → Type 0
+ImageReady old new task = (mid : Volumes Token Medium) × (disk_of mid ≡ disk_of old) × (mid.work.old.graph ≡ old.work.old.graph)
+  × HeadRight (take 512 mid.work.old.words) old new.work.old.graph task
+  × SaveOver mid new task.image.lo task.image.hi (crc_of (word_of (take 512 mid.work.old.words)) 512)
+
+-- **And so it is whatever became of the publication**: if the drive had not this machine as suspended by the image before, then an inventory that it comes back with, and that has it so,
+-- is one whose image has a header that is right.
+unfoldable pub ImageAsked : Volumes Token Medium → Volumes Token Medium → Task → Type 0
+ImageAsked old new task = old.mounted ≡ true → (SuspendedBy old.work.old.graph (task.plan.slot % 64) task.image.id → ⊥)
+  → (bank : List ℕ) → Finds new bank → SuspendedBy bank (task.plan.slot % 64) task.image.id → (h : List ℕ) × HeadRight h old bank task
+
+-- A change of the draft was made.
+abbrev pub Taken : Change → Type 0
+Taken change = change ≡ Change.Made
+
+-- ---- The one job ----
+
+abbrev pub first_phase : ℕ → ℕ
+first_phase kind = cond (eqb kind 0) 0 (cond (ltb 8 kind) 0 (cond (eqb kind 8 || eqb kind 6) 4 (cond (eqb kind 7) 6 1)))
+
+abbrev pub owner_of : Vms → ℕ → ℕ
+owner_of v place = cond (eqb place 0) 0 (cond (ltb 64 place) 0 (get_or v.owner (place - 1) 0))
+
+-- The job's machines are the ones that it was admitted for. A cold copy (5) needs only its place to be the same: it has the source's disk,
+-- and not its run.
+abbrev pub OwnersAre : Vms → Job → Type 0
+OwnersAre v j = (j.kind ≢ 5 → owner_of v j.source ≡ j.source_owner) × (owner_of v j.target ≡ j.target_owner)
+
+-- The job is in the phase that it was in, or is taken back.
+abbrev pub StaysIn : Job → Job → Type 0
+StaysIn old new = (new.phase ≡ old.phase) × (new.stuck ≡ old.stuck) ⊎ (new.phase ≡ 11) ⊎ (new.phase ≡ 12) × (new.stuck ≡ 11)
+
+-- ---- What is known of a state that is saved, from one turn of the job to the next ----
+--
+-- `s` is again what the state has, word by word. That the drive has there what a step gave it is said by `Gave` at each turn; and what the job then knows of it is
+-- in its own words, the four checksums that the header is to have (`Image.crcs`) and the one that is being made.
+
+-- The volume of the state that the pending BUILD makes has `s` from word `from` on, `count` words of it.
+unfoldable pub HasMade : Volumes Token Medium → (ℕ → ℕ) → ℕ → ℕ → Type 0
+HasMade v s from count = (vol : ℕ) → vol < 128 → refers v.work.old.graph 384 ≡ vol + 1 → (i : ℕ) → i < count → content (disk_of v).now vol (from + i) ≡ s (from + i)
+
+-- What the step wrote that found the state made as far as `at` says, and `done` bytes of the memory: the profile, the record of one of the `count` processors, the devices
+-- with who the machine is, or 128 KiB of the memory.
+abbrev pub Gave : Volumes Token Medium → (ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ → Type 0
+Gave v s at count done size = (at ≡ 0 → HasMade v s 512 512) × (1 ≤ at → at ≤ 64 → at ≤ count → HasMade v s ((at - 1) * 1024 + 1024) 1024)
+  × (at ≡ 65 → HasMade v s 66560 4736) × (65 < at → done < size → HasMade v s (131072 + done / 8) 16384)
+
+-- And where no step writes there are the zeros that the volume was made with: for the processors that the machine has not, and behind the devices' words.
+unfoldable pub Blank : (ℕ → ℕ) → ℕ → Type 0
+Blank s count = ((i : ℕ) → count * 1024 + 1024 ≤ i → i < 66560 → s i ≡ 0) × ((i : ℕ) → 71296 ≤ i → i < 131072 → s i ≡ 0)
+
+-- **The four checksums are those of the four parts**: the profile, the 64 records, the devices with the zeros behind them, and `size` bytes of memory.
+unfoldable pub SumsAll : (ℕ → ℕ) → List ℕ → ℕ → Type 0
+SumsAll s crcs size = Right s crcs 8 16 0 × Right s crcs 16 1040 1 × Right s crcs 1040 2048 2 × (crc_end (run_from s 131072 (size / 8)) ≡ get_or crcs 3 0)
+
+-- It was made as far as `image.at`, and then `done` bytes of the memory: every checksum that is over is right, and the one that is being made is that of what there is. If the
+-- job does not count as much as the machine has, then it never comes to the end of it.
+unfoldable pub SumsTo : (ℕ → ℕ) → JobImage → ℕ → ℕ → ℕ → Type 0
+SumsTo s image done size all = (image.at ≤ 66) × (image.at < 66 → done ≡ 0) × (done ≤ size)
+  × (1 ≤ image.at → Right s image.crcs 8 16 0)
+  × (1 ≤ image.at → image.at ≤ 64 → image.crc ≡ run_from s 1024 ((image.at - 1) * 1024))
+  × (65 ≤ image.at → Right s image.crcs 16 1040 1) × (66 ≤ image.at → Right s image.crcs 1040 2048 2)
+  × (65 ≤ image.at → size ≤ all → image.crc ≡ run_from s 131072 (done / 8))
+
+-- After a step with that result.
+unfoldable pub SumsAfter : (ℕ → ℕ) → ℕ → JobImage → ℕ → ℕ → ℕ → Type 0
+SumsAfter s result image done size all = ((result ≡ 10) ⊎ (result ≡ 11) → SumsTo s image done size all) × (result ≡ 12 → SumsTo s image (done + 131072) size all)
+  × (result ≡ 0 → SumsTo s image done size all × (done ≡ size) × (size ≤ all → SumsAll s image.crcs size))
+
+-- **What the job of a save knows of its state `s` between two of its steps**, whatever was refused: before its publication one that is refused anything is taken back.
+unfoldable pub Saves : (ℕ → ℕ) → Job → Task → Type 0
+Saves s job task = job.kind ≡ 1 → (1 ≤ at_phase job → at_phase job < 5 → (task.image.at ≡ 0) × (job.done ≡ 0))
+  × (Blank s task.fork.count → (job.phase ≡ 5 → SumsTo s task.image job.done task.fork.size job.all)
+    × (6 ≤ at_phase job → at_phase job ≤ 10 → SumsAll s task.image.crcs task.fork.size × (job.done ≡ task.fork.size)))
+
+-- What it knows when a step is over, and before that is counted: `what` is what the step says of it.
+unfoldable pub SavesBy : (ℕ → ℕ) → ℕ → Job → Task → Type 0
+SavesBy s what job task = job.kind ≡ 1 → (1 ≤ at_phase job → at_phase job < 5 → (task.image.at ≡ 0) × (job.done ≡ 0))
+  × (what ≡ 3 → job.phase ≡ 12 → job.stuck ≢ 5)
+  × (Blank s task.fork.count → (job.phase ≡ 5 → (what ≡ 0 → SumsTo s task.image (job.done + 131072) task.fork.size job.all)
+        × (what ≡ 1 → SumsTo s task.image job.done task.fork.size job.all × (job.done ≡ task.fork.size) × (task.fork.size ≤ job.all → SumsAll s task.image.crcs task.fork.size))
+        × (what ≢ 0 → what ≢ 1 → what ≢ 2 → SumsTo s task.image job.done task.fork.size job.all))
+    × (6 ≤ at_phase job → at_phase job ≤ 10 → SumsAll s task.image.crcs task.fork.size × (job.done ≡ task.fork.size)))
+
+-- The save goes on as that of the same machine, and after its first phase of the same image and the same cut of it.
+abbrev pub SameSave : ℕ → Task → Task → Type 0
+SameSave phase old new = (new.plan ≡ old.plan) × (phase ≢ 1 → (new.image.id ≡ old.image.id) × (new.fork ≡ record old.fork { at = new.fork.at }))
+
+-- What of the machine's memory was counted as saved: 128 KiB of it from byte `job.done` on, as they were while no processor could be in it.
+abbrev pub CutSaved : Machine → Job → Task → Task → Volumes Token Medium → Volumes Token Medium → Type 0
+CutSaved was job old new d e = (now : Machine) × JobMoves was now × Quiet now.share old.fork.from
+  × WindowSaved now old.fork d e job.done old.image.crc new.image.crc
+
+-- The drive has the machine as suspended by this image, from before, and then it is as it was, or from this very generation; and that has the image, with a header that is right.
+unfoldable pub SaveTaken : Volumes Token Medium → Volumes Token Medium → Task → Type 0
+SaveTaken d e task = ((get_or d.work.old.graph (64 + task.plan.slot % 64 * 64 + 6) 0 ≡ 1) × (get_or d.work.old.graph (64 + task.plan.slot % 64 * 64 + 7) 0 ≡ task.image.id) × (e.work.old.graph ≡ d.work.old.graph))
+  ⊎ ImageReady d e task
+
+-- One step of a save, from the task `old` to `new`, that ends with that result.
+unfoldable pub SaveDid : ℕ → ℕ → Job → Task → Task → Volumes Token Medium → Volumes Token Medium → Machine → Type 0
+SaveDid phase result job old new d e was = SameSave phase old new × (1 ≤ phase → phase ≢ 5 → (new.image ≡ record old.image { id = new.image.id }) × (result ≢ 12))
+  × (old.why ≡ 0 → new.why ≡ 0) × (phase ≢ 6 → new.why ≡ old.why) × (phase ≡ 5 → result ≡ 12 → CutSaved was job old new d e)
+  × (phase ≡ 6 → result ≡ 0 → SuspendedBy e.work.old.graph (old.plan.slot % 64) old.image.id × SaveTaken d e old) × (phase ≡ 6 → ImageAsked d e old)
+
+-- And of its job, before what came of it is counted.
+unfoldable pub SaveWork : ℕ → Job → Task → Job → Task → Volumes Token Medium → Volumes Token Medium → Machine → Type 0
+SaveWork what old was new now d e m = SameSave (at_phase old) was now
+  × (1 ≤ at_phase new → at_phase new ≤ 10 → (new.cancel ≡ old.cancel) × (new.generation ≡ old.generation) × (at_phase new ≡ at_phase old) × (new.phase < 11 → new.phase ≡ old.phase)
+      × (new.done ≡ old.done) × (new.all ≡ old.all))
+  × (what ≡ 0 → (new.phase ≡ 5) ⊎ (new.phase ≡ 11) ⊎ (new.phase ≡ 12) ⊎ (new.phase ≡ 0)) × (what ≡ 0 → new.phase ≡ 5 → (old.phase ≡ 5) × CutSaved m old was now d e)
+  × (old.phase ≡ 6 → what ≡ 1 → now.why ≡ 0 → SuspendedBy e.work.old.graph (was.plan.slot % 64) was.image.id × SaveTaken d e was) × (old.phase ≡ 6 → (e ≡ d) ⊎ ImageAsked d e was)
+
+-- **What the job of a resume or a restore knows of its state `s` between two of its steps**, as long as nothing was refused and it is not taken back. One that was blocked
+-- before its publication is taken back.
+unfoldable pub Ready : (ℕ → ℕ) → Job → Task → Type 0
+Ready s job task = (job.kind ≡ 2) ⊎ (job.kind ≡ 3) → task.why ≡ 0
+  → (1 ≤ job.phase → job.phase < 11 → OfLoad job.kind job.phase × Known s job.phase job.done job.all task)
+    × (job.phase ≡ 12 → (job.stuck ≢ 2) × (6 ≤ job.stuck → job.stuck ≢ 11 → OfLoad job.kind job.stuck × Known s job.stuck job.done job.all task))
+
+-- What it knows when a step is over, and before that is counted: `what` is what the step says of it.
+unfoldable pub Reported : (ℕ → ℕ) → ℕ → Job → Task → Type 0
+Reported s what job task = (job.kind ≡ 2) ⊎ (job.kind ≡ 3) → task.why ≡ 0
+  → (1 ≤ job.phase → job.phase < 11 → OfLoad job.kind job.phase
+        × (what ≡ 0 → (job.phase ≡ 5) × Known s job.phase (job.done + 131072) job.all task)
+        × (what ≡ 1 → Known s (next_phase job.kind job.phase) job.done job.all task × (job.phase ≡ 5 → job.done ≡ job.all))
+        × (what ≢ 0 → what ≢ 1 → (what ≢ 2) ⊎ (6 ≤ job.phase) → Known s job.phase job.done job.all task))
+    × (job.phase ≡ 12 → (what ≡ 3 → 6 ≤ job.stuck) × (6 ≤ job.stuck → job.stuck ≢ 11 → OfLoad job.kind job.stuck × Known s job.stuck job.done job.all task))
+
+-- And so it is known from one turn to the next: nobody else changes the job or its task, and if the machine in its place is not the one any more that it was admitted for,
+-- then it is taken back. It has no other machine, and never holds one.
+abbrev pub Alone : Job → Type 0
+Alone job = (job.source ≡ 0) × (job.source_owner ≡ 0) × (job.phase ≢ 2) × (job.stuck ≢ 2)
+
+unfoldable pub JobKnows : (ℕ → ℕ) → Vms → Job → Task → Type 0
+JobKnows s v job task = ((job.kind ≡ 2) ⊎ (job.kind ≡ 3) → Alone job) × (owner_of v job.target ≡ job.target_owner → Ready s job task)
+
+-- A resume or a restore that has just begun.
+abbrev pub Fresh : Job → Task → Type 0
+Fresh job task = (job.phase ≡ 1) × (job.stuck ≡ 0) × (job.done ≡ 0) × (job.source ≡ 0) × (job.source_owner ≡ 0) × (task.step ≡ 0)
+
+-- After a turn the job is of the same kind, or over; it was refused nothing if it is not; and it is in the phase that it was in, or in the one after that.
+abbrev pub GoesFrom : Job → Task → Job → Task → Type 0
+GoesFrom old was new now = ((new.kind ≡ old.kind) ⊎ (new.kind ≡ 0) × (new.phase ≡ 0)) × (now.why ≡ 0 → was.why ≡ 0)
+  × (1 ≤ at_phase new → at_phase new ≤ 10 → (at_phase new ≡ at_phase old)
+      ⊎ (1 ≤ old.phase) × (old.phase < 11) × (new.phase ≡ next_phase old.kind old.phase))
+
+-- A phase is over by a turn after which the job is in another one, or over without having been taken back.
+abbrev pub OverBy : Job → Job → Type 0
+OverBy old new = (new.kind ≡ 0) × (6 ≤ old.phase) × (at_phase old ≢ 11) ⊎ (at_phase new ≢ at_phase old) × (1 ≤ at_phase new) × (at_phase new ≤ 10)
+
+-- **One turn of the job of a clone**: as `Turn`, with what the copy is given (`CopyTurn`), that what is counted was handed over (`CopyHands`), what is published of it, and whose machine it was all done for.
+unfoldable pub CloneTurn : Shell → Volumes Token Medium → Shell → Volumes Token Medium → Machine → Turns → Turns → Type 0
+CloneTurn a d b e was told tnew = GoesFrom a.job a.task b.job b.task
+  × ((mid : Machine) × JobMoves was mid × CopyTurn (at_phase a.job) (OverBy a.job b.job) a.task b.task was mid told tnew b.vms d)
+  × (a.job.phase ≡ 6 → 7 ≤ b.job.phase → b.job.phase ≤ 10 → b.task.why ≡ 0 → CopyOf e.work.old.graph (b.task.plan.slot % 64) (b.task.source % 64) b.task.plan.machine)
+  × (6 ≤ a.job.phase → a.job.phase ≤ 10 → b.task.why ≡ 0 → owner_of a.vms a.job.target ≡ a.job.target_owner)
+  × (b.job.kind ≢ 0 → CopyKeeps (at_phase a.job) (OverBy a.job b.job) a.task b.task a.job b.job a.vms b.vms) × ToldDone a b
+  × (b.job.kind ≢ 0 → b.task.why ≡ 0 → CopyHands (at_phase a.job) a.task b.task e)
+
+-- **One turn of the job of a resume or a restore** (`job_step`), from the shell `a` and the inventory `d` to `b` and `e`: what it knows of its state, whatever that is, it
+-- knows after it too; it is the task of the same image, place and root; its branch is one that nothing referred to, the inventory has it as that until it is published,
+-- and then it is the disk of the machine; one that goes on keeps its own disk; and its machine comes to run only as what the drive had.
+unfoldable pub Turn : Shell → Volumes Token Medium → Shell → Volumes Token Medium → Type 0
+Turn a d b e = ((s : ℕ → ℕ) → HasState d a.task.image.id s → JobKnows s a.vms a.job a.task → JobKnows s b.vms b.job b.task)
+  × SameTask (at_phase a.job) a.task b.task × GoesFrom a.job a.task b.job b.task
+  × (a.job.phase ≡ 1 → b.job.phase ≡ 4 → a.job.kind ≡ 3 → b.task.why ≡ 0 → Branched d.work.old.graph e.work.old.graph b.task)
+  × (get_or b.vms.state (a.task.plan.slot % 64) 0 ≡ 2 → (get_or a.vms.state (a.task.plan.slot % 64) 0 ≡ 2)
+      ⊎ (d.mounted ≡ true) × (a.task.why ≡ 0) × (at_phase a.job ≡ 9) × (owner_of a.vms a.job.target ≡ a.job.target_owner) × Entered a.job.kind d.work.old.graph a.task)
+  × OwnDisk a.job.kind d.work.old.graph a.task b.task
+  × ((a.job.phase ≡ 4) ⊎ (a.job.phase ≡ 5) → 1 ≤ b.job.phase → b.job.phase ≤ 6 → b.task.why ≡ 0 → e.work.old.graph ≡ d.work.old.graph)
+  × (a.job.phase ≡ 6 → 7 ≤ b.job.phase → b.job.phase ≤ 10 → a.job.kind ≡ 3 → b.task.why ≡ 0 → OnBranch d.work.old.graph e.work.old.graph a.task)
+
+-- **One turn of the job of a save**, from the shell `a` and the inventory `d` to `b` and `e`, on the processor `was`: whatever its state is, it knows after it that every
+-- checksum is right that it has, if it did before and the drive has there what this turn gave it; it is the save of the same machine, image and cut; one that is refused is
+-- taken back; each 128 KiB that were counted are what the machine had while it stood still; and the machine is published as suspended only with those checksums.
+unfoldable pub SaveTurn : Shell → Volumes Token Medium → Shell → Volumes Token Medium → Machine → Type 0
+SaveTurn a d b e was = ((s : ℕ → ℕ) → a.job.cancel ≡ 0 → a.job.generation ≢ 18446744073709551615
+      → (a.job.phase ≡ 5 → Gave e s a.task.image.at a.task.fork.count a.job.done a.task.fork.size) → Saves s a.job a.task → Saves s b.job b.task)
+  × ((b.job.kind ≡ 1) ⊎ (b.job.kind ≡ 0) × (b.job.phase ≡ 0)) × SameSave (at_phase a.job) a.task b.task
+  × (1 ≤ at_phase b.job → at_phase b.job ≤ 10 → (b.job.cancel ≡ a.job.cancel) × (b.job.generation ≡ a.job.generation)
+      × ((at_phase b.job ≡ at_phase a.job) ⊎ (1 ≤ a.job.phase) × (a.job.phase < 11) × (b.job.phase ≡ next_phase 1 a.job.phase)))
+  × (1 ≤ at_phase b.job → at_phase b.job ≤ 6 → (b.job.done ≡ a.job.done)
+      ⊎ (a.job.phase ≡ 5) × (b.job.done ≡ a.job.done + 131072) × CutSaved was a.job a.task b.task d e)
+  × (a.job.phase ≡ 6 → b.job.phase ≡ 7 → b.task.why ≡ 0 → SuspendedBy e.work.old.graph (a.task.plan.slot % 64) a.task.image.id × SaveTaken d e a.task)
+  × (a.job.phase ≡ 6 → b.job.kind ≡ 1 → ImageAsked d e a.task)
+
+abbrev pub Admitted : Job → Job → Vms → ℕ → ℕ → ℕ → ℕ → Type 0
+Admitted old new v kind source target all =
+    (new.generation ≡ old.generation + 1) × (new.kind ≡ kind) × (new.phase ≡ first_phase kind)
+  × (new.source ≡ source) × (new.target ≡ target) × (source ≤ 64) × (target ≤ 64) × (source ≡ target → source ≡ 0)
+  × (new.cancel ≡ 0) × (new.done ≡ 0) × (new.all ≡ all) × (new.stuck ≡ 0) × OwnersAre v new
+
+-- A command began a job, in its first phase.
+abbrev pub JobBegun : Job → Job → Type 0
+JobBegun old new = (old.kind ≡ 0) × (new.generation ≡ old.generation + 1) × (new.phase ≡ first_phase new.kind) × (new.cancel ≡ 0)
+  × (1 ≤ new.kind) × (new.kind ≤ 8)
+
+-- Nothing that it did can be on the drive for good yet, and it was not cancelled.
+abbrev pub Early : Job → Type 0
+Early j = (j.kind ≢ 0) × (j.cancel ≡ 0)
+  × (((1 ≤ j.phase) × (j.phase < 6)) ⊎ ((j.phase ≡ 12) × (1 ≤ j.stuck) × (j.stuck < 6)))
+
+abbrev pub Cancelled : Job → Job → Type 0
+Cancelled old new = (new.generation ≡ old.generation + 1) × (new.cancel ≡ 1) × (new.kind ≡ old.kind)
+  × ((old.phase ≢ 12 → (new.phase ≡ 11) × (new.stuck ≡ old.stuck)) × (old.phase ≡ 12 → (new.phase ≡ 12) × (new.stuck ≡ 11)))
+  × (new.source ≡ old.source) × (new.target ≡ old.target) × (new.source_owner ≡ old.source_owner) × (new.target_owner ≡ old.target_owner)
+  × (new.done ≡ old.done) × (new.all ≡ old.all)
+
+-- The kinds whose steps are done to machines, or to images: 1 to 4, and 6.
+abbrev pub has_steps : ℕ → Bool
+has_steps kind = leb 1 kind && leb kind 4 || eqb kind 6
+
+abbrev pub asks_only : ℕ → Bool
+asks_only cmd = eqb cmd 2 || (eqb cmd 19 || (eqb cmd 20 || (eqb cmd 23 || (eqb cmd 26 || (eqb cmd 30 || eqb cmd 31)))))
+
+abbrev pub keeps_records : ℕ → Bool
+keeps_records cmd = asks_only cmd || (eqb cmd 5 || (eqb cmd 7 || (eqb cmd 6 || (eqb cmd 9 || (eqb cmd 13 || (eqb cmd 14
+  || (eqb cmd 36 || (eqb cmd 24 || eqb cmd 25))))))))
+
+-- A line that changes no machine, name, way in, disk or volume, and does not end ratvisor.
+abbrev pub Harmless : List ℕ → ℕ → Type 0
+Harmless bytes len = (MutatesVms bytes len → No) × (MutatesWays bytes len → No) × (MutatesAttach bytes len → No)
+  × (TouchesStorage bytes len → No) × (Pair bytes len the_word_system the_word_reboot → No)
+
+-- A line that changes nothing that the drive is to keep: which machines there are, their names and disks, the ways in, and
+-- what volumes there are and what is in them.
+abbrev pub Unrecorded : List ℕ → ℕ → Type 0
+Unrecorded bytes len = (MutatesNames bytes len → No) × (MutatesWays bytes len → No) × (MutatesAttach bytes len → No)
+  × (Pair bytes len the_word_stor the_word_write → No) × (Pair bytes len the_word_stor the_word_format → No)
+
+-- Machine `vm` is none that the job is about.
+abbrev pub NotInJob : Job → ℕ → Type 0
+NotInJob job vm = vm < 64 → (vm + 1 ≢ job.source) × (vm + 1 ≢ job.target)
+
+-- The job has the place of machine `vm`: it is of a kind that a machine stands still for, or comes to from values.
+unfoldable pub stands : Job → ℕ → Bool
+stands job vm = leb 1 job.kind && leb job.kind 4 && (eqb (vm + 1) job.source || eqb (vm + 1) job.target)
+
+-- The drive has an inventory, and it is not known what that is: whatever hangs on it stays shut until that was read.
+abbrev pub unavailable : Volumes Token Medium → Bool
+unavailable v = not v.usable && not v.mounted && (not (eqb v.seal.area 0) || (leb 4 v.closed && leb v.closed 7))
+
+-- `stor format` had the word `anyway` after it, or all that it wrote over were zeros.
+abbrev pub AnywayOrZeros : List ℕ → ℕ → Image → Type 0
+AnywayOrZeros bytes len was = WordAt bytes len (third_start bytes len) the_word_anyway ⊎ ((w : ℕ) → w < 12288 → was w ≡ 0)
+
+-- The command was for the drive's inventory, or was to make one: `obey_drive` did it, while there was no job. The shell stays where it is.
+-- Nothing is formatted over what somebody had there, unless `anyway` says so.
+unfoldable pub OnDrive : Shell → Shell → Disks Token Medium → Disks Token Medium → Type 0
+OnDrive old new had has = (old.job.kind ≡ 0) × (new.attached ≡ old.attached) × (new.open ≡ old.open)
+  × ((new.job ≡ old.job) ⊎ JobBegun old.job new.job)
+  × (Pair old.typed.bytes old.typed.len the_word_stor the_word_format → new.told ≡ 0 → had.volumes.mounted ≡ false
+      → AnywayOrZeros old.typed.bytes old.typed.len (disk_of had.volumes).now)
+
+-- Whose power `vm stop` cuts while a job is blocked, by its place and one more: the machine that is copied or saved, or the one that is to come back.
+abbrev pub whose_power : Job → ℕ
+whose_power j = cond (eqb j.kind 2 || eqb j.kind 3) j.target j.source
+
+-- A clone or a save that was blocked is over, with its machine stopped, while the drive that it waited for is still away.
+unfoldable pub GivenUp : Job → Job → Vms → Disks Token Medium → Type 0
+GivenUp old new v has = (old.phase ≡ 12) × (1 ≤ old.kind) × (old.kind ≤ 4) × (new.kind ≡ 0) × (new.generation ≡ old.generation)
+  × (has.volumes.mounted ≡ false) × (1 ≤ whose_power old) × (get_or v.state (whose_power old - 1) 0 ≡ 1)
+
+-- The line had to wait, and nothing came of it but the answer; or it was the power of a blocked job's machine. Some machines may have ended just before.
+unfoldable pub Held : Shell → Shell → Disks Token Medium → Disks Token Medium → Type 0
+Held old new had has = ((old.job.kind ≢ 0) ⊎ (old.pending ≡ true)) × (new.told ≡ 4) × (has ≡ had) × (new.ways ≡ old.ways)
+  × (64 ≤ new.attached) × ((i : ℕ) → i < 64 → SameOrStopped old.vms new.vms i) × ((new.job ≡ old.job) ⊎ Cancelled old.job new.job ⊎ GivenUp old.job new.job new.vms has)
+
+-- What the end of a blocked job's machine leaves of the job and its task: the task is the same but for when its drive was looked for last, and why it was refused; and that is
+-- another reason only when a processor did not answer: then the job is taken back, if it still can be.
+abbrev pub CutLeft : Shell → Shell → Type 0
+CutLeft old new = (new.job.kind ≡ 0)
+  ⊎ (new.task ≡ record old.task { looked = new.task.looked; why = new.task.why })
+      × ((new.job ≡ old.job) × (new.task.why ≡ old.task.why)
+          ⊎ (old.job.phase ≡ 12) × (new.task.why ≢ 0)
+              × (Cancelled old.job new.job ⊎ (new.job ≡ old.job) × (Early old.job → old.job.generation < 18446744073709551615 → No)))
+
+-- **What a key leaves of a job and its task while there is one**: that; or the job is taken back by `vm cancel`, which nothing had to wait for, and which leaves all of the
+-- task. So nothing else changes what the task is of, or forgets why it was refused.
+abbrev pub TaskLeft : Shell → Shell → Type 0
+TaskLeft old new = CutLeft old new ⊎ (new.told ≢ 4) × Cancelled old.job new.job × (new.task ≡ record old.task { looked = new.task.looked })
+
+-- No request of the machine in place `vm` is still open, by which a drive may write to its memory.
+abbrev pub Drained : Disks Token Medium → ℕ → Type 0
+Drained d vm = (i : ℕ) → i < 33 → get_or d.slots.waits i 0 ≡ 1 → get_or d.slots.vm i 0 % 64 ≢ vm % 64
+
+-- While there is a job no key changes a disk, a volume or a way in, and no machine but one that ends by itself.
+abbrev pub Frozen : Shell → Shell → Disks Token Medium → Disks Token Medium → Type 0
+Frozen old new had has = (old.begun ≡ true → has.volumes ≡ had.volumes) × (old.begun ≡ true → has.of ≡ had.of) × (new.ways ≡ old.ways)
+  × ((i : ℕ) → i < 64 → SameOrStopped old.vms new.vms i)

@@ -1,0 +1,266 @@
+pub mod Allows
+
+from Prim.Native.Nat use suc, zero, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+pub from Prim.Native.Nat use bit_and, ℕ
+from Prim.Native.Nat use bit_xor
+from native.Bool use leb, ltb
+pub from native.Bool use eqb
+from native.List use get_or, length, set
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌, ◌≢◌
+from std.Path use ◌≡◌
+
+abbrev pub at : List ℕ → ℕ → ℕ
+at words i = get_or words i 0
+
+-- Where value `n` of a processor is in its record (docs/STATE.md): the first 101 words, and the vector state from 512 on.
+abbrev pub place : ℕ → ℕ
+place n = cond (ltb n 101) n (n + 411)
+
+-- The record has the values, each in its place, and zeros in between.
+unfoldable pub Laid : List ℕ → List ℕ → Type 0
+Laid values r = ((n : ℕ) → n < 613 → at r (place n) ≡ at values n)
+  × ((i : ℕ) → 101 ≤ i → i < 512 → at r i ≡ 0)
+
+-- What the rest takes for granted of a profile: each part of the vector state is within 4096 bytes, past the first 576.
+unfoldable pub ProfileFits : List ℕ → Type 0
+ProfileFits p = (at p 0 ≡ 1) × (at p 1 % 2 ≡ 1) × (32 ≤ at p 4) × (at p 4 ≤ 52) × (576 ≤ at p 5) × (at p 5 ≤ 4096) × (at p 7 ≤ 146)
+  × ((i : ℕ) → i < 64 → (at p (8 + i) ≡ 0)
+      ⊎ ((2 ≤ i) × (576 ≤ at p (8 + i) / 4294967296) × (at p (8 + i) / 4294967296 % 8 ≡ 0) × (at p (8 + i) % 4294967296 % 8 ≡ 0)
+          × (at p (8 + i) / 4294967296 + at p (8 + i) % 4294967296 ≤ 4096)))
+  × ((i : ℕ) → 72 + at p 7 * 3 ≤ i → i < 512 → at p i ≡ 0)
+
+-- No bit but those of a mask.
+abbrev pub In : ℕ → ℕ → Type 0
+In value mask = bit_and value mask ≡ value
+
+abbrev pub canonical : ℕ → Bool
+canonical a = ltb a 140737488355328 || leb 18446603336221196288 a
+
+abbrev pub Canonical : ℕ → Type 0
+Canonical a = canonical a ≡ true
+
+-- What is loaded without the VMCS: DR6, LSTAR, CSTAR, SFMASK, KERNEL_GS_BASE, TSC_AUX and SPEC_CTRL. (Any value will do for
+-- CR2, DR0 to DR3 and STAR.)
+unfoldable pub AuxFits : List ℕ → List ℕ → Type 0
+AuxFits r p = (at r 93 < 4294967296) × Canonical (at r 95) × Canonical (at r 96) × (at r 97 < 4294967296) × Canonical (at r 98)
+  × (at r 99 < 4294967296) × In (at r 100) (at p 2)
+
+-- XCR0 (Intel's manual, 13.3): x87 is on; AVX needs SSE; the two parts of MPX go together, as do AVX-512's three, which need
+-- AVX, and AMX's two.
+unfoldable pub Xcr0Fits : ℕ → ℕ → Type 0
+Xcr0Fits x may = In x may × (x % 2 ≡ 1) × ((x / 4 % 2 ≡ 0) ⊎ (x / 2 % 2 ≡ 1)) × (x / 8 % 2 ≡ x / 16 % 2)
+  × ((x / 32 % 8 ≡ 0) ⊎ ((x / 32 % 8 ≡ 7) × (x / 4 % 2 ≡ 1))) × (x / 131072 % 2 ≡ x / 262144 % 2)
+
+unfoldable pub ApicFits : List ℕ → Type 0
+ApicFits r = ((i : ℕ) → 72 ≤ i → i < 78 → at r i < 524288) × (at r 70 ≡ 0) × (at r 78 < 256) × (at r 79 < 65536)
+  × (at r 80 % 4294967296 ≡ 0) × (at r 84 % 4294967296 ≡ 0)
+
+-- 26.3.1.2: a limit in pages ends in 0xfff, and one from 1 MiB on is in pages.
+unfoldable pub LimitFits : ℕ → ℕ → Type 0
+LimitFits limit rights = (limit < 4294967296) × ((limit % 4096 ≡ 4095) ⊎ (rights / 32768 % 2 ≡ 0))
+  × ((limit < 1048576) ⊎ (rights / 32768 % 2 ≡ 1))
+
+unfoldable pub SegmentsFit : List ℕ → Type 0
+SegmentsFit r =
+    ((i : ℕ) → i < 8 → (at r (25 + i) < 65536) × In (at r (49 + i)) 127231 × Canonical (at r (33 + i)) × (at r (41 + i) < 4294967296)
+      × (at r (49 + i) / 65536 ≡ 0 → (at r (49 + i) / 128 % 2 ≡ 1) × LimitFits (at r (41 + i)) (at r (49 + i))
+          × (i < 4 → at r (33 + i) < 4294967296)))
+  × (at r 50 / 65536 ≡ 0) × (at r 50 / 16 % 2 ≡ 1)
+  × (((at r 50 % 16 / 8 ≡ 1) × (at r 50 % 2 ≡ 1)) ⊎ ((at r 50 % 16 ≡ 3) × (at r 69 ≡ 0)))
+  × ((at r 69 ≡ 0) ⊎ ((at r 50 / 8192 % 2 ≡ 0) ⊎ (at r 50 / 16384 % 2 ≡ 0)))
+  × (at r 32 / 4 % 2 ≡ 0) × (at r 56 / 65536 ≡ 0) × (at r 56 / 16 % 2 ≡ 0)
+  × ((at r 56 % 16 ≡ 11) ⊎ ((at r 56 % 16 ≡ 3) × (at r 69 ≡ 0)))
+
+abbrev pub DataFits : ℕ → Type 0
+DataFits a = a / 65536 ≡ 0 → (a / 16 % 2 ≡ 1) × (a % 2 ≡ 1) × ((a / 8 % 2 ≡ 0) ⊎ (a / 2 % 2 ≡ 1))
+
+-- 26.3.1.2 and 26.3.1.5, of the segments together and of what is blocked: DS, ES, FS and GS; SS; LDTR; the privilege of CS and SS; and
+-- a processor that halted.
+unfoldable pub EntryFits : List ℕ → Type 0
+EntryFits r = DataFits (at r 49) × DataFits (at r 52) × DataFits (at r 53) × DataFits (at r 54)
+  × (at r 51 / 65536 ≡ 0 → (at r 51 / 16 % 2 ≡ 1) × ((at r 51 % 16 ≡ 3) ⊎ (at r 51 % 16 ≡ 7)))
+  × (at r 55 / 65536 ≡ 0 → (at r 55 / 16 % 2 ≡ 0) × (at r 55 % 16 ≡ 2))
+  × (at r 50 % 16 ≡ 3 → (at r 50 / 32 % 4 ≡ 0) × (at r 51 / 32 % 4 ≡ 0))
+  × ((at r 50 % 16 ≡ 9) ⊎ (at r 50 % 16 ≡ 11) → at r 50 / 32 % 4 ≡ at r 51 / 32 % 4)
+  × (13 ≤ at r 50 % 16 → at r 50 / 32 % 4 ≤ at r 51 / 32 % 4)
+  × (at r 18 % 2 ≡ 0 → at r 51 / 32 % 4 ≡ 0)
+  × (at r 1 / 4 % 2 ≡ 1 → (at r 51 / 32 % 4 ≡ 0) × (at r 64 ≡ 0))
+  × ((at r 1 / 4 % 2 ≡ 1) ⊎ (1 ≤ at r 64) → at r 66 / 16384 % 2 ≡ at r 24 / 256 % 2)
+
+unfoldable pub pat_ok : ℕ → ℕ → Bool
+pat_ok zero rest = true
+pat_ok (suc n) rest = cond (leb (rest % 256) 7 && not (eqb (rest % 256) 2) && not (eqb (rest % 256) 3)) (pat_ok n (rest / 256)) false
+
+unfoldable pub FieldsFit : List ℕ → List ℕ → Type 0
+FieldsFit r p =
+    In (at r 18) 3758424127 × (at r 18 / 16 % 4 ≡ 3) × ((at r 18 / 2147483648 % 2 ≡ 0) ⊎ (at r 18 % 2 ≡ 1))
+  × ((at r 18 / 536870912 % 2 ≡ 0) ⊎ (at r 18 / 1073741824 % 2 ≡ 1))
+  × In (at r 20) (at p 3) × (at r 20 / 8192 % 2 ≡ 1)
+  × In (at r 63) 3329 × ((at r 69 ≡ 0) ⊎ (at r 69 ≡ 512))
+  × (at r 69 ≡ 0 → (at r 63 / 1024 % 2 ≡ 0) × ((at r 18 / 2147483648 % 2 ≡ 0) ⊎ (at r 63 / 256 % 2 ≡ 0)))
+  × (at r 69 ≡ 512 → (at r 63 / 1024 % 2 ≡ 1) × (at r 18 / 2147483648 % 2 ≡ 1) × (at r 63 / 256 % 2 ≡ 1) × (at r 20 / 32 % 2 ≡ 1))
+  × (at r 19 / 2 ^ (at p 4 % 64) ≡ 0) × (pat_ok 8 (at r 62) ≡ true)
+  × In (at r 24) 4030423 × (at r 24 / 2 % 2 ≡ 1)
+  × Canonical (at r 23) × (((at r 69 ≡ 512) × (at r 50 / 8192 % 2 ≡ 1)) ⊎ (at r 23 < 4294967296))
+  × (at r 21 < 4294967296) × (at r 61 ≡ 0) × Canonical (at r 57) × Canonical (at r 58) × (at r 59 < 65536) × (at r 60 < 65536)
+  × (at r 64 ≤ 2) × (at r 64 ≡ 1 → at r 24 / 512 % 2 ≡ 1)
+  × (at r 65 < 4294967296) × In (at r 66) 20495 × Canonical (at r 67) × Canonical (at r 68)
+
+-- The part of the vector state, from 2 to 63, that word `i` belongs to, among the last `n`; or 64.
+unfoldable pub part_from : List ℕ → ℕ → ℕ → ℕ
+part_from p i zero = 64
+part_from p i (suc n) =
+    cond (leb (at p (8 + (64 - suc n)) / 4294967296) (i * 8) && ltb (i * 8) (at p (8 + (64 - suc n)) / 4294967296 + at p (8 + (64 - suc n)) % 4294967296))
+      (64 - suc n) (part_from p i n)
+
+-- The bits of word `i` that say something, with the parts `on`: the x87's, those of SSE, the header's first word, and what the
+-- profile says of the others.
+unfoldable pub vector_mask : List ℕ → ℕ → ℕ → ℕ
+vector_mask p on i =
+    cond (eqb i 3) 65535 (cond (ltb i 20) (cond (eqb (on % 2) 1) 18446744073709551615 0)
+      (cond (ltb i 52) (cond (eqb (on / 2 % 2) 1) 18446744073709551615 0)
+        (cond (eqb i 64) 18446744073709551615 (cond (ltb i 72) 0
+          (cond (ltb (part_from p i 62) 64 && eqb (bit_and (on / 2 ^ part_from p i 62) 1) 1) 18446744073709551615 0)))))
+
+-- Words 512 on: nothing but what is on, and only what XCR0 has on.
+unfoldable pub VectorsFit : List ℕ → List ℕ → Type 0
+VectorsFit r p = In (at r 576) (at r 17)
+  × ((i : ℕ) → i < 512 → In (at r (512 + i)) (vector_mask p (at r 576) i))
+
+unfoldable pub Normal : List ℕ → List ℕ → List ℕ → Type 0
+Normal old new p = ((i : ℕ) → i < 512 → at new i ≡ at old i) × (at new 576 ≡ bit_and (at old 576) (at old 17))
+  × ((i : ℕ) → i < 512 → eqb i 64 ≡ false → at new (512 + i) ≡ bit_and (at old (512 + i)) (vector_mask p (at new 576) i))
+
+-- The record of processor `k` may be loaded: started, or waiting for its SIPI with nothing but its APIC and what no VMCS holds.
+unfoldable pub Fits : List ℕ → List ℕ → ℕ → Type 0
+Fits r p k = (at r 0 ≡ k) × (at r 1 < 16) × (at r 1 % 2 ≡ 1) × ((i : ℕ) → 101 ≤ i → i < 512 → at r i ≡ 0)
+  × AuxFits r p × ApicFits r × VectorsFit r p
+  × (((at r 1 / 2 % 2 ≡ 1) × Xcr0Fits (at r 17) (at p 1) × FieldsFit r p × SegmentsFit r × EntryFits r)
+      ⊎ ((1 ≤ k) × (at r 1 ≡ 1) × (at r 17 ≡ 1) × ((i : ℕ) → 2 ≤ i → i < 17 → at r i ≡ 0) × ((i : ℕ) → 18 ≤ i → i < 70 → at r i ≡ 0)))
+
+-- docs/STATE.md, "The rate".
+unfoldable pub rate_ok : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+rate_ok source ratio crystal khz now_source now_ratio now_crystal now_khz =
+    eqb source now_source && not (eqb khz 0) && not (eqb now_khz 0) && ltb khz 4294967296 && ltb now_khz 4294967296
+      && cond (eqb source 1)
+           (not (eqb (ratio % 4294967296) 0) && not (eqb (ratio / 4294967296) 0) && not (eqb crystal 0) && eqb ratio now_ratio && eqb crystal now_crystal)
+           (eqb source 2 && leb (khz * 1000000) (khz * 1000 + now_khz * 1000000) && leb (now_khz * 1000000) (khz * 1000 + khz * 1000000))
+
+-- And as a header has it (docs/STATE.md, "The rate"): by the stub, with no ratio and no crystal; or by the processor, and then it is the crystal
+-- times EBX by EAX, in kHz.
+unfoldable pub RateIs : ℕ → ℕ → ℕ → ℕ → Type 0
+RateIs source ratio crystal khz = (1 ≤ khz) × (khz < 4294967296)
+  × (((source ≡ 2) × (ratio ≡ 0) × (crystal ≡ 0))
+      ⊎ ((source ≡ 1) × (1 ≤ ratio % 4294967296) × (1 ≤ ratio / 4294967296) × (1000 ≤ crystal) × (crystal < 4294967296)
+          × (khz ≡ crystal * (ratio / 4294967296) / (ratio % 4294967296) / 1000)))
+
+-- CRC32C (RFC 3720, B.4), a bit at a time, the lowest first.
+abbrev pub crc_bit : ℕ → ℕ
+crc_bit c = cond (eqb (c % 2) 1) (bit_xor (c / 2) 2197175160) (c / 2)
+
+unfoldable pub crc_bits : ℕ → ℕ → ℕ
+crc_bits zero c = c
+crc_bits (suc n) c = crc_bits n (crc_bit c)
+
+unfoldable pub crc_word : ℕ → ℕ → ℕ
+crc_word crc word = crc_bits 64 (bit_xor crc word) % 4294967296
+
+unfoldable pub crc_words : List ℕ → ℕ → ℕ
+crc_words [] crc = crc
+crc_words (word ∷ rest) crc = crc_words rest (crc_word crc word)
+
+abbrev pub crc_end : ℕ → ℕ
+crc_end crc = bit_xor crc 4294967295 % 4294967296
+
+-- What a record's word `i` is made of.
+abbrev pub laid_at : List ℕ → ℕ → ℕ
+laid_at values i = cond (ltb i 101) (at values i) (cond (ltb i 512) 0 (at values (i - 411)))
+
+-- What is so of each part of the vector state, of the eight segments, and of the words of the vector state (above).
+unfoldable pub PartFits : List ℕ → ℕ → Type 0
+PartFits p i = (at p (8 + i) ≡ 0)
+  ⊎ ((2 ≤ i) × (576 ≤ at p (8 + i) / 4294967296) × (at p (8 + i) / 4294967296 % 8 ≡ 0) × (at p (8 + i) % 4294967296 % 8 ≡ 0)
+      × (at p (8 + i) / 4294967296 + at p (8 + i) % 4294967296 ≤ 4096))
+
+unfoldable pub SegmentFits : List ℕ → ℕ → Type 0
+SegmentFits r i = (at r (25 + i) < 65536) × In (at r (49 + i)) 127231 × Canonical (at r (33 + i)) × (at r (41 + i) < 4294967296)
+  × (at r (49 + i) / 65536 ≡ 0 → (at r (49 + i) / 128 % 2 ≡ 1) × LimitFits (at r (41 + i)) (at r (49 + i))
+      × (i < 4 → at r (33 + i) < 4294967296))
+
+abbrev pub head_crc : List ℕ → ℕ
+head_crc h = crc_end (crc_words (set h 27 0) 4294967295)
+
+-- A machine has a root of its own with some sectors, or none, which is said in one way only.
+unfoldable pub RootFits : ℕ → ℕ → ℕ → Type 0
+RootFits root state sectors = ((root ≡ 128) × (sectors ≡ 0)) ⊎ ((root < 128) × (root ≢ state) × (1 ≤ sectors) × (sectors ≤ 33554432))
+
+unfoldable pub HeadFits : List ℕ → Type 0
+HeadFits h = (at h 0 ≡ 3559379042420618866) × (at h 1 ≡ 1) × (at h 2 ≡ 0) × (1 ≤ at h 13) × (at h 13 ≤ 64) × (1 ≤ at h 12) × (at h 12 ≤ 15360)
+  × (at h 11 < 64) × (at h 5 < 128) × RootFits (at h 6) (at h 5) (at h 14) × RateIs (at h 16) (at h 17) (at h 18) (at h 19)
+  × (at h 20 ≡ 524288) × (at h 21 ≡ 516096) × (at h 22 ≡ at h 12 * 1048576)
+  × ((i : ℕ) → 28 ≤ i → i < 512 → at h i ≡ 0) × (at h 27 ≡ head_crc h)
+
+-- The words that are the caller's, 3 to 19 and 23 to 26, stay; and the checksum is that of all the others.
+unfoldable pub Sealed : List ℕ → List ℕ → Type 0
+Sealed old new = ((i : ℕ) → 3 ≤ i → i < 20 → at new i ≡ at old i) × ((i : ℕ) → 23 ≤ i → i < 27 → at new i ≡ at old i)
+  × (at new 0 ≡ 3559379042420618866) × (at new 1 ≡ 1) × (at new 2 ≡ 0) × (at new 20 ≡ 524288) × (at new 21 ≡ 516096)
+  × (at new 22 ≡ at old 12 % 65536 * 1048576) × ((i : ℕ) → 28 ≤ i → i < 512 → at new i ≡ 0)
+  × (h : List ℕ) × (new ≡ set h 27 (head_crc h))
+
+abbrev pub device_of : ℕ → ℕ
+device_of i = cond (leb 40 i && ltb i 57) (i - 20) (cond (leb 57 i && ltb i 62) (i - 25) i)
+
+unfoldable pub mask_of : ℕ → ℕ
+mask_of i =
+    cond (eqb i 5) 15 (cond (eqb i 7) 31 (cond ((leb 6 i && leb i 10) || eqb i 21) 255
+      (cond (eqb i 11 || eqb i 15 || eqb i 22 || eqb i 36 || eqb i 62) 1
+        (cond (eqb i 12 || eqb i 13 || eqb i 16 || eqb i 20 || eqb i 25 || eqb i 26 || eqb i 32) 4294967295
+          (cond (eqb i 14 || eqb i 27) 2047 (cond (eqb i 17 || eqb i 23 || eqb i 24 || eqb i 33) 65535 (cond (eqb i 28) 3 0)))))))
+
+abbrev pub device_mask : ℕ → ℕ
+device_mask i = mask_of (device_of i)
+
+-- Word `k` of the bytes that were typed, of which there are `typed`, has nothing behind the last.
+abbrev pub KeysFit : ℕ → ℕ → ℕ → Type 0
+KeysFit typed k word = (typed ≤ k * 8 → word ≡ 0) × (k * 8 < typed → typed < k * 8 + 8 → word / 2 ^ ((typed - k * 8) * 8) ≡ 0)
+
+unfoldable pub DevicesFit : List ℕ → Type 0
+DevicesFit d = (at d 0 ≡ 1) × (at d 1 ≤ 32768) × ((i : ℕ) → 2 ≤ i → i < 8 → at d i < 65536) × ((i : ℕ) → 8 ≤ i → i < 64 → at d i ≡ 0)
+  × ((n : ℕ) → n < 64 → In (at d (64 + n)) (device_mask n)) × ((k : ℕ) → k < 4096 → KeysFit (at d 1) k (at d (128 + k)))
+
+-- ---- Who the machine is and how it is plugged in (docs/STATE.md, "Who it is").
+
+-- Tag `i` of a port that has `count`: a number of a VLAN, or 0 behind the last.
+abbrev pub TagFits : List ℕ → ℕ → Type 0
+TagFits w i = (i < at w 1 → (1 ≤ at w (2 + i)) × (at w (2 + i) ≤ 4094)) × (at w 1 ≤ i → at w (2 + i) ≡ 0)
+
+-- None is there twice.
+abbrev pub TagAlone : List ℕ → ℕ → ℕ → Type 0
+TagAlone w i j = at w (2 + i) ≢ 0 → at w (2 + j) ≢ at w (2 + i)
+
+unfoldable pub TagsFit : List ℕ → Type 0
+TagsFit w = (at w 1 ≤ 8) × ((i : ℕ) → i < 8 → TagFits w i) × ((i j : ℕ) → i < 8 → j < i → TagAlone w i j)
+
+-- 10.213.N.1 is the router of machine N's private network, and N + 2 the last byte of its address in a segment of ratvisor's.
+unfoldable pub PlanFits : List ℕ → ℕ → Type 0
+PlanFits w slot = (slot < 64)
+  × (((at w 0 ≡ 0) × (at w 15 ≡ 1) × (at w 17 ≡ 181731329 + slot * 256) × (at w 16 ≡ at w 17 + 1) × (at w 18 ≡ 0))
+      ⊎ (((1 ≤ at w 0) × (at w 15 ≡ 0) × (at w 16 ≡ 0) × (at w 17 ≡ 0) × (at w 18 ≡ 0))
+          ⊎ ((at w 0 ≡ 2) × (at w 15 ≡ 2) × (at w 17 < 4294967296) × (at w 17 % 256 ≡ 1) × (at w 17 / 65536 ≢ 2773)
+              × (at w 16 ≡ at w 17 + 1 + slot) × (at w 18 ≤ 3))))
+
+unfoldable pub WhoFits : List ℕ → List ℕ → Type 0
+WhoFits w h = (at w 0 ≤ 3) × TagsFit w × PlanFits w (at h 11)
+  × (at w 0 < 2 → (at w 1 ≡ 0) × (at w 10 ≡ 0)) × (2 ≤ at w 0 → (1 ≤ at w 1) × (1 ≤ at w 10)) × (at w 0 ≡ 2 → at w 1 ≡ 1)
+  × (at w 11 < 281474976710656) × (at w 11 % 4 ≡ 2) × ((at w 12 ≡ 1) ⊎ (at w 12 ≡ 2))
+  × (1 ≤ at w 19) × (1 ≤ at w 20) × (at w 20 ≡ at h 9) × (at w 21 ≡ at h 10) × ((i : ℕ) → 24 ≤ i → i < 512 → at w i ≡ 0)
+
+-- The network where a machine goes on is the one that it was saved in: port, VLANs and switch, and the same network of ratvisor's or none; in its
+-- private network another machine has other addresses.
+unfoldable pub Stays : List ℕ → List ℕ → Type 0
+Stays was now = ((i : ℕ) → i < 11 → at was i ≡ at now i) × (at was 15 ≡ at now 15) × ((at was 0 ≡ 0) ⊎ (at was 17 ≡ at now 17))
+
+unfoldable pub SameMachine : List ℕ → List ℕ → Type 0
+SameMachine was now = (at was 11 ≡ at now 11) × (at was 16 ≡ at now 16) × (at was 17 ≡ at now 17) × (at was 19 ≡ at now 19)

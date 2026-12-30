@@ -6,9 +6,9 @@
 -- encodings of whole fields, and entries below 512 of pages 0 to 5. The other values are the
 -- contracts' own, and no contract reads them: a frame that keeps a whole table says nothing of
 -- the time stamp counter, of the XSAVE area or of the guest's memory.
-from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, bit_and, bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from native.Bits use test_bit
-from native.Bool use eqb, leb
+from native.Bool use eqb, leb, ltb
 from native.List use get_or
 from Rv.Share use Alone, HeldAt, Quiet, Share, Uncopied
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
@@ -105,6 +105,10 @@ pub record Machine : Type 0 where
   -- order. Clearing all of a machine's memory with `hw_vm_zero` counts too: its start (0), 0 (1) and how many bytes (2).
   pub tells : ℕ
   pub told : ℕ → ℕ → ℕ
+  -- What the word at an address in a machine's memory is while no processor can hold the machine: by where that memory
+  -- starts, by `stamp`, and by the address. Nothing changes this table: it has what will be found, at every stamp. That a
+  -- word is the same until the stamp is another, is what is assumed of a quiet machine's memory (`hw_vm_window`).
+  pub still : ℕ → ℕ → ℕ → ℕ
 
 abbrev pub off : ℕ
 off = 0
@@ -180,6 +184,64 @@ with_zeros m base size = record m {
     tells = m.tells + 1;
     told = λ i n. cond (eqb i m.tells) (cond (eqb n 0) base (cond (eqb n 1) 0 size)) (m.told i n)
   }
+
+-- How many of the first `n` have `which`.
+unfoldable pub tally : (ℕ → Bool) → ℕ → ℕ
+tally which zero = 0
+tally which (suc n) = tally which n + cond (which n) 1 0
+
+-- How often the memory from `base` on, `size` bytes, may have been written, as far as this processor knows: what it copied
+-- there, what it wrote there, and what `Share` counts. Whoever writes there makes it more.
+unfoldable pub stamp : Machine → ℕ → ℕ → ℕ
+stamp m base size =
+    tally (λ i. eqb (m.share.copy i 0) base && eqb (m.share.copy i 5) 1) m.share.copies
+      + tally (λ i. leb base (m.told i 0) && ltb (m.told i 0) (base + size)) m.tells + m.share.stirred base
+
+-- `len` words from `at` on, of the memory from `base` on, are these; and what is written there counts as told: where, 1,
+-- and how many bytes.
+abbrev pub Window : Machine → ℕ → ℕ → ℕ → List ℕ → ℕ → Type 0
+Window m base size at words len =
+    (i : ℕ) → i < len → get_or words i 0 ≡ m.still base (stamp m base size) (base + at + 8 * i)
+
+abbrev pub with_window : Machine → ℕ → ℕ → Machine
+with_window m at bytes = record m {
+    tells = m.tells + 1;
+    told = λ i n. cond (eqb i m.tells) (cond (eqb n 0) at (cond (eqb n 1) 1 bytes)) (m.told i n)
+  }
+
+-- What `context` and `contexts` name: 525 words, of which this is number `n`. First CR2, DR0 to DR3, DR6, STAR, LSTAR, CSTAR,
+-- SFMASK, KERNEL_GS_BASE, TSC_AUX and IA32_SPEC_CTRL (0 without that register), and from word 13 on the vector state.
+pub context_word : ℕ → ℕ → ℕ
+context_word context n = context / 2 ^ (64 * n) % 2 ^ 64
+
+-- The bits that IA32_SPEC_CTRL takes, by CPUID's leaf 7: IBRS, STIBP and SSBD. Without the first the register is not touched at
+-- all (`slot_start` in `boot/hv.S`), and so 0 is all that there is.
+abbrev pub spec_bits : Machine → ℕ
+spec_bits m = cond (test_bit (m.cpuid 7 0 3) 26) (1 + cond (test_bit (m.cpuid 7 0 3) 27) 2 0 + cond (test_bit (m.cpuid 7 0 3) 31) 4 0) 0
+
+-- How many words of vector state a processor keeps for one of its places: what CPUID's leaf 0xd says that all of it takes, of a
+-- page at most. What lies behind that is neither kept nor loaded.
+abbrev pub vector_words : Machine → ℕ
+vector_words m = (cond (ltb 4096 (m.cpuid 13 0 2)) 4096 (m.cpuid 13 0 2) + 7) / 8
+
+-- The bits of DR6 that always read 1 (Intel's manual, 18.2.3): 4 to 10 and 17 to 31; and 11 without bus-lock traps, and 16
+-- without RTM. Whatever is written there, that is what comes back.
+abbrev pub dr6_ones : Machine → ℕ
+dr6_ones m = 4294838256 + cond (test_bit (m.cpuid 7 0 2) 24) 0 2048 + cond (test_bit (m.cpuid 7 0 1) 11) 0 65536
+
+-- Words that `hw_slot_load` can load without a fault, with `on` as XCR0: what each register takes, and a header of the vector
+-- state that XRSTOR takes (Intel's manual, 13.8 and 13.12). And that come back as they are, if nothing changes them: DR6 as it
+-- reads, and nothing behind the vector state that this processor has.
+unfoldable pub SlotFits : Machine → List ℕ → ℕ → Type 0
+SlotFits m w on = (get_or w 5 0 < 4294967296) × (get_or w 9 0 < 4294967296) × (get_or w 11 0 < 4294967296)
+  × ((get_or w 7 0 < 140737488355328) ⊎ (18446603336221196288 ≤ get_or w 7 0))
+  × ((get_or w 8 0 < 140737488355328) ⊎ (18446603336221196288 ≤ get_or w 8 0))
+  × ((get_or w 10 0 < 140737488355328) ⊎ (18446603336221196288 ≤ get_or w 10 0))
+  × (bit_and (get_or w 12 0) (spec_bits m) ≡ get_or w 12 0)
+  × (get_or w 16 0 < 65536) × (bit_and (get_or w 77 0) on ≡ get_or w 77 0)
+  × ((i : ℕ) → 78 ≤ i → i < 85 → get_or w i 0 ≡ 0)
+  × (bit_and (get_or w 5 0) (dr6_ones m) ≡ dr6_ones m) × (test_bit (get_or w 5 0) 12 ≡ false)
+  × ((i : ℕ) → 13 + vector_words m ≤ i → i < 525 → get_or w i 0 ≡ 0)
 
 -- One of the hypervisor's pages, written whole.
 abbrev pub with_page : Machine → ℕ → List ℕ → Machine

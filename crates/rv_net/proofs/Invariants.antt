@@ -2,13 +2,16 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
-from RattleGenerated.Prelude use ◌≡◌
+from RattleGenerated.Prelude use ◌≡◌, ◌≢◌
+from std.Logic use ◌⊎◌
 from Rattle.rv_net.crate.given use
-    disconnect-given, checksum-given, close-given, store-given, sum_of-given, load-given, connection-given, forward-given, neighbour-given, from_inside-given, net_run-given, message-given, option-given,
+    meanwhile-given, note_in-given, note_in_six-given, way_back-given, way_back_six-given, forks-given, disconnect-given, checksum-given, close-given, store-given, sum_of-given, load-given, connection-given, forward-given, neighbour-given, from_inside-given, net_run-given, message-given, option-given,
     neighbour_six-given, connection_six-given, heard_six-given,
-    turned-given, load_page-given, store_page-given, total-given, cleared-given, way_in-given, way_out-given, zeros-given
+    forwarded-given, moved-given, hang_up-given, original-given, head_of-given, render-given, spread-given, switch_step-given, no_wires-given, with_gates-given, net_run_switched-given, tell_links-given,
+    on_this_side-given, turned-given, load_page-given, store_page-given, total-given, cleared-given, way_in-given, forwards_anew-given, way_out-given, zeros-given, times_at-given
 from Rattle.rv_net.specs use advert, eqb, holds as specs-holds, not, routed, total as specs-total
-from Rattle.rv_net.specs use KeepsTalks, KeepsTalksSix, NoTalkBelow, NoTalkSixBelow, OutOnly, option_from, CopiesOnlyIn, PutsIn, PutsOnlyIn, Stands, StandsWhole, Closes, NoWayBelow, part, words
+from Rattle.rv_net.specs use Gated, LeadsBy, Lets, UnmarkedBelow, UnmarkedSixBelow, first_four, first_long, IsNat, Keeps, Among, NatOnly, Yields, Ran, rules, uplink, OtherPort, LeadsOut, Remembers, Rounds, Spared, Spread, byte_as, had, test_bit, true, false, wired
+from Rattle.rv_net.specs use own_card, KeepsTalks, KeepsTalksSix, NoTalkBelow, NoTalkSixBelow, OutOnly, get_or, option_from, CopiesOnlyIn, PutsIn, PutsOnlyIn, Stands, StandsWhole, Closes, NoWayBelow, OnlyOpen, talk, talk_six, part, words
 
 abbrev pub zeros {𝓁} : zeros-given {𝓁, _}
 zeros = record {
@@ -34,18 +37,28 @@ message = record { loop-i = λ now. (now.i ≤ now.len) × (now.len ≤ 1472); }
 
 abbrev pub connection {𝓁} : connection-given {𝓁, _}
 connection = record {
-  loop-i = λ now. (now.hw.old ≡ now.args.hw.old) × (now.i ≤ 16) × (now.oldest < 4096) × (now.start < 4096);
+  loop-i = λ now. (now.hw.old ≡ now.args.hw.old) × (now.i ≤ 16) × (now.start ≡ first_four now.what now.ip) × (now.talks.old ≡ now.args.talks.old)
+    × ((now.oldest ≡ 4096) ⊎ Yields (talk now.args.talks.old now.oldest).what now.start now.oldest now.times.now);
 }
+
+abbrev pub times_at {𝓁} : times_at-given {𝓁, _}
+times_at = record { loop-i = λ now. now.i ≤ 16; }
 
 abbrev pub from_inside {𝓁} : from_inside-given {𝓁, _}
 from_inside = record { loop-i = λ now. (CopiesOnlyIn now.args.hw.old now.hw.old) × (now.i ≤ 64) × (now.turn < 64)
-  × OutOnly now.args.hw.old now.hw.old; }
+  × OutOnly now.args.hw.old now.hw.old × Spared now.args.hw.old now.hw.old now.ways.now.shut; }
 
 abbrev pub way_in {𝓁} : way_in-given {𝓁, _}
-way_in = record { loop-i = λ now. now.i ≤ 64; }
+way_in = record { loop-i = λ now. (now.i ≤ 64) × ((i : ℕ) → i < now.i → OtherPort now.ways.now i now.port); }
+
+abbrev pub forwards_anew {𝓁} : forwards_anew-given {𝓁, _}
+forwards_anew = record {
+  loop-vm = λ now. (now.vm ≤ 64) × (now.wires.old.graph ≡ now.args.wires.old.graph) × ((i : ℕ) → i < 64 → get_or now.ways.old.ways i 0 ≡ 0)
+    × ((i : ℕ) → i < now.vm → get_or now.wires.old.bound i 0 ≡ (wired now.wires.old.graph i).binding);
+}
 
 abbrev pub way_out {𝓁} : way_out-given {𝓁, _}
-way_out = record { loop-i = λ now. (now.i ≤ 64) × (now.port < 65536); }
+way_out = record { loop-i = λ now. (now.i ≤ 64) × (now.port < 65536) × ((k : ℕ) → k < now.i → ¬ LeadsBy now.ways.now k (now.vm % 64) now.port); }
 
 abbrev pub forward {𝓁} : forward-given {𝓁, _}
 forward = record {
@@ -69,14 +82,42 @@ disconnect = record {
 }
 
 abbrev pub net_run {𝓁} : net_run-given {𝓁, _}
-net_run = record { loop-i = λ now. CopiesOnlyIn now.args.hw.old now.hw.old; }
+net_run = record { loop-i = λ now. CopiesOnlyIn now.args.hw.old now.hw.old
+  × Spared now.args.hw.old now.hw.old now.ways.now.shut × Remembers now.args.hw.old.share now.hw.old.share
+  × ((n : ℕ) × Ran now.args.hw.old now.hw.old now.ways.now (now.args.fours.old, now.args.sixes.old, now.args.lease.old) (now.fours.old, now.sixes.old, now.lease.old) n); }
+
+abbrev pub meanwhile {𝓁} : meanwhile-given {𝓁, _}
+meanwhile = record { loop-i = λ now. CopiesOnlyIn now.args.hw.old now.hw.old
+  × Spared now.args.hw.old now.hw.old now.ways.now.shut × Remembers now.args.hw.old.share now.hw.old.share
+  × ((n : ℕ) × Ran now.args.hw.old now.hw.old now.ways.now (now.args.fours.old, now.args.sixes.old, now.args.lease.old) (now.fours.old, now.sixes.old, now.lease.old) n); }
+
+abbrev pub note_in {𝓁} : note_in-given {𝓁, _}
+note_in = record { loop-i = λ now. (now.i ≤ 16) × (now.start ≡ first_four now.what now.ip) × (now.talks.old ≡ now.args.talks.old)
+  × ((now.oldest ≡ 4096) ⊎ Yields (talk now.args.talks.old now.oldest).what now.start now.oldest now.times.now) × UnmarkedBelow now.i now.args.talks.old now.what now.ip; }
+
+abbrev pub note_in_six {𝓁} : note_in_six-given {𝓁, _}
+note_in_six = record { loop-i = λ now. (now.i ≤ 16) × (now.start ≡ first_long now.what now.ip 0) × (now.talks.old ≡ now.args.talks.old)
+  × ((now.oldest ≡ 4096) ⊎ Yields (talk_six now.args.talks.old now.oldest).what now.start now.oldest now.times.now) × UnmarkedSixBelow now.i now.args.talks.old now.what now.ip; }
+
+abbrev pub way_back {𝓁} : way_back-given {𝓁, _}
+way_back = record { loop-i = λ now. (now.i ≤ 16) × (now.start ≡ first_four now.what now.ip) × UnmarkedBelow now.i now.talks.now now.what now.ip; }
+
+abbrev pub way_back_six {𝓁} : way_back_six-given {𝓁, _}
+way_back_six = record { loop-i = λ now. (now.i ≤ 16) × (now.start ≡ first_long now.what now.ip 0) × UnmarkedSixBelow now.i now.talks.now now.what now.ip; }
+
+abbrev pub forks {𝓁} : forks-given {𝓁, _}
+forks = record { loop-i = λ now. (now.i ≤ 64)
+  × (((now.some ≡ false) × ((k : ℕ) → k < now.i → ¬ LeadsBy now.ways.now k (now.vm % 64) now.inner))
+      ⊎ ((now.some ≡ true) × ((k : ℕ) × (k < now.i) × LeadsBy now.ways.now k (now.vm % 64) now.inner
+          × ((j : ℕ) → j < now.i → LeadsBy now.ways.now j (now.vm % 64) now.inner → j ≡ k)))); }
 
 abbrev pub neighbour_six {𝓁} : neighbour_six-given {𝓁, _}
 neighbour_six = record { loop-i = λ now. now.i ≤ 16; }
 
 abbrev pub connection_six {𝓁} : connection_six-given {𝓁, _}
 connection_six = record {
-  loop-i = λ now. (now.hw.old ≡ now.args.hw.old) × (now.i ≤ 16) × (now.oldest < 4096) × (now.start < 4096);
+  loop-i = λ now. (now.hw.old ≡ now.args.hw.old) × (now.i ≤ 16) × (now.start ≡ first_long now.what now.ip now.host) × (now.talks.old ≡ now.args.talks.old)
+    × ((now.oldest ≡ 4096) ⊎ Yields (talk_six now.args.talks.old now.oldest).what now.start now.oldest now.times.now);
 }
 
 abbrev pub heard_six {𝓁} : heard_six-given {𝓁, _}
@@ -119,4 +160,83 @@ abbrev pub cleared {𝓁} : cleared-given {𝓁, _}
 cleared = record {
   loop-i = λ now. (now.i ≤ 43) × ((i : ℕ) → i < now.i → part now.p i ≡ part now.args.asked.now i)
     × ((i : ℕ) → now.i ≤ i → i < 171 → part now.p i ≡ 0);
+}
+
+abbrev pub original {𝓁} : original-given {𝓁, _}
+original = record { loop-i = λ now. (now.i ≤ 1518) × (now.f.len ≡ now.args.len); }
+
+abbrev pub head_of {𝓁} : head_of-given {𝓁, _}
+head_of = record { loop-i = λ now. (now.i ≤ 80) × ((j : ℕ) → j < now.i → get_or now.h.bytes j 0 ≡ get_or now.args.f.now.bytes (14 + j) 0); }
+
+abbrev pub render {𝓁} : render-given {𝓁, _}
+render = record {
+  loop-i = λ now. PutsOnlyIn now.args.hw.old now.hw.old × (now.i ≤ now.args.len)
+    × ((x : ℕ) → x < now.i → now.hw.old.share.put (133130 + x) ≡ byte_as now.args.f.now now.args.had now.args.has now.args.vlan x)
+    × (now.hw.old.word ≡ now.args.hw.old.word);
+}
+
+-- What is in the buffer stays, whoever gets it; so each gets the same.
+abbrev pub spread {𝓁} : spread-given {𝓁, _}
+spread = record {
+  loop-vm = λ now. (now.vm ≤ 64) × CopiesOnlyIn now.args.hw.old now.hw.old × (now.wires.old.graph ≡ now.args.wires.old.graph)
+    × ((x : ℕ) → x < now.len → now.hw.old.share.put (133130 + x) ≡ byte_as now.args.f.now now.had now.args.tagged now.args.v.now.vlan x)
+    × Spread now.args.hw.old now.hw.old (rules now.args.wires.old) now.args.from now.args.f.now now.args.tagged now.vm
+    × (now.wires.old.way ≡ now.args.wires.old.way) × Keeps now.args.wires.old now.wires.old;
+}
+
+abbrev pub switch_step {𝓁} : switch_step-given {𝓁, _}
+switch_step = record {
+  loop-i = λ now. (now.i ≤ 64) × (now.turn < 64) × CopiesOnlyIn now.args.hw.old now.hw.old × (now.wires.old ≡ now.args.wires.old)
+    × OutOnly now.args.hw.old now.hw.old;
+}
+
+abbrev pub with_gates {𝓁} : with_gates-given {𝓁, _}
+with_gates = record {
+  loop-vm = λ now. (now.vm ≤ 64) × (now.all.ways ≡ now.args.ways.now.ways)
+    × ((k : ℕ) → k < now.vm → (wired now.args.wires.now.graph k).mode ≢ 0 → (test_bit now.all.shut k ≡ true) ⊎ LeadsOut now.args.wires.now.graph k)
+    × ((k : ℕ) → k < 64 → (wired now.args.wires.now.graph k).mode ≡ 0 → get_or now.all.homes k 0 ≡ 0)
+    × (now.nat ≡ true → ((uplink now.args.wires.now.graph).mode ≡ 0) × (now.args.wires.now.way.stage ≡ 0))
+    × NatOnly now.all (rules now.args.wires.now)
+    × ((k : ℕ) → k < now.vm → (wired now.args.wires.now.graph k).mode ≡ 0 → test_bit now.all.shut k ≡ false
+        → Lets (rules now.args.wires.now) k × (test_bit now.all.fresh k ≡ false → (get_or (rules now.args.wires.now).2 k (record { stage = 0; owner = 0; binding = 0 })).stage ≡ 2))
+    × ((k : ℕ) → k < now.vm → get_or now.all.cards k 0 ≡ own_card now.args.wires.now.graph k);
+  loop-i = λ now. (now.i ≤ 64) × Closes now.args.ways.now now.all × OnlyOpen now.all (rules now.args.wires.now) now.i;
+  loop-n = λ now. now.n ≤ 16;
+}
+
+abbrev pub forwarded {𝓁} : forwarded-given {𝓁, _}
+forwarded = record { loop-i = λ now. now.i ≤ 64; }
+
+abbrev pub hang_up {𝓁} : hang_up-given {𝓁, _}
+hang_up = record {
+  loop-n = λ now. (now.n ≤ 4096) × ((k : ℕ) → k < now.n → ((talk now.fours.old k).what ≡ 0) × ((talk_six now.sixes.old k).what ≡ 0));
+}
+
+abbrev pub net_run_switched {𝓁} : net_run_switched-given {𝓁, _}
+net_run_switched = record {
+  loop-i = λ now. (now.i ≤ 8) × CopiesOnlyIn now.args.hw.old now.hw.old × (now.wires.old.graph ≡ now.args.wires.old.graph)
+    × Rounds now.args.wires.old.way.stage now.args.hw.old now.hw.old (rules now.wires.old) now.now (now.args.fours.old, now.args.sixes.old, now.args.lease.old)
+        (now.fours.old, now.sixes.old, now.lease.old) now.i
+    × NatOnly now.now (rules now.wires.old)
+    × (now.args.wires.old.way.stage ≢ 2 → now.args.wires.old.way.stage ≢ 3 → now.wires.old.way ≡ now.args.wires.old.way)
+    × (now.nat ≡ true → IsNat (rules now.wires.old))
+    × Keeps now.args.wires.old now.wires.old × Closes now.args.ways.now now.now × OnlyOpen now.now (rules now.wires.old) 64
+    × Gated now.now (rules now.wires.old);
+}
+
+abbrev pub tell_links {𝓁} : tell_links-given {𝓁, _}
+tell_links = record {
+  loop-vm = λ now. (now.vm ≤ 64) × CopiesOnlyIn now.args.hw.old now.hw.old × (now.wires.old.graph ≡ now.args.wires.old.graph)
+    × (now.hw.old.share ≡ now.args.hw.old.share) × (now.wires.old.way ≡ now.args.wires.old.way) × Keeps now.args.wires.old now.wires.old;
+}
+
+abbrev pub moved {𝓁} : moved-given {𝓁, _}
+moved = record { loop-n = λ now. (now.n ≤ 4096) × ((k : ℕ) → k < now.n → (talk now.fours.old k).what ≡ 0); }
+
+abbrev pub no_wires {𝓁} : no_wires-given {𝓁, _}
+no_wires = record { loop-vm = λ now. (now.vm ≤ 64) × ((k : ℕ) → k < 64 → (wired now.graph k).mode ≡ 0); }
+
+abbrev pub on_this_side {𝓁} : on_this_side-given {𝓁, _}
+on_this_side = record {
+  loop-i = λ now. (now.i ≤ 16) × ((k : ℕ) → k < now.i → (get_or now.ways.now.nets k 0 ≡ 0) ⊎ (get_or now.ways.now.nets k 0 / 256 ≢ now.ip / 256));
 }

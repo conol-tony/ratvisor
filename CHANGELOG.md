@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.2.0 (unreleased)
+
+Still a research preview: do not use it in production. This entry has the network and the microcode updates so far.
+
+### Switches, VLANs, routing and bridging
+
+New, and described in the [README](README.md#switches-vlans-routing-and-bridging):
+
+- **Machines can have each other.** `net switch` makes a virtual switch, `net plug` puts a machine in one of its VLANs, and `net trunk` in up to
+  eight with 802.1Q tags. `net unplug` pulls the cable of a running machine. There are up to 8 switches. A new machine is `private` as before: NAT, and no other machine.
+- **ratvisor can be a VLAN's router.** `net gateway SW VID CIDR local|route|nat|both` gives a VLAN a DHCP server and a gateway, which leads to
+  other VLANs of that switch, outside by NAT, to both or to neither. There are up to 16. Forwards lead to such machines too.
+- **A switch can have the network card.** `net uplink SW access VID` or `trunk VIDS` bridges its VLANs to the network outside, where the machines are
+  then seen with their own card addresses. NAT and forwards are not possible beside it. Only an Intel 82576 (QEMU's `igb`) can do it: the I220 to I226 cannot yet.
+- **It is kept.** On an area with an inventory, switches, ports, gateways, forwards and the uplink are as they were after a restart. On an area of 0.1, or with
+  none, they work until ratvisor ends, and each command says so; there is no uplink then.
+- `net ports`, `net switches` and `net status` show it. `net status` also says why an uplink is shut, and how many frames were refused from the wire or lost on
+  the way to it; and of the network card its role as it is set and as it is now, its device and vendor, and its link. `system report` has the same, and a new section `switches:`.
+
+What changes for those who have 0.1:
+
+- **A forwarded port refuses more.** A connection from outside to a forwarded port keeps its place in the table until 120 s after its last packet, so that nobody can take over
+  another's. If all 16 places that a new connection could have are held in this way, it is refused.
+- The commands `net switch`, `net unswitch`, `net switches`, `net ports`, `net private`, `net plug`, `net trunk`, `net unplug`, `net gateway`, `net ungateway`, `net uplink` and `net unuplink` are new.
+
+Limits that matter most:
+
+- **A VLAN is one domain of trust.** ratvisor holds a machine to its card's address and its VLANs, not to its IP address towards others in the same VLAN, and does
+  not stop false DHCP, ARP or IPv6 router messages there.
+- There is no spanning tree: a VLAN that also meets another by a second way outside makes a loop.
+- Machine *N*'s card has the same address on every ratvisor, so two of them must not be bridged into one VLAN with machines of the same number.
+- Routed networks have IPv4 only. There are no rules for single ports or addresses between them.
+- Tested in QEMU, with the other end of the cable in a test. No real card and no real switch has been tried.
+
+What is proved is in the README, with what is only tested. The network has three crates for it now, `rv_switch`, `rv_nic` and `rv_net`. All nineteen
+crates meet their contracts, which assume 169 primitives in assembly.
+
+### Microcode
+
+- **Microcode updates at boot, on Intel's processors.** If `\EFI\ratvisor\microcode.bin` is there, each processor loads the newest update of it that is meant
+  for it, before any guest runs, and ratvisor says which revision runs then. Which one is chosen is proved; the load itself is assembly, and trusted. If there is no
+  usable newer update, ratvisor goes on with the firmware's microcode and says so. It says if the file is damaged, and still loads a whole and valid update that
+  it found before the damage. No microcode comes with ratvisor, and AMD's processors, on which it does not run, are only recognized. Not tried on real hardware
+  yet. See [docs/MICROCODE.md](docs/MICROCODE.md).
+
 ## 0.1.0 (unreleased)
 
 The first release. **It is a research preview: do not use it in production.** It can hang the machine or lose

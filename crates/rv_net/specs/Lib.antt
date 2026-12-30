@@ -1,6 +1,6 @@
 pub mod Allows
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
 from native.Bool use leb, ltb
 pub from native.Bool use eqb
 from std.Bool use ◌&&◌, ◌||◌
@@ -12,17 +12,36 @@ from std.List use List
 from std.Logic use ◌≢◌, ◌⊎◌
 from std.Path use ◌≡◌
 pub from native.List use get_or
-from Rattle.rv_net.types use Head, Lease, Link, Page, Six, Talk, TalkSix, Ways
+from Rattle.rv_net.types use Frame, Gate, Head, Lease, Link, Page, Six, Talk, TalkSix, Times, Way, Ways, Wires
 pub from Rattle.rv_hw.specs use layout_of
+pub from Rattle.rv_nic.specs use Asked
+from Rattle.rv_switch.types use Frame as Original, Graph, Port
+pub from Rattle.rv_switch.specs use four as four_in, two as two_in, assigned as assigned_in, local_net, vlan_of, card as card_in, configures, tag_type, byte_as, entry, gets, HomeAt, LeadsOn, LeadsOut, LedOn, long_as, port as wired, uplink, uplinked, vlan_at
+pub from Rattle.rv_switch.specs use turned as card_turned
+pub from Rattle.rv_vm.specs use card_mac
+pub from native.Bits use test_bit
 pub from Rv.Launch use LayoutFits
 from Rv.Machine use Machine
-pub from Rv.Machine use CopiesOnlyIn, PutsIn, PutsOnlyIn, Shells
+pub from Rv.Machine use CopiesOnlyIn, PutsIn, PutsOnlyIn, Shells, WordsOnlyIn
 pub from Rv.Share use Between, CameFrom, Share, Showed, Uncopied
+
+-- A machine's own address: 10.213.N.2 in its private network, or the one that it has in a segment of ratvisor's; and ratvisor's
+-- in that network, the first.
+unfoldable pub own : Ways → ℕ → ℕ
+own w vm =
+    let home = get_or w.homes (vm % 64) 0 % 4294967296 in cond (eqb home 0) (181731330 + vm % 64 * 256) home
+
+abbrev pub inside : Ways → ℕ → ℕ
+inside w vm = own w vm / 256 * 256 + 1
 
 -- A way in at the port `port` outside, to port `inner` of machine `vm`.
 abbrev pub Leads : Ways → ℕ → ℕ → ℕ → Type 0
 Leads w port vm inner = (i : ℕ) × (i < 64) × (get_or w.ways i 0 % 65536 ≡ port)
-  × (get_or w.ways i 0 / 4294967296 % 64 ≡ vm) × (get_or w.ways i 0 / 65536 % 65536 ≡ inner)
+  × (get_or w.ways i 0 / 4294967296 % 64 ≡ vm) × (get_or w.ways i 0 / 65536 % 65536 ≡ inner) × (get_or w.ways i 0 ≢ 0)
+
+-- Way in `i` is none, or one from another port than `port`.
+abbrev pub OtherPort : Ways → ℕ → ℕ → Type 0
+OtherPort w i port = get_or w.ways i 0 ≢ 0 → get_or w.ways i 0 % 65536 ≢ port
 
 -- Every way in is as before, or closed, or the one from `port` to port `inner` of machine `vm`.
 abbrev pub OnlyWay : Ways → Ways → ℕ → ℕ → ℕ → Type 0
@@ -42,18 +61,65 @@ abbrev pub Closes : Ways → Ways → Type 0
 Closes old new = (i : ℕ) → (get_or new.ways i 0 ≡ get_or old.ways i 0) ⊎ (get_or new.ways i 0 ≡ 0)
 
 -- Connection `n`, over IPv4 and over IPv6.
+abbrev pub Fours : Type 0
+Fours = List Talk
+
+abbrev pub Sixes : Type 0
+Sixes = List TalkSix
+
 abbrev pub talk : List Talk → ℕ → Talk
 talk talks n = get_or talks n (record { what = 0; there = 0 })
 
 abbrev pub talk_six : List TalkSix → ℕ → TalkSix
 talk_six talks n = get_or talks n (record { what = 0; there = record { high = 0; low = 0 }; host = 0 })
 
--- The only connections that change become machine `vm`'s.
+-- One place of the connections at most changes, and becomes machine `vm`'s: every other is what it was.
+-- Where the search for a connection begins, and the 16 places from there on that one looks at, over IPv4 and over IPv6: the place `n` is one of
+-- those of `t`. One that came in from outside has 512 in what it is (`came_key`), and is looked for without its host, which holds the port
+-- outside then.
+abbrev pub first_four : ℕ → ℕ → ℕ
+first_four what ip = (what / 65536 + what / 4294967296 * 7 + what % 65536 * 13 + ip + ip / 4096 * 3) % 4096
+
+abbrev pub first_long : ℕ → Six → ℕ → ℕ
+first_long what ip host = (what / 65536 + what / 4294967296 * 7 + what % 65536 * 13 + ip.low % 4294967296 + ip.high % 4294967296 * 3 + host % 65536) % 4096
+
+abbrev pub Among : ℕ → ℕ → Type 0
+Among start n = (i : ℕ) × (i < 16) × (n ≡ (start + i) % 4096)
+
+abbrev pub FitsAt : Talk → ℕ → Type 0
+FitsAt t n = Among (first_four t.what (t.there % 4294967296)) n
+
+abbrev pub FitsAtSix : TalkSix → ℕ → Type 0
+FitsAtSix t n = Among (first_long t.what t.there (cond (eqb (t.what / 512 % 2) 1) 0 t.host)) n
+
+-- A place that has `what` and was used at `used` is kept for a peer that came in by a way and may still wait for its answer, at the time `now`:
+-- 120 seconds long.
+abbrev pub waits : ℕ → ℕ → ℕ → Bool
+waits what used now = eqb (what / 512 % 2) 1 && (ltb now used || ltb (now - used) 120)
+
+-- By the times `times` that were read of the 16 places from `start` on, place `n` is one of these, and what it has, `what`, keeps it for nobody.
+abbrev pub Yields : ℕ → ℕ → ℕ → Times → Type 0
+Yields what start n times = (i : ℕ) × (i < 16) × (n ≡ (start + i) % 4096) × (waits what (get_or times.used i 0) times.now ≡ false)
+
+-- By the times that were read for it, what place `n` had was kept for nobody when it was given to what it has now.
+abbrev pub Spares : List Talk → List Talk → ℕ → Type 0
+Spares old new n = (times : Times) × Yields (talk old n).what (first_four (talk new n).what ((talk new n).there % 4294967296)) n times
+
+abbrev pub SparesSix : List TalkSix → List TalkSix → ℕ → Type 0
+SparesSix old new n = (times : Times)
+  × Yields (talk_six old n).what (first_long (talk_six new n).what (talk_six new n).there (cond (eqb ((talk_six new n).what / 512 % 2) 1) 0 (talk_six new n).host)) n times
+
+-- One connection at most changed: it is machine `vm`'s now, one that it opened itself, and stands at one of its own 16 places. That is the only
+-- one that may have been given up for it, and not one that is kept for a peer that may still wait; and none is only ended.
 abbrev pub OnlyTo : List Talk → List Talk → ℕ → Type 0
-OnlyTo old new vm = (i : ℕ) → (talk new i ≡ talk old i) ⊎ ((talk new i).what / 1024 % 64 ≡ vm)
+OnlyTo old new vm = (n : ℕ) × ((i : ℕ) → i ≢ n → talk new i ≡ talk old i)
+  × ((talk new n ≡ talk old n) ⊎ (((talk new n).what / 1024 % 64 ≡ vm) × FitsAt (talk new n) n × ((talk new n).what ≢ 0)
+      × ((talk new n).what / 512 % 2 ≡ 0) × Spares old new n))
 
 abbrev pub OnlyToSix : List TalkSix → List TalkSix → ℕ → Type 0
-OnlyToSix old new vm = (i : ℕ) → (talk_six new i ≡ talk_six old i) ⊎ ((talk_six new i).what / 1024 % 64 ≡ vm)
+OnlyToSix old new vm = (n : ℕ) × ((i : ℕ) → i ≢ n → talk_six new i ≡ talk_six old i)
+  × ((talk_six new n ≡ talk_six old n) ⊎ (((talk_six new n).what / 1024 % 64 ≡ vm) × FitsAtSix (talk_six new n) n × ((talk_six new n).what ≢ 0)
+      × ((talk_six new n).what / 512 % 2 ≡ 0) × SparesSix old new n))
 
 -- None of the first `n` connections is machine `vm`'s, and none at all is: 0 is no connection, and answers nothing. And
 -- those of every other machine are what they were.
@@ -84,6 +150,9 @@ two h at = get_or h.bytes at 0 * 256 + get_or h.bytes (at + 1) 0
 
 abbrev pub four : Head → ℕ → ℕ
 four h at = two h at * 65536 + two h (at + 2)
+
+abbrev pub four_of : Head → ℕ → ℕ
+four_of h at = four h at
 
 -- The bytes of the headers from `low` to before `high` are what was last written to the buffer from `at` on.
 abbrev pub Stands : Machine → ℕ → Head → ℕ → ℕ → Type 0
@@ -157,6 +226,107 @@ abbrev pub key : ℕ → ℕ → ℕ → ℕ → Bool → ℕ
 key protocol vm port there names =
     1 + protocol * 2 + vm % 64 * 1024 + port * 65536 + there * 4294967296 + cond names 281474976710656 0
 
+-- What a peer's packet is noted under that came in by a way to port `inner` of machine `vm`, from the peer's port `there`: no connection of a
+-- machine's own has this number.
+abbrev pub came_key : ℕ → ℕ → ℕ → ℕ → ℕ
+came_key protocol vm inner there = key protocol vm inner there false + 512
+
+-- Place `n` has a note `what` of a peer at `ip`; none of the first `k` places that are looked at has one; and the first that has one is place
+-- `n`, and says the port outside `port`, or some place is.
+abbrev pub IsFour : List Talk → ℕ → ℕ → ℕ → Type 0
+IsFour talks what ip n = ((talk talks n).what ≡ what) × ((talk talks n).there % 4294967296 ≡ ip)
+
+abbrev pub UnmarkedBelow : ℕ → List Talk → ℕ → ℕ → Type 0
+UnmarkedBelow k talks what ip = (j : ℕ) → j < k → ¬ IsFour talks what ip ((first_four what ip + j) % 4096)
+
+abbrev pub Unmarked : List Talk → ℕ → ℕ → Type 0
+Unmarked talks what ip = UnmarkedBelow 16 talks what ip
+
+abbrev pub MarkedAt : List Talk → ℕ → ℕ → ℕ → ℕ → Type 0
+MarkedAt talks what ip port n = IsFour talks what ip n × ((talk talks n).there / 4294967296 % 65536 ≡ port)
+  × ((i : ℕ) × (i < 16) × (n ≡ (first_four what ip + i) % 4096) × UnmarkedBelow i talks what ip)
+
+abbrev pub Marked : List Talk → ℕ → ℕ → ℕ → Type 0
+Marked talks what ip port = (n : ℕ) × MarkedAt talks what ip port n
+
+-- The same over IPv6, where the host of a connection holds the port outside.
+abbrev pub IsSix : List TalkSix → ℕ → Six → ℕ → Type 0
+IsSix talks what ip n = ((talk_six talks n).what ≡ what) × ((talk_six talks n).there ≡ ip)
+
+abbrev pub UnmarkedSixBelow : ℕ → List TalkSix → ℕ → Six → Type 0
+UnmarkedSixBelow k talks what ip = (j : ℕ) → j < k → ¬ IsSix talks what ip ((first_long what ip 0 + j) % 4096)
+
+abbrev pub UnmarkedSix : List TalkSix → ℕ → Six → Type 0
+UnmarkedSix talks what ip = UnmarkedSixBelow 16 talks what ip
+
+abbrev pub MarkedSixAt : List TalkSix → ℕ → Six → ℕ → ℕ → Type 0
+MarkedSixAt talks what ip port n = IsSix talks what ip n × ((talk_six talks n).host % 65536 ≡ port)
+  × ((i : ℕ) × (i < 16) × (n ≡ (first_long what ip 0 + i) % 4096) × UnmarkedSixBelow i talks what ip)
+
+abbrev pub MarkedSix : List TalkSix → ℕ → Six → ℕ → Type 0
+MarkedSix talks what ip port = (n : ℕ) × MarkedSixAt talks what ip port n
+
+-- Way in `i` leads to port `inner` of machine `vm`. All ways that do are from one port outside; or none does; or two do.
+abbrev pub LeadsBy : Ways → ℕ → ℕ → ℕ → Type 0
+LeadsBy w i vm inner = (get_or w.ways i 0 ≢ 0) × (get_or w.ways i 0 / 4294967296 % 64 ≡ vm) × (get_or w.ways i 0 / 65536 % 65536 ≡ inner)
+
+abbrev pub Single : Ways → ℕ → ℕ → Type 0
+Single w vm inner = (p q : ℕ) → Leads w p vm inner → Leads w q vm inner → p ≡ q
+
+abbrev pub Unled : Ways → ℕ → ℕ → Type 0
+Unled w vm inner = (i : ℕ) → i < 64 → ¬ LeadsBy w i vm inner
+
+abbrev pub Forked : Ways → ℕ → ℕ → Type 0
+Forked w vm inner = (i j : ℕ) × (i < j) × (j < 64) × LeadsBy w i vm inner × LeadsBy w j vm inner
+
+-- There is no one way that leads there: none, or two, or one whose port is none.
+abbrev pub NoOnly : Ways → ℕ → ℕ → Type 0
+NoOnly w vm inner = Unled w vm inner ⊎ Forked w vm inner ⊎ Leads w 0 vm inner
+
+-- What came from `ip` by the way at `port` is noted, in just that one place, and all other places are what they were. The place had just that note
+-- before; or it had another, or that peer's by another way, but by the times that were read none that is kept for a peer that may still wait. So nothing is
+-- led in without a note, whatever number of ways lead there.
+abbrev pub Enters : List Talk → List Talk → Times → ℕ → ℕ → ℕ → Type 0
+Enters old new times what ip port =
+  (n : ℕ) × ((i : ℕ) → i ≢ n → talk new i ≡ talk old i) × (talk new n ≡ record { what = what; there = ip + port * 4294967296 }) × MarkedAt new what ip port n
+    × ((talk new n ≡ talk old n) ⊎ (Yields (talk old n).what (first_four what ip) n times × (IsFour old what ip n ⊎ Unmarked old what ip)))
+
+abbrev pub EntersSix : List TalkSix → List TalkSix → Times → ℕ → Six → ℕ → Type 0
+EntersSix old new times what ip port =
+  (n : ℕ) × ((i : ℕ) → i ≢ n → talk_six new i ≡ talk_six old i) × (talk_six new n ≡ record { what = what; there = ip; host = port }) × MarkedSixAt new what ip port n
+    × ((talk_six new n ≡ talk_six old n) ⊎ (Yields (talk_six old n).what (first_long what ip 0) n times × (IsSix old what ip n ⊎ UnmarkedSix old what ip)))
+
+-- The IPv6 address at `at` in the headers.
+abbrev pub six_of : Head → ℕ → Six
+six_of h at = record { high = four h at * 4294967296 + four h (at + 4); low = four h (at + 8) * 4294967296 + four h (at + 12) }
+
+-- Whether the headers of a packet that machine `vm` sends say that it asks ratvisor for a name: it is for port 53, by TCP or UDP, of ratvisor's own
+-- address in the machine's network; over IPv6 that is ::1 in the network that it is from, or on the link.
+abbrev pub asks : Ways → ℕ → Head → ℕ → Bool
+asks w vm h l4 = eqb (four h 16) (inside w vm) && eqb (peer h (byte h 9) l4 false) 53
+
+abbrev pub asks_six : Head → Bool
+asks_six h = eqb (six_of h 24).low 1 && (eqb (six_of h 24).high (six_of h 8).high || eqb (six_of h 24).high 18338657682652659712)
+  && eqb (peer h (byte h 6) 40 false) 53
+
+-- Where a packet goes: to the name server that ratvisor was told of, if and only if it asks ratvisor for a name; else to where its own headers say.
+abbrev pub Goes : Lease → Ways → ℕ → Head → ℕ → Bool → ℕ → Type 0
+Goes lease w vm h l4 names to = (names ≡ asks w vm h l4) × (names ≡ true → to ≡ lease.names % 4294967296) × (names ≡ false → to ≡ four h 16)
+
+abbrev pub GoesSix : Link → Head → Bool → Six → Type 0
+GoesSix link h names to = (names ≡ asks_six h) × (names ≡ true → to ≡ link.names) × (names ≡ false → to ≡ six_of h 24)
+
+-- Which port outside a packet leaves from that machine `vm` sends from its port `inner`, where `talks` are the connections as they were before it: that
+-- of the note, if there is one of the peer that its own headers say; else that of the only way that leads there; else one of a connection of the machine's
+-- own, which is 40000 or more. Not for ICMP, which has no ports, nor for what, by its headers, asks ratvisor for a name.
+abbrev pub Honours : List Talk → Ways → ℕ → Head → ℕ → ℕ → Type 0
+Honours talks w vm h l4 port =
+  let protocol = byte h 9 in
+  let inner = two h (port_place protocol l4 true) in
+  let what = came_key protocol (vm % 64) inner (peer h protocol l4 false) in
+  ((protocol ≢ 6) × (protocol ≢ 17)) ⊎ (asks w vm h l4 ≡ true) ⊎ Marked talks what (four_of h 16) port
+    ⊎ (Unmarked talks what (four_of h 16) × ((Leads w port (vm % 64) inner × Single w (vm % 64) inner) ⊎ ((40000 ≤ port) × NoOnly w (vm % 64) inner)))
+
 abbrev pub sum_place : ℕ → ℕ → ℕ
 sum_place protocol l4 = cond (eqb protocol 6) (l4 + 16) (cond (eqb protocol 17) (l4 + 6) (l4 + 2))
 
@@ -219,22 +389,18 @@ AnswersSix t h quoted n =
       × (t.what ≡ key protocol (t.what / 1024) (t.what / 65536 % 65536) (peer h protocol 40 (not quoted))
           (eqb (t.what / 281474976710656) 1))
 
--- ratvisor's address in a machine's network, 10.213.N.1; the machine's is the next.
-abbrev pub inside : ℕ → ℕ
-inside vm = 181731329 + vm % 64 * 256
-
 -- `new` is what the headers `old` of a packet of the connection `t` become for the machine that opened it:
 -- the machine's own address and port are where the packet goes, or with `quoted`, where it came from. If
 -- the machine had asked ratvisor for a name, over TCP or UDP, ratvisor is the other side.
 abbrev pub Asks : ℕ → ℕ → Type 0
 Asks what protocol = (what / 281474976710656 ≡ 1) × ((protocol ≡ 6) ⊎ (protocol ≡ 17))
 
-abbrev pub Returned : Talk → Head → Head → ℕ → Bool → Type 0
-Returned t old new l4 quoted =
+abbrev pub Returned : Ways → Talk → Head → Head → ℕ → Bool → Type 0
+Returned w t old new l4 quoted =
     let protocol = get_or old.bytes 9 0 in
-    (words new (l4 / 2) % 65535 ≡ 0) × (four new (address_place quoted) ≡ inside (t.what / 1024) + 1)
+    (words new (l4 / 2) % 65535 ≡ 0) × (four new (address_place quoted) ≡ own w (t.what / 1024))
       × (two new (port_place protocol l4 quoted) ≡ t.what / 65536 % 65536)
-      × (Asks t.what protocol → four new (address_place (not quoted)) ≡ inside (t.what / 1024))
+      × (Asks t.what protocol → four new (address_place (not quoted)) ≡ inside w (t.what / 1024))
 
 abbrev pub ReturnedSix : TalkSix → Head → Head → Bool → ℕ → Type 0
 ReturnedSix t old new quoted net =
@@ -300,12 +466,12 @@ SumsBothSix old new =
     let came = two new (port_place protocol 40 true) in
     Kept old new s (parts old 8 + parts old 24 + gone) (parts new 8 + parts new 24 + came) × (protocol ≡ 17 → two new s ≢ 0)
 
--- The headers `was` of an ICMP error become `outer` for machine `vm`: it is for the machine's address; the IPv4
+-- The headers `was` of an ICMP error become `outer` for a machine: it is for the machine's address `its`; the IPv4
 -- header's sum is 0 in one's complement; ICMP's checksum comes to the same with the quoted headers `new` as
 -- before with `old`; and nothing else differs.
 abbrev pub Error : Head → Head → ℕ → ℕ → Head → Head → Type 0
-Error was outer l4 vm old new =
-    (four outer 16 ≡ inside vm + 1) × (words outer (l4 / 2) % 65535 ≡ 0)
+Error was outer l4 its old new =
+    (four outer 16 ≡ its) × (words outer (l4 / 2) % 65535 ≡ 0)
       × ((two outer (l4 + 2) + words new 40) % 65535 ≡ (two was (l4 + 2) + words old 40) % 65535)
       × ((i : ℕ) → (i < 10) ⊎ (20 ≤ i) → (i < l4 + 2) ⊎ (l4 + 4 ≤ i) → byte outer i ≡ byte was i)
 
@@ -364,18 +530,19 @@ Takes p offered server =
     (part p 146 ≡ 12804) × (pair p 147 ≡ offered) × (part p 149 ≡ 13828) × (pair p 150 ≡ server) × (part p 152 ≡ 65280)
 
 -- The options (RFC 2132) of the answer that a machine gets: the server, a day, a mask of 24 bits, the router, the
--- name server, 1480 bytes in a packet, and the end.
-abbrev pub Options : Page → ℕ → Type 0
-Options p own =
+-- name server, or zeros for each that there is not, 1480 bytes in a packet, and the end.
+abbrev pub Options : Page → ℕ → Bool → Bool → Type 0
+Options p own leads names =
     (part p 143 ≡ 13828) × (pair p 144 ≡ own) × (part p 146 ≡ 13060) × (pair p 147 ≡ 86400) × (part p 149 ≡ 260)
-      × (pair p 150 ≡ 4294967040) × (part p 152 ≡ 772) × (pair p 153 ≡ own) × (part p 155 ≡ 1540) × (pair p 156 ≡ own)
+      × (pair p 150 ≡ 4294967040) × (part p 152 ≡ cond leads 772 0) × (pair p 153 ≡ cond leads own 0)
+      × (part p 155 ≡ cond names 1540 0) × (pair p 156 ≡ cond names own 0)
       × (part p 158 ≡ 6658) × (part p 159 ≡ 1480) × (part p 160 ≡ 65280)
 
--- That answer: machine `vm` gets the address after ratvisor's in its network, and ratvisor is the server.
-abbrev pub Offer : Page → ℕ → ℕ → Type 0
-Offer p vm kind =
-    (part p 21 / 256 ≡ 2) × (pair p 29 ≡ inside vm + 1) × (pair p 31 ≡ inside vm) × (pair p 139 ≡ 1669485411)
-      × (part p 141 ≡ 13569) × (part p 142 ≡ kind * 256) × Options p (inside vm)
+-- That answer: the machine gets the address `its`, and ratvisor, with the first of that network, is the server.
+abbrev pub Offer : Page → ℕ → ℕ → Bool → Bool → Type 0
+Offer p its kind leads names =
+    (part p 21 / 256 ≡ 2) × (pair p 29 ≡ its) × (pair p 31 ≡ its / 256 * 256 + 1) × (pair p 139 ≡ 1669485411)
+      × (part p 141 ≡ 13569) × (part p 142 ≡ kind * 256) × Options p (its / 256 * 256 + 1) leads names
 
 -- It is for who asked: the kind of card, the transaction's number, the flags and the card's address are the
 -- question's; and there is no name of a server or a file.
@@ -581,45 +748,72 @@ ForIt old new vm at = Between old.share new.share (old.share.at (vm % 64)) (old.
 
 -- What came from outside went only to machine `vm`, because a way in leads there from the port that it is for, and the
 -- machine got it with its own address and port in the headers; and over IPv6, also only because it is from a near address.
-abbrev pub InFour : Machine → Machine → Ways → Type 0
-InFour old new ways =
-  (vm : ℕ) × (protocol : ℕ) × (l4 : ℕ) × (h : Head) × (n : Head)
-    × Leads ways (two h (port_place protocol l4 false)) vm (two n (port_place protocol l4 false))
-    × (four n 16 ≡ inside vm + 1) × ForIt old new vm 131072 × Seen old new 131096 n 0 80
+-- `protocol` is of a machine's packets or of what came for one, and only TCP and UDP have ways in.
+abbrev pub Ported : ℕ → Type 0
+Ported protocol = (protocol ≡ 6) ⊎ (protocol ≡ 17)
 
-abbrev pub InSix : Machine → Machine → Ways → Link → Type 0
-InSix old new ways link =
-  (vm : ℕ) × (protocol : ℕ) × (h : Head) × (n : Head) × (from_ : Six) × (own : Six)
-    × Leads ways (two h (port_place protocol 40 false)) vm (two n (port_place protocol 40 false))
+-- What the machine sees of whom a packet is from is what the packet said when it came: the protocol, the length of its header, the address and the port.
+abbrev pub SameSource : ℕ → ℕ → Head → Head → Type 0
+SameSource protocol l4 h n = (byte h 0 % 16 * 4 ≡ l4) × (byte n 0 ≡ byte h 0) × (byte n 9 ≡ byte h 9) × (four n 12 ≡ four h 12)
+  × (two n (port_place protocol l4 true) ≡ two h (port_place protocol l4 true))
+
+abbrev pub SameSourceSix : ℕ → Head → Head → Six → Type 0
+SameSourceSix protocol h n from_ = (byte n 6 ≡ byte h 6) × SixAt n 8 from_ × (two n (port_place protocol 40 true) ≡ two h (port_place protocol 40 true))
+
+abbrev pub InFour : Machine → Machine → Ways → ℕ → ℕ → ℕ → Head → Head → Type 0
+InFour old new ways vm protocol l4 h n =
+  Leads ways (two h (port_place protocol l4 false)) vm (two n (port_place protocol l4 false))
+    × (four n 16 ≡ own ways vm) × ForIt old new vm 131072 × Seen old new 131096 n 0 80 × SameSource protocol l4 h n
+
+abbrev pub InSix : Machine → Machine → Ways → Link → ℕ → ℕ → Head → Head → Six → Six → Type 0
+InSix old new ways link vm protocol h n from_ own =
+  Leads ways (two h (port_place protocol 40 false)) vm (two n (port_place protocol 40 false))
     × SixAt n 24 own × (own.high % 65536 ≡ vm) × (own.low ≡ get_or link.places vm 0)
-    × SixAt h 8 from_ × NearSix link from_ × ForIt old new vm 131072 × Seen old new 131096 n 0 80
+    × SixAt h 8 from_ × NearSix link from_ × ForIt old new vm 131072 × Seen old new 131096 n 0 80 × SameSourceSix protocol h n from_
 
 -- Or because it answers the connection `n`, which machine `vm` opened; or is an ICMP error about a packet of it.
-abbrev pub BackFour : Machine → Machine → List Talk → Type 0
-BackFour old new talks =
-  (vm : ℕ) × (n : ℕ) × (l4 : ℕ) × (header : ℕ) × (quoted : Bool) × (h : Head) × (its : Head) × (was : Head) × (outer : Head)
+abbrev pub BackFour : Machine → Machine → Ways → List Talk → ℕ → Type 0
+BackFour old new ways talks vm =
+  (n : ℕ) × (l4 : ℕ) × (header : ℕ) × (quoted : Bool) × (h : Head) × (its : Head) × (was : Head) × (outer : Head)
     × Answers (talk talks n) h l4 quoted n × ((talk talks n).what / 1024 % 64 ≡ vm)
-    × Returned (talk talks n) h its l4 quoted × ForIt old new vm 131072
+    × Returned ways (talk talks n) h its l4 quoted × ForIt old new vm 131072
     × (quoted ≡ false → Seen old new 131096 its 0 80)
-    × (quoted ≡ true → Error was outer header vm h its × Seen old new (131096 + header + 8) its 0 80
+    × (quoted ≡ true → Error was outer header (own ways vm) h its × Seen old new (131096 + header + 8) its 0 80
         × Seen old new 131096 outer 0 (header + 8))
 
-abbrev pub BackSix : Machine → Machine → List TalkSix → Type 0
-BackSix old new talks =
-  (vm : ℕ) × (n : ℕ) × (net : ℕ) × (quoted : Bool) × (h : Head) × (its : Head) × (was : Head) × (outer : Head)
+abbrev pub BackSix : Machine → Machine → List TalkSix → ℕ → Type 0
+BackSix old new talks vm =
+  (n : ℕ) × (net : ℕ) × (quoted : Bool) × (h : Head) × (its : Head) × (was : Head) × (outer : Head)
     × AnswersSix (talk_six talks n) h quoted n × ((talk_six talks n).what / 1024 % 64 ≡ vm) × (net % 65536 ≡ vm)
     × ReturnedSix (talk_six talks n) h its quoted net × ForIt old new vm 131072
     × (quoted ≡ false → Seen old new 131096 its 0 80)
     × (quoted ≡ true → ErrorSix was outer (record { high = net; low = (talk_six talks n).host }) h its
         × Seen old new 131144 its 0 80 × Seen old new 131096 outer 0 48)
 
--- All that is done with what came from outside: no machine gets it, or one of those four holds.
-abbrev pub BroughtSix : Machine → Machine → Ways → List TalkSix → Link → Type 0
-BroughtSix old new ways sixes link = Uncopied old.share new.share ⊎ InSix old new ways link ⊎ BackSix old new sixes
+-- The gate of machine `vm` was open for all when the ways were made: it is not shut, nor open for only what gives it its addresses.
+abbrev pub Welcome : Ways → ℕ → Type 0
+Welcome ways vm = (test_bit ways.shut (vm % 64) ≡ false) × (test_bit ways.fresh (vm % 64) ≡ false)
 
-abbrev pub Brought : Machine → Machine → Ways → List Talk → List TalkSix → Link → Type 0
-Brought old new ways fours sixes link =
-  Uncopied old.share new.share ⊎ InFour old new ways ⊎ BackFour old new fours ⊎ InSix old new ways link ⊎ BackSix old new sixes
+-- All that is decided about what came from outside, in one: no machine gets it, and no connection changes; or a way in leads to machine `vm`, which
+-- alone gets it, and just this is noted before: the packet's own protocol, address and ports, for the way's own port outside; or it is of a connection
+-- that is there, and none changes. The connections of the other family stay in each case.
+abbrev pub DecidedSix : Machine → Machine → Ways → List TalkSix → List TalkSix → Link → Type 0
+DecidedSix old new ways sixes six link =
+  (Uncopied old.share new.share × (six ≡ sixes))
+    ⊎ ((vm : ℕ) × (protocol : ℕ) × (h : Head) × (n : Head) × (from_ : Six) × (own : Six) × Ported protocol × (byte h 6 ≡ protocol) × Welcome ways vm
+        × InSix old new ways link vm protocol h n from_ own
+        × ((times : Times) × EntersSix sixes six times (came_key protocol vm (two n (port_place protocol 40 false)) (peer h protocol 40 true)) from_
+            (two h (port_place protocol 40 false))))
+    ⊎ ((vm : ℕ) × Welcome ways vm × BackSix old new sixes vm × (six ≡ sixes))
+
+abbrev pub Decided : Machine → Machine → Ways → List Talk → List Talk → List TalkSix → List TalkSix → Link → Type 0
+Decided old new ways fours four sixes six link =
+  (DecidedSix old new ways sixes six link × (four ≡ fours))
+    ⊎ ((vm : ℕ) × (protocol : ℕ) × (l4 : ℕ) × (h : Head) × (n : Head) × Ported protocol × (byte h 9 ≡ protocol) × Welcome ways vm
+        × InFour old new ways vm protocol l4 h n
+        × ((times : Times) × Enters fours four times (came_key protocol vm (two n (port_place protocol l4 false)) (peer h protocol l4 true)) (four_of h 12)
+            (two h (port_place protocol l4 false))) × (six ≡ sixes))
+    ⊎ ((vm : ℕ) × Welcome ways vm × BackFour old new ways fours vm × (four ≡ fours) × (six ≡ sixes))
 
 -- What ratvisor tells a machine of its network over IPv6, and what it offers one over IPv4, is what the machine gets.
 abbrev pub Told : Machine → Machine → ℕ → Type 0
@@ -627,10 +821,10 @@ Told old new vm =
   (p : Page) × (net : ℕ) × (leads : Bool) × (most : ℕ) × (names : Bool)
     × (net % 65536 ≡ vm % 64) × Router p net leads most names × ForIt old new vm 133120 × SeenWhole old new 133130 p 71
 
-abbrev pub Offered : Machine → Machine → ℕ → Type 0
-Offered old new vm =
+abbrev pub Offered : Machine → Machine → Ways → ℕ → Type 0
+Offered old new ways vm =
   Uncopied old.share new.share
-    ⊎ ((p : Page) × (kind : ℕ) × Offer p vm kind × ForIt old new vm 133120 × SeenWhole old new 133130 p 171)
+    ⊎ ((p : Page) × (kind : ℕ) × (leads : Bool) × (names : Bool) × Offer p (own ways vm) kind leads names × ForIt old new vm 133120 × SeenWhole old new 133130 p 171)
 
 -- Every copy since then is out of a machine, and none is to one; and what is noted of those before is what it was.
 unfoldable pub OutOnly : Machine → Machine → Type 0
@@ -650,13 +844,384 @@ Served old new = OutOnly old new
   ⊎ ((m : Machine) × (vm : ℕ) × CopiesOnlyIn old m × CopiesOnlyIn m new × OutOnly old m × CameFrom old.share m.share vm 133120
       × ForIt m new vm 133120)
 
--- One step: first what came from outside, then what ratvisor sends out itself, which no machine gets, then what it
--- tells one of its network, then what the machines sent. From each of these to the next only copies are added, so that which
--- memory is which machine's stays (`CopiesOnlyIn`); and what is noted of an earlier copy, where it went and what it showed,
--- is never changed: each of the four keeps it (`Between`, `Uncopied`, `OutOnly`), so that the last state says it all.
-unfoldable pub Stepped : Machine → Machine → Ways → List Talk → List TalkSix → Type 0
-Stepped old new ways fours sixes =
-  (a : Machine) × (d : Machine) × (b : Machine) × (link : Link)
-    × CopiesOnlyIn old a × CopiesOnlyIn a d × CopiesOnlyIn d b × CopiesOnlyIn b new × Remembers old.share new.share
-    × Brought old a ways fours sixes link × Uncopied a.share d.share
-    × (Uncopied d.share b.share ⊎ ((vm : ℕ) × Told d b vm)) × Served b new
+-- ---- What goes outside for a machine.
+
+-- An address that is in no network of ratvisor's own.
+abbrev pub Abroad : Ways → ℕ → Type 0
+Abroad ways ip = (ip / 65536 ≢ 2773) × ((i : ℕ) → i < 16 → (get_or ways.nets i 0 ≡ 0) ⊎ (get_or ways.nets i 0 / 256 ≢ ip / 256))
+
+-- The frame `r` is the packet with the headers `h` that machine `vm` sent, as it goes outside, and it stands in the buffer: the
+-- packet is whole, no fragment, and from the machine's own address; its headers became `n`, which say ratvisor's address there, the
+-- port of a way in that leads to the port that it came from or the one of the connection that is the machine's, and one hop less, and nothing
+-- else but the checksums that belong to it; it is for no network of ratvisor's own; its card is the neighbour's that is the next hop;
+-- and past the headers the buffer was not touched. An answer to a peer leaves from the port that is noted for it (`Honours`), where `was` are the
+-- connections before this step and `talks` those after it.
+unfoldable pub LeavesFour : Machine → Machine → Lease → Ways → List Talk → List Talk → ℕ → Head → Frame → Type 0
+LeavesFour old new lease ways was talks vm h r =
+  (n : Head) × (l4 : ℕ) × (names : Bool) × (to : ℕ) × (hop : ℕ)
+    × PutsOnlyIn old new × Whole h l4 1514 × (four h 12 ≡ own ways vm)
+    × Sent h n l4 (lease.address % 4294967296) (two n (port_place (byte h 9) l4 true)) to × SentOnly h n l4 × SumsBoth h n l4
+    × (Leads ways (two n (port_place (byte h 9) l4 true)) (vm % 64) (two h (port_place (byte h 9) l4 true))
+        ⊎ ((k : ℕ) × (two n (port_place (byte h 9) l4 true) ≡ 40000 + k) × Opened (talk talks k) h l4 (vm % 64) names to))
+    × Abroad ways to × Hop lease to hop × Carded lease hop (card_at new 133130)
+    × (r.at ≡ 133130) × (two h 2 + 14 < 60 → r.len ≡ 60) × (60 ≤ two h 2 + 14 → r.len ≡ two h 2 + 14)
+    × ((i : ℕ) → i < 80 → i < two h 2 → new.share.put (133144 + i) ≡ byte n i)
+    × ((x : ℕ) → 133224 ≤ x → new.share.put x ≡ old.share.put x)
+    × Honours was ways vm h l4 (two n (port_place (byte h 9) l4 true)) × Goes lease ways vm h l4 names to
+
+-- The same over IPv6, where only a peer on the link outside has ways in.
+abbrev pub HonoursSix : List TalkSix → Ways → Link → ℕ → Head → ℕ → Type 0
+HonoursSix talks w link vm h port =
+  let protocol = byte h 6 in
+  let inner = two h (port_place protocol 40 true) in
+  let what = came_key protocol (vm % 64) inner (peer h protocol 40 false) in
+  ((protocol ≢ 6) × (protocol ≢ 17)) ⊎ (asks_six h ≡ true) ⊎ (¬ NearSix link (six_of h 24)) ⊎ MarkedSix talks what (six_of h 24) port
+    ⊎ (UnmarkedSix talks what (six_of h 24) × ((Leads w port (vm % 64) inner × Single w (vm % 64) inner) ⊎ ((40000 ≤ port) × NoOnly w (vm % 64) inner)))
+
+unfoldable pub LeavesSix : Machine → Machine → Link → Ways → List TalkSix → List TalkSix → ℕ → Head → Frame → Type 0
+LeavesSix old new link ways was talks vm h r =
+  (n : Head) × (rest : ℕ) × (names : Bool) × (net : ℕ) × (host : ℕ) × (to : Six) × (hop : Six)
+    × PutsOnlyIn old new × WholeSix h rest 1514 × SixAt h 8 (record { high = net; low = host }) × (net % 65536 ≡ vm % 64)
+    × SentSix h n link.address (two n (port_place (byte h 6) 40 true)) to × SentOnlySix h n × SumsBothSix h n
+    × (Leads ways (two n (port_place (byte h 6) 40 true)) (vm % 64) (two h (port_place (byte h 6) 40 true))
+        ⊎ ((k : ℕ) × (two n (port_place (byte h 6) 40 true) ≡ 40000 + k) × OpenedSix (talk_six talks k) h (vm % 64) names to host))
+    × (to.high / 65536 ≢ net / 65536) × HopSix link to hop × CardedSix link hop (card_at new 133130)
+    × (r.at ≡ 133130) × (r.len ≡ rest + 54) × Stands new 133144 n 0 80
+    × ((x : ℕ) → 133224 ≤ x → new.share.put x ≡ old.share.put x)
+    × HonoursSix was ways link vm h (two n (port_place (byte h 6) 40 true)) × GoesSix link h names to
+
+-- Or it is ratvisor's own question for a neighbour's card, with ratvisor's own address, and nothing of a machine's.
+unfoldable pub AsksFour : Machine → Machine → ℕ → Frame → Type 0
+AsksFour old new own r =
+  (q : Head) × (mac : ℕ) × (ip : ℕ) × PutsOnlyIn old new × Arp q 1 281474976710655 mac own 0 ip × (r.at ≡ 133130) × (r.len ≡ 60)
+    × Stands new 133130 q 0 80
+
+unfoldable pub AsksSix : Machine → Machine → Frame → Type 0
+AsksSix old new r =
+  (p : Page) × (to : ℕ) × (mac : ℕ) × (from_ : Six) × (all : Six) × (ip : Six) × PutsOnlyIn old new
+    × EnvelopeSix p to mac from_ all 135 32 × Neighbour p 0 ip 1 mac × (r.at ≡ 133130) × (r.len ≡ 86) × StandsWhole new 133130 p 43
+
+abbrev pub FourGoes : Machine → Machine → Lease → Ways → List Talk → List Talk → ℕ → Head → Frame → Type 0
+FourGoes old new lease ways was talks vm h r = LeavesFour old new lease ways was talks vm h r ⊎ AsksFour old new (lease.address % 4294967296) r
+
+abbrev pub SixGoes : Machine → Machine → Link → Ways → List TalkSix → List TalkSix → ℕ → Head → Frame → Type 0
+SixGoes old new link ways was talks vm h r = LeavesSix old new link ways was talks vm h r ⊎ AsksSix old new r
+
+-- `h` is the 80 bytes of the frame after its first 14.
+abbrev pub HeadOf : Original → Head → Type 0
+HeadOf f h = (i : ℕ) → i < 80 → byte h i ≡ get_or f.bytes (14 + i) 0
+
+-- What ratvisor sends outside for itself, for no machine: where it stands in the buffer, how long it is, and all that it says.
+-- The answer to somebody outside who asked for just ratvisor's address `own`, to the card that asked (`asked` is the frame as it came);
+unfoldable pub ArpBack : Machine → ℕ → Frame → Type 0
+ArpBack m own r =
+  (asked : Head) × (q : Head) × (mac : ℕ) × (two asked 20 ≡ 1) × (four asked 38 ≡ own) × Arp q 2 (card asked 22) mac own (card asked 22) (four asked 28)
+    × (r.at ≡ 131082) × (r.len ≡ 60) × Stands m 131082 q 0 80
+
+-- `p` says that the address `ip` has the card `mac`: to the address that asked, or to all if that was none.
+abbrev pub Has : Page → ℕ → Six → Six → Type 0
+Has p mac_ ip from_ =
+  (to : ℕ) × (target : Six) × (flags : ℕ) × EnvelopeSix p to mac_ ip target 136 32 × Neighbour p flags ip 2 mac_
+    × ((target ≡ from_) ⊎ ((from_.high ≡ 0) × (target ≡ record { high = 18375249429625044992; low = 1 })))
+
+-- the same over IPv6, for the address outside or the link's own;
+unfoldable pub NdpBack : Machine → Link → Frame → Type 0
+NdpBack m link r =
+  (asked : Head) × (p : Page) × (mac_ : ℕ) × (from_ : Six) × (ip : Six) × SixAt asked 8 from_ × SixAt asked 48 ip
+    × ((ip.high ≡ 18338657682652659712) ⊎ (ip ≡ link.address)) × Has p mac_ ip from_
+    × (r.at ≡ 131082) × (r.len ≡ 86) × StandsWhole m 131082 p 43
+
+-- its question for an address of its own (DHCP);
+unfoldable pub Wishes : Machine → Lease → Frame → Type 0
+Wishes m l r =
+  (p : Page) × (mac_ : ℕ) × (own_ : ℕ) × (kind : ℕ) × ((own_ ≡ 0) ⊎ (own_ ≡ l.address % 4294967296))
+    × Envelope p 281474976710655 mac_ own_ 4456515 × Wish p mac_ own_ (l.transaction % 4294967296) kind
+    × (r.at ≡ 133130) × (r.len ≡ 342) × StandsWhole m 133130 p 171
+
+-- and its question for a router.
+unfoldable pub Seeks : Machine → Frame → Type 0
+Seeks m r =
+  (p : Page) × (mac_ : ℕ) × (from_ : Six) × EnvelopeSix p 56294136348674 mac_ from_ (record { high = 18375249429625044992; low = 2 }) 133 16
+    × (part p 31 ≡ 257) × (mac p 32 ≡ mac_) × (r.at ≡ 133130) × (r.len ≡ 70) × StandsWhole m 133130 p 35
+
+-- Or its question for a neighbour's card. There is nothing else that ratvisor sends for itself.
+abbrev pub Local : Machine → Lease → Frame → Type 0
+Local m l r = ArpBack m (l.address % 4294967296) r ⊎ NdpBack m l.six r ⊎ Wishes m l r ⊎ Seeks m r
+  ⊎ ((d : Machine) × AsksFour d m (l.address % 4294967296) r)
+
+-- ---- The switches.
+
+-- Whether a machine's bit is there; and every copy since then is of a machine that has none.
+abbrev pub closed : ℕ → ℕ → Bool
+closed mask vm = test_bit mask (vm % 64)
+
+unfoldable pub Spared : Machine → Machine → ℕ → Type 0
+Spared old new mask = (i : ℕ) → old.share.copies ≤ i → i < new.share.copies
+  → (vm : ℕ) × (closed mask vm ≡ false) × (new.share.copy i 0 ≡ old.share.at (vm % 64)) × (new.share.copy i 1 ≡ old.share.long (vm % 64))
+
+abbrev pub gate : Wires → ℕ → Gate
+gate w vm = get_or w.gates (vm % 64) (record { stage = 0; owner = 0; binding = 0 })
+
+-- The binding that the ways in to machine `vm` were made for; and that each of the first `n` ways leads to a machine whose gate is
+-- open, for the binding that its port has now, and that the way was made for.
+abbrev pub bound : Wires → ℕ → ℕ
+bound w vm = get_or w.bound (vm % 64) 0
+
+-- Way in `slot` became just the one from `port` to port `inner` of machine `vm`, whose port has the binding `binding`; no other
+-- way changed, and none is from the same port.
+abbrev pub PutBack : Wires → Ways → Ways → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+PutBack w old new slot port vm binding inner = (vm < 64) × ((wired w.graph vm).binding ≡ binding) × (bound w vm ≡ binding)
+  × (1 ≤ port) × (port < 40000) × (port ≢ 67) × (port ≢ 68) × (1 ≤ inner) × (inner < 65536)
+  × (get_or new.ways slot 0 ≡ port + inner * 65536 + vm * 4294967296)
+  × ((i : ℕ) → i ≢ slot → get_or new.ways i 0 ≡ get_or old.ways i 0)
+  × ((i : ℕ) → i < 64 → OtherPort old i port)
+
+-- What decides who hears whom: the graph, how far the way over the uplink is and for which uplink, the gates, and for which binding of
+-- its port each machine's ways in were made.
+abbrev pub Rules : Type 0
+Rules = Graph × Way × List Gate × List ℕ
+
+abbrev pub rules : Wires → Rules
+rules w = (w.graph, w.way, w.gates, w.bound)
+
+-- Machine `vm` runs with its gate open, and the gate, the port and the ways in are all for the same binding.
+abbrev pub OpenTo : Rules → ℕ → Type 0
+OpenTo r vm = let q = get_or r.2 (vm % 64) (record { stage = 0; owner = 0; binding = 0 }) in
+  (q.stage ≡ 2) × (q.binding ≡ (wired r.0 vm).binding) × (get_or r.3 (vm % 64) 0 ≡ (wired r.0 vm).binding)
+
+abbrev pub OnlyOpen : Ways → Rules → ℕ → Type 0
+OnlyOpen ways r n = (i : ℕ) → i < n → get_or ways.ways i 0 ≢ 0 → OpenTo r (get_or ways.ways i 0 / 4294967296 % 64)
+
+-- Nothing of `a` changed that says which machines are heard, for which binding their ways in are, and which address was the last.
+abbrev pub Keeps : Wires → Wires → Type 0
+Keeps a b = (b.gates ≡ a.gates) × (b.bound ≡ a.bound) × (b.outside ≡ a.outside) × (b.mask ≡ a.mask)
+
+-- The gate of machine `vm` is not shut, and it was opened for the binding that the machine's port has now.
+abbrev pub Lets : Rules → ℕ → Type 0
+Lets r vm = let q = get_or r.2 vm (record { stage = 0; owner = 0; binding = 0 }) in (q.stage ≢ 0) × (q.binding ≡ (wired r.0 vm).binding)
+
+-- What machine `vm` sent only gives it its own addresses, or finds out that one is taken: from the card that its port has, and from `own`, which is
+-- the address that is meant for it, or none.
+abbrev pub introduces : Graph → ℕ → Original → ℕ → Bool
+introduces g vm f own = configures f (eqb (wired g vm).mode 3) false (wired g vm).mac own
+
+-- A machine whose gate is only open for its own addresses (`FRESH`), as a clone's is until it said that it has them, sent no other frame than that.
+-- The address that is meant for it is the one of the segment that the frame is of, if ratvisor is the router there.
+abbrev pub Introduced : Rules → ℕ → Original → Type 0
+Introduced r vm f = (get_or r.2 vm (record { stage = 0; owner = 0; binding = 0 })).stage ≡ 1
+  → introduces r.0 vm f (assigned_in r.0 vm (entry r.0 vm).switch (vlan_at (entry r.0 vm) f) 16) ≡ true
+
+-- The way over the uplink is open, for the uplink that the graph has.
+abbrev pub Opens : Rules → Type 0
+Opens r = (r.1.stage ≡ 3) × (r.1.wanted ≡ uplink r.0)
+
+abbrev pub Through : Wires → Type 0
+Through w = Opens (rules w)
+
+-- The machines at switches that may have a way outside: the uplink is none, the way over it was never begun, so the card is NAT's; and the
+-- machine's gate is open, for all, and for the binding that its port has now.
+abbrev pub NatOnly : Ways → Rules → Type 0
+NatOnly ways r = (vm : ℕ) → vm < 64 → test_bit ways.out vm ≡ true
+  → ((uplink r.0).mode ≡ 0) × (r.1.stage ≡ 0) × Lets r vm × ((get_or r.2 vm (record { stage = 0; owner = 0; binding = 0 })).stage ≡ 2)
+
+-- What ratvisor knows of the network outside: the connections over IPv4 and over IPv6, and its own addresses there.
+abbrev pub Flows : Type 0
+Flows = List Talk × List TalkSix × Lease
+
+abbrev pub SameFlows : Flows → Flows → Type 0
+SameFlows a b = (b.0 ≡ a.0) × (b.1 ≡ a.1) × (b.2 ≡ a.2)
+
+-- A step for machine `vm` changes one connection at most, which becomes that machine's, and its own address over IPv6: those of every
+-- other machine, and ratvisor's own addresses, stay.
+abbrev pub KeptFor : Flows → Flows → ℕ → Type 0
+KeptFor a b vm = OnlyTo a.0 b.0 (vm % 64) × OnlyToSix a.1 b.1 (vm % 64) × OnlyPlace a.2.six b.2.six (vm % 64) × (b.2 ≡ record a.2 { six = b.2.six })
+
+-- All connections were ended, and ratvisor has no address outside.
+abbrev pub Ended : Flows → Type 0
+Ended a = ((n : ℕ) → n < 4096 → ((talk a.0 n).what ≡ 0) × ((talk_six a.1 n).what ≡ 0)) × (a.2.address ≡ 0)
+
+-- The way over the uplink was waiting or open, and is in doubt now: only then are the connections and the address given up.
+abbrev pub Doubted : ℕ → ℕ → Type 0
+Doubted before after = ((before ≡ 2) ⊎ (before ≡ 3)) × (after ≡ 4)
+
+-- No connection over IPv4 is left, for ratvisor had an address outside, and has another now, or another network.
+abbrev pub Moved : Wires → Lease → List Talk → Type 0
+Moved w l talks = ((n : ℕ) → n < 4096 → (talk talks n).what ≡ 0) × (w.outside ≢ 0) × ((l.address % 4294967296 ≢ w.outside) ⊎ (l.mask ≢ w.mask))
+
+-- Whether what a machine sends has a tag.
+abbrev pub had : Graph → ℕ → Bool
+had g from_ = eqb (entry g from_).mode 3
+
+-- Machine `vm` got the frame `f` that came from `from_`, and nothing else was copied: it is one that the graph says gets it,
+-- with a tag just if its port is a trunk; each of the copies shows the frame's own bytes, but for the tag; and its gate lets it in.
+abbrev pub SentOn : Machine → Machine → Rules → ℕ → Original → Bool → ℕ → Type 0
+SentOn old new r from_ f tag vm =
+  (gets r.0 from_ f vm ≡ true) × (eqb (wired r.0 vm).mode 3 ≡ tag)
+    × Between old.share new.share (old.share.at vm) (old.share.long vm) 133120 (10 + long_as f (had r.0 from_) tag) 1
+    × ((i : ℕ) → old.share.copies ≤ i → i < new.share.copies → (x : ℕ) → x < long_as f (had r.0 from_) tag
+        → new.share.seen i (133130 + x) ≡ byte_as f (had r.0 from_) tag (vlan_at (entry r.0 from_) f) x)
+    × Lets r vm
+
+-- Of the first `n` machines, each got it once or not at all.
+unfoldable pub Spread : Machine → Machine → Rules → ℕ → Original → Bool → ℕ → Type 0
+Spread old new r from_ f tag zero = Uncopied old.share new.share
+Spread old new r from_ f tag (suc n) =
+  (m : Machine) × Spread old m r from_ f tag n × CopiesOnlyIn m new
+    × (Uncopied m.share new.share ⊎ SentOn m new r from_ f tag n)
+
+-- Machine `to` got the packet `f` of machine `vm`, led on by the router from the one's segment to the other's, and nothing else was
+-- copied: both segments' gateways route, at the same switch, and each machine has the address there that the packet has for
+-- it (`LeadsOn`); its gate lets it in; and the copy shows the packet as it is led on (`LedOn`).
+abbrev pub LedTo : Machine → Machine → Rules → ℕ → Original → ℕ → Type 0
+LedTo old new r vm f to =
+  (n : Original) × (to < 64) × LeadsOn r.0 vm to (four_in f 26) (four_in f 30) × LedOn f n ((wired r.0 to).mac % 281474976710656)
+    × Between old.share new.share (old.share.at to) (old.share.long to) 133120 (10 + n.len) 1
+    × ((i : ℕ) → old.share.copies ≤ i → i < new.share.copies → (x : ℕ) → x < n.len → new.share.seen i (133130 + x) ≡ byte_as n false false 0 x)
+    × Lets r to
+
+-- What may go outside of machine `vm`'s: the card is NAT's, the machine's segment has NAT, the packet is from the address that the machine
+-- was given there, and not for any network of ratvisor's own, but for a question to ratvisor's name server.
+abbrev pub Leaves : Graph → ℕ → Original → Type 0
+Leaves g vm f = ((uplink g).mode ≡ 0) × LeadsOut g vm
+  × (four_in f 26 ≡ assigned_in g vm (wired g vm).switch (vlan_of (wired g vm) 0) 16)
+  × ((local_net g (four_in f 30) 16 ≡ false) ⊎ (two_in f 36 ≡ 53))
+
+-- What the router does with a frame of machine `vm`: no machine gets anything; or only that machine does; or the packet is led on.
+abbrev pub Routed : Machine → Machine → Rules → ℕ → Original → Type 0
+Routed old new r vm f = Uncopied old.share new.share ⊎ ForIt old new vm 133120 ⊎ ((to : ℕ) × LedTo old new r vm f to)
+
+-- What the card is given of the frame `f` of machine `vm`: at first the frame as the uplink has it, with a tag or without, is
+-- written where the card's driver takes it from; from then on only the card's own buffers are written; and the driver was asked for just
+-- these bytes, from the first to the last, as a switch's, and for the generation that the way over the uplink has (`Asked`).
+abbrev pub OnWire : Machine → Machine → Rules → ℕ → Original → Type 0
+OnWire old new r vm f =
+  let g = r.0 in
+  let has = eqb (uplink g).mode 3 in
+  (m : Machine) × PutsOnlyIn old m × PutsOnlyIn m new × PutsIn m new 4730880 131072
+    × ((x : ℕ) → x < long_as f (had g vm) has → m.share.put (133130 + x) ≡ byte_as f (had g vm) has (vlan_at (entry g vm) f) x)
+    × Asked new 133130 (long_as f (had g vm) has) 1 r.1.generation
+
+-- The card's driver was asked for nothing: no word is written, and nobody gets a copy, whatever the buffer has now.
+abbrev pub Unasked : Machine → Machine → Type 0
+Unasked old new = PutsOnlyIn old new × (new.word ≡ old.word)
+
+-- The frame `out` goes outside through NAT because machine `vm` sent `f`, just this one: `f` may leave (`Leaves`), the machine is one of
+-- those that may have a way there; and `out` is the packet whose headers `f` has, as it leaves (`LeavesFour`), or ratvisor's own
+-- question for the card of the next hop.
+abbrev pub Outward : Machine → Machine → Rules → Ways → ℕ → Original → Flows → Flows → Frame → Type 0
+Outward old new r ways vm f a b out =
+  (h : Head) × HeadOf f h × Leaves r.0 vm f × (test_bit ways.out vm ≡ true) × FourGoes old new b.2 ways a.0 b.0 vm h out
+
+-- One step of the switches: frames are only taken, none goes outside, and nothing that is known changes; or the last was taken from machine `vm`,
+-- whose gate lets it, and lets this frame of it (`Introduced`); then the router may do its part; and then the frame goes to those that get it without a tag, and to those that get it with
+-- one. No port is both. At the end the card may be given it, which no machine gets: only if the uplink is one of those that get it, and the way
+-- over it is open (`OnWire`). Or `out` goes outside through NAT, for this frame (`Outward`).
+unfoldable pub Switched : Machine → Machine → Rules → Ways → Flows → Flows → Frame → Type 0
+Switched old new r ways a b out = (OutOnly old new × SameFlows a b × (out.len ≡ 0))
+  ⊎ ((m : Machine) × (q : Machine) × (d : Machine) × (e : Machine) × (vm : ℕ) × (f : Original) × (vm < 64) × CopiesOnlyIn old m
+      × CopiesOnlyIn m q × CopiesOnlyIn q d × CopiesOnlyIn d e × CopiesOnlyIn e new × OutOnly old m × CameFrom old.share m.share vm 133120
+      × Routed m q r vm f × Spread q d r vm f false 64 × Spread d e r vm f true 64
+      × (Unasked e new ⊎ ((uplinked r.0 vm f ≡ true) × Opens r × OnWire e new r vm f))
+      × Lets r vm × Introduced r vm f × KeptFor a b vm × (out.len ≢ 0 → Outward m new r ways vm f a b out))
+
+-- The frame `out` of a step is given to the card or lost: no machine gets it, and nothing is written but the card's own buffers. If there is
+-- none, the card is given nothing. If it is given, the driver was asked for this very frame, from its first byte to its last, as NAT's.
+abbrev pub Gave : Machine → Machine → Frame → Type 0
+Gave old new out = Uncopied old.share new.share
+  × ((new ≡ old) ⊎ ((out.len ≢ 0) × PutsIn old new 4730880 131072 × Asked new out.at out.len 0 0))
+
+-- A frame from the wire: it goes to those that get it from the uplink's port, and to nobody else, and only if the way over the uplink is open.
+abbrev pub Arrived : Machine → Machine → Rules → Type 0
+Arrived old new r = Uncopied old.share new.share
+  ⊎ ((m : Machine) × (d : Machine) × (f : Original) × CopiesOnlyIn old m × CopiesOnlyIn m d × CopiesOnlyIn d new × Uncopied old.share m.share
+      × Spread m d r 64 f false 64 × Spread d new r 64 f true 64 × Opens r)
+
+-- Some such steps, after each of which the card may be given a frame, which no machine gets, and one may come from the wire. Before the first
+-- all connections may have been ended, for the uplink is in doubt; nothing else ends one of another machine than a step's own.
+unfoldable pub Rounds : ℕ → Machine → Machine → Rules → Ways → Flows → Flows → ℕ → Type 0
+Rounds before old new r ways a b zero = Uncopied old.share new.share × (SameFlows a b ⊎ (Ended b × Doubted before r.1.stage))
+Rounds before old new r ways a b (suc n) = (m : Machine) × (s : Machine) × (t : Machine) × (c : Flows) × (out : Frame) × Rounds before old m r ways a c n
+  × CopiesOnlyIn old m × CopiesOnlyIn m s × Switched m s r ways c b out × CopiesOnlyIn s t × Gave s t out × CopiesOnlyIn t new × Arrived t new r
+
+-- ---- The private networks, turn after turn.
+
+abbrev pub SameTables : Flows → Flows → Type 0
+SameTables a b = (b.0 ≡ a.0) × (b.1 ≡ a.1)
+
+-- What is done with a machine's own frame, as `Served` says it, and what goes outside for it: frames are only taken, none goes outside, and nothing
+-- that is known changes; or the last was taken from machine `vm`, which is not shut, whatever goes to a machine goes to that one, one
+-- connection at most changes and becomes its own; and `out` is the packet that it sent, as it leaves, or ratvisor's own question. The frame
+-- `f` was read once: that it may go on (`Admitted`, with the card that these ways have for this very machine), its type and its headers are of that one reading.
+abbrev pub Admitted : Ways → ℕ → ℕ → Original → Type 0
+Admitted ways vm mac f =
+  ((leb 14 f.len && leb f.len 1514 && eqb (card_in f 6) mac && not (tag_type (two_in f 12))) ≡ true)
+    × (test_bit ways.fresh (vm % 64) ≡ true → configures f false false mac (own ways vm) ≡ true)
+
+unfoldable pub Handled : Machine → Machine → Ways → Flows → Flows → Frame → Type 0
+Handled old new ways a b out = (OutOnly old new × SameFlows a b × (out.len ≡ 0))
+  ⊎ ((m : Machine) × (vm : ℕ) × (f : Original) × (h : Head) × CopiesOnlyIn old m × CopiesOnlyIn m new × OutOnly old m × CameFrom old.share m.share vm 133120
+      × ForIt m new vm 133120 × (closed ways.shut vm ≡ false) × KeptFor a b vm
+      × HeadOf f h
+      × (out.len ≢ 0 → ((two_in f 12 ≡ 2048) × FourGoes m new b.2 ways a.0 b.0 vm h out) ⊎ ((two_in f 12 ≡ 34525) × SixGoes m new b.2.six ways a.1 b.1 vm h out))
+      × Admitted ways vm (get_or ways.cards vm 0) f × (vm < 64))
+
+-- One whole step. First what came from outside is decided about (`Decided`), which is all that any machine gets of that and all that changes of
+-- the connections until then; then ratvisor may write what it sends itself, which no machine gets; then it may tell one of its network; and
+-- then either no machine's frame is looked at, no connection changes any more, and `out` is none or one that ratvisor sends for itself (`Local`); or
+-- one is, and `out` is for that. From each of these to the next only copies are added, so that which memory is which machine's stays
+-- (`CopiesOnlyIn`); and what is noted of an earlier copy, where it went and what it showed, is never changed.
+unfoldable pub Stepped : Machine → Machine → Ways → Flows → Flows → Frame → Type 0
+Stepped old new ways a b out =
+  (z : Machine) × (d : Machine) × (p : Machine) × (link : Link) × (c : Flows)
+    × CopiesOnlyIn old z × CopiesOnlyIn z d × CopiesOnlyIn d p × CopiesOnlyIn p new × Remembers old.share new.share
+    × Decided old z ways a.0 c.0 a.1 c.1 link × Uncopied z.share d.share × (Uncopied d.share p.share ⊎ ((vm : ℕ) × Told d p vm))
+    × ((Uncopied p.share new.share × SameTables c b × (out.len ≢ 0 → Local new b.2 out)) ⊎ Handled p new ways c b out)
+
+-- One turn: a whole step, or only a machine's own frame.
+abbrev pub Turned : Machine → Machine → Ways → Flows → Flows → Frame → Type 0
+Turned old new ways a b out = Stepped old new ways a b out ⊎ Handled old new ways a b out
+
+-- Some turns. Before each a frame from the card may be put into the buffer, or a machine told of its network; and after each the card may be given
+-- the turn's own frame.
+unfoldable pub Ran : Machine → Machine → Ways → Flows → Flows → ℕ → Type 0
+Ran old new ways a b zero = Uncopied old.share new.share × SameFlows a b
+Ran old new ways a b (suc n) = (m : Machine) × (p : Machine) × (q : Machine) × (c : Flows) × (out : Frame) × Ran old m ways a c n
+  × (Uncopied m.share p.share ⊎ ((vm : ℕ) × Told m p vm)) × Turned p q ways c b out × Gave q new out
+
+-- The same turns, at whose end `out` is for the firmware's card. If there are none, or the driver has had what the last one gave, it is empty; else it is
+-- just the frame of the last of these very turns, and nothing comes after that turn.
+unfoldable pub EndsWith : Machine → Machine → Ways → Flows → Flows → ℕ → Frame → Type 0
+EndsWith old new ways a b zero out = Uncopied old.share new.share × SameFlows a b × (out.len ≡ 0)
+EndsWith old new ways a b (suc n) out = (m : Machine) × (p : Machine) × (q : Machine) × (c : Flows) × (its : Frame) × Ran old m ways a c n
+  × (Uncopied m.share p.share ⊎ ((vm : ℕ) × Told m p vm)) × Turned p q ways c b its
+  × ((Gave q new its × (out.len ≡ 0)) ⊎ ((new ≡ q) × (out.at ≡ its.at) × (out.len ≡ its.len)))
+
+-- The card is NAT's: the graph has no uplink, and the way over one was never begun.
+abbrev pub IsNat : Rules → Type 0
+IsNat r = ((uplink r.0).mode ≡ 0) × (r.1.stage ≡ 0)
+
+-- The card that the graph gives machine `vm`, its first byte highest.
+abbrev pub own_card : Graph → ℕ → ℕ
+own_card g vm = cond (eqb (wired g vm).mac 0) (card_turned (card_mac vm)) (wired g vm).mac
+
+-- What the ways that a run takes say of the machines in private networks: whose card their frames must have, and of their gates: one that is not shut there has a gate that is open for the binding
+-- that its port has, and one that is not new there has one that is open for all.
+abbrev pub Gated : Ways → Rules → Type 0
+Gated ways r = (vm : ℕ) → vm < 64 → (wired r.0 vm).mode ≡ 0 → test_bit ways.shut vm ≡ false
+  → Lets r vm × (test_bit ways.fresh vm ≡ false → (get_or r.2 vm (record { stage = 0; owner = 0; binding = 0 })).stage ≡ 2)
+    × (get_or ways.cards vm 0 ≡ own_card r.0 vm)
+
+-- All of the network's work: first the switches', and then the private networks', which touch no machine that is unplugged or at
+-- a switch, but for one in a segment that leads outside, nor one whose own gate is shut (`Gated`), and change nothing that is noted of the copies
+-- before; at the end all connections over IPv4 may be ended, for ratvisor's address or mask, as the run leaves them, is another. Or it ends with a step whose
+-- frame `out` is for the firmware's card. All of it is under the same rules, and only those go outside who may (`NatOnly`).
+unfoldable pub Apart : Ways → Wires → Machine → Machine → Rules → Flows → Flows → Frame → Type 0
+Apart given was old new r a b out = (m : Machine) × (ways : Ways) × (n : ℕ) × (c : Flows) × NatOnly ways r
+  × Closes given ways × OnlyOpen ways r 64 × Rounds was.way.stage old m r ways a c n
+  × CopiesOnlyIn old m × CopiesOnlyIn m new
+  × (((last : Frame) × Switched m new r ways c b last × (last.len ≢ 0) × (out.at ≡ last.at) × (out.len ≡ last.len))
+      ⊎ (((vm : ℕ) → vm < 64 → (wired r.0 vm).mode ≢ 0 → (test_bit ways.shut vm ≡ true) ⊎ LeadsOut r.0 vm)
+          × Spared m new ways.shut × Remembers m.share new.share
+          × ((e : Flows) × (k : ℕ) × EndsWith m new ways c e k out × (out.len ≢ 0 → IsNat r)
+              × ((b.0 ≡ e.0) ⊎ Moved was b.2 b.0) × (b.1 ≡ e.1) × (b.2 ≡ e.2)) × Gated ways r))
+

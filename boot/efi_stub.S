@@ -16,6 +16,9 @@
 #include "layout.h"
 #include "image.h"
 
+/* The largest microcode file that is read: 64 MiB, four times all that Intel publishes. */
+#define UCODE_MOST      0x4000000
+
     .code64
     .section .text
 image_base:
@@ -269,6 +272,7 @@ efi_entry:
 5:  call measure_tsc
 #endif
 
+    call load_microcode
     call find_dma
 
     /* The last line before the hypervisor takes the screen, and no cursor there from now on:
@@ -378,6 +382,7 @@ enter:
     call *0x70(%rax)
 
 report:
+    call free_microcode
     mov 0x40(%rsp), %rax
     test %rax, %rax
     jnz not_started
@@ -506,6 +511,7 @@ no_memory:
     jmp done
 
 not_prepared:
+    call free_microcode
     lea text_not_prepared(%rip), %rcx
     call print
     jmp done
@@ -516,7 +522,8 @@ no_aps:
     mov 0x60(%rbx), %rax                        /* BootServices->CloseEvent(event) */
     mov %r15, %rcx
     call *0x70(%rax)
-1:  lea text_no_aps(%rip), %rcx
+1:  call free_microcode
+    lea text_no_aps(%rip), %rcx
     call print
     jmp done
 
@@ -960,13 +967,27 @@ edid_discovered_guid:                           /* EFI_EDID_DISCOVERED_PROTOCOL_
  * its root), from the first of the firmware's file systems that has them. A file that is not
  * there has no size. rbx is the system table. */
 load_files:
+    push %rdi
+    sub $0x20, %rsp
+    lea text_files(%rip), %rcx
+    call print
+    lea load_from(%rip), %rdi
+    call each_disk
+    add $0x20, %rsp
+    pop %rdi
+    ret
+#endif
+
+/* each_disk(routine in rdi): calls the routine with a device in rcx, the disk that this program came
+ * from and then each of the firmware's file systems, until it returns 1 in eax. It keeps the registers that
+ * a call of the firmware does. rbx is the system table. */
+each_disk:
     push %rsi
     push %rdi
     push %r14
     sub $0x40, %rsp
-    lea text_files(%rip), %rcx
-    call print
     movq $0, 0x28(%rsp)
+    movq $0, 0x38(%rsp)
     mov 0x60(%rbx), %rax                        /* HandleProtocol(image, &loaded image, &) */
     mov image_handle(%rip), %rcx
     lea loaded_image_guid(%rip), %rdx
@@ -976,12 +997,11 @@ load_files:
     jnz 1f
     mov 0x28(%rsp), %rcx                        /* its device */
     mov 0x18(%rcx), %rcx
-    call load_from
+    call *%rdi
     test %eax, %eax
     jnz 3f
     /* LocateHandleBuffer(ByProtocol, &file system, NULL, &count, &handles) */
 1:  movq $0, 0x30(%rsp)
-    movq $0, 0x38(%rsp)
     mov 0x60(%rbx), %rax
     mov $2, %ecx
     lea file_system_guid(%rip), %rdx
@@ -998,15 +1018,153 @@ load_files:
     mov 0x38(%rsp), %rax
     mov (%rax,%r14,8), %rcx
     inc %r14
-    call load_from
+    call *%rdi
     test %eax, %eax
     jz 2b
-3:  add $0x40, %rsp
+3:  mov 0x38(%rsp), %rcx                        /* BootServices->FreePool(handles) */
+    test %rcx, %rcx
+    jz 4f
+    mov 0x60(%rbx), %rax
+    call *0x48(%rax)
+4:  add $0x40, %rsp
     pop %r14
     pop %rdi
     pop %rsi
     ret
 
+/* load_microcode: reads EFI/ratvisor/microcode.bin, if there is such a file, into memory of its own, and
+ * tells the hypervisor where it is and how many bytes it has (rv_ucode), just as many as were read;
+ * free_microcode gives that memory back. What is in the file only the hypervisor looks at. Both keep every register but rax, rcx, rdx and
+ * r8 to r11. rbx is the system table. */
+load_microcode:
+    push %rdi
+    sub $0x20, %rsp
+    lea microcode_from(%rip), %rdi
+    call each_disk
+    add $0x20, %rsp
+    pop %rdi
+    ret
+
+/* microcode_from(device in rcx): the same from one disk. eax is 1 if the file is there, read or not, and if the
+ * disk cannot say whether it is: then no other disk's is taken in its place. */
+microcode_from:
+    push %rsi
+    push %rdi
+    sub $0x48, %rsp
+    mov 0x60(%rbx), %rax                        /* HandleProtocol(device, &file system, &) */
+    lea file_system_guid(%rip), %rdx
+    lea 0x28(%rsp), %r8
+    call *0x98(%rax)
+    test %rax, %rax
+    jnz 8f
+    mov 0x28(%rsp), %rcx                        /* OpenVolume(it, &root) */
+    lea 0x30(%rsp), %rdx
+    call *0x08(%rcx)
+    test %rax, %rax
+    jnz 8f
+    mov 0x30(%rsp), %rcx                        /* root->Open(root, &file, name, read, 0) */
+    lea 0x28(%rsp), %rdx
+    lea name_microcode(%rip), %r8
+    mov $1, %r9d
+    movq $0, 0x20(%rsp)
+    call *0x08(%rcx)
+    mov %rax, %rsi
+    mov 0x30(%rsp), %rcx                        /* root->Close(root) */
+    call *0x10(%rcx)
+    movabs $0x800000000000000e, %rax            /* EFI_NOT_FOUND */
+    cmp %rax, %rsi
+    je 8f
+    test %rsi, %rsi
+    jz 5f
+    lea text_no_open(%rip), %rcx
+    call print
+    mov $1, %eax
+    jmp 9f
+5:  mov 0x28(%rsp), %rsi                        /* the file, */
+    mov %rsi, %rcx                              /* whose size is where its end is: */
+    mov $-1, %rdx                               /* file->SetPosition(file, end) */
+    call *0x38(%rsi)
+    test %rax, %rax
+    jnz 7f
+    mov %rsi, %rcx                              /* file->GetPosition(file, &size) */
+    lea 0x38(%rsp), %rdx
+    call *0x30(%rsi)
+    test %rax, %rax
+    jnz 7f
+    mov %rsi, %rcx
+    xor %edx, %edx
+    call *0x38(%rsi)
+    test %rax, %rax
+    jnz 7f
+    mov 0x38(%rsp), %rdi
+    test %rdi, %rdi
+    jz 7f
+    cmp $UCODE_MOST, %rdi
+    ja 7f
+    mov 0x60(%rbx), %rax                        /* AllocatePages(any, EfiLoaderData, pages, &at) */
+    xor %ecx, %ecx
+    mov $2, %edx
+    lea 0xfff(%rdi), %r8
+    shr $12, %r8
+    lea 0x30(%rsp), %r9
+    call *0x28(%rax)
+    test %rax, %rax
+    jnz 7f
+    mov 0x30(%rsp), %rax
+    mov %rax, microcode_at(%rip)
+    lea 0xfff(%rdi), %rcx
+    shr $12, %rcx
+    mov %rcx, microcode_pages(%rip)
+    mov %rsi, %rcx                              /* file->Read(file, &size, at) */
+    lea 0x38(%rsp), %rdx
+    mov %rax, %r8
+    call *0x20(%rsi)
+    test %rax, %rax
+    jnz 7f
+    cmp 0x38(%rsp), %rdi
+    jne 7f
+    movabs $IMAGE_RV_UCODE, %rdx
+    mov microcode_at(%rip), %rax
+    mov %rax, 0(%rdx)
+    mov %rdi, 8(%rdx)
+    jmp 6f
+7:  lea text_microcode(%rip), %rcx              /* it is there, and no use */
+    call print
+6:  mov %rsi, %rcx                              /* file->Close(file) */
+    call *0x10(%rsi)
+    mov $1, %eax
+    jmp 9f
+8:  xor %eax, %eax
+9:  add $0x48, %rsp
+    pop %rdi
+    pop %rsi
+    ret
+
+free_microcode:
+    sub $0x28, %rsp
+    mov microcode_at(%rip), %rcx                /* BootServices->FreePages(at, pages) */
+    mov microcode_pages(%rip), %rdx
+    test %rdx, %rdx
+    jz 1f
+    movq $0, microcode_pages(%rip)
+    mov 0x60(%rbx), %rax
+    call *0x30(%rax)
+1:  add $0x28, %rsp
+    ret
+
+    .balign 8
+microcode_at:
+    .quad 0
+microcode_pages:
+    .quad 0
+name_microcode:
+    .string16 "\\EFI\\ratvisor\\microcode.bin"
+text_microcode:
+    .asciz "ratvisor: microcode.bin is there, but it is empty, too large, or cannot be read\r\n"
+text_no_open:
+    .asciz "ratvisor: whether there is a microcode.bin cannot be found out: the disk gave an error\r\n"
+
+#ifdef RV_SHELL
 /* load_from(device in rcx): the same from one disk. eax is 1 if Linux is there. */
 load_from:
     push %rsi
@@ -1811,6 +1969,8 @@ loader_path:
     .fill 1024, 1, 0
 cards:                                          /* those of a kind that ratvisor drives, at most 8 */
     .fill 16, 8, 0                              /* the handle, and where the registers are */
+card_ids:                                       /* the vendor and device of each of them */
+    .fill 8, 4, 0
 card_kinds:                                     /* their device and vendor: I220 to I226, and 82576 */
     .long 0x15f28086, 0x15f38086, 0x15f78086, 0x15f88086, 0x31008086, 0x31018086, 0x31028086
     .long 0x55028086, 0x55038086, 0x0d9f8086, 0x125b8086, 0x125c8086, 0x125d8086, 0x125e8086
@@ -1877,6 +2037,8 @@ find_card:
     add $4, %rdx
     cmp %ecx, %eax
     jne 2b
+    lea card_ids(%rip), %rcx                    /* for the one that is taken, if it is this one */
+    mov %eax, (%rcx,%r14,4)
     cmp $2, %r14d                               /* for the shell to show */
     jae 2f
     mov %r14d, %ecx
@@ -1974,6 +2136,12 @@ card_look:
     mov %rdx, 704(%rcx)
     mov (%r12), %rax
     mov %rax, nic_handle(%rip)
+    lea cards(%rip), %rax                       /* and which kind it is (hw_nic_profile) */
+    sub %rax, %r12
+    shr $4, %r12
+    lea card_ids(%rip), %rax
+    mov (%rax,%r12,4), %eax
+    mov %rax, 2336(%rcx)
 9:  add $0x40, %rsp
     pop %r15
     pop %r14
@@ -2338,14 +2506,6 @@ files_room:
     .quad 0
 volume:
     .quad 0
-loaded_image_guid:                              /* 5b1b31a1-9562-11d2-8e3f-00a0c969723b */
-    .long 0x5b1b31a1
-    .word 0x9562, 0x11d2
-    .byte 0x8e, 0x3f, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b
-file_system_guid:                               /* 964e5b22-6459-11d2-8e39-00a0c969723b */
-    .long 0x964e5b22
-    .word 0x6459, 0x11d2
-    .byte 0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b
 input_ex_guid:                                  /* dd9e7534-7762-4698-8c14-f58517a625aa */
     .long 0xdd9e7534
     .word 0x7762, 0x4698
@@ -2596,6 +2756,14 @@ text_no_aps:
     .asciz "ratvisor: the firmware did not start the other processors; booting without the hypervisor\r\n"
 
     .balign 4
+loaded_image_guid:                              /* 5b1b31a1-9562-11d2-8e3f-00a0c969723b */
+    .long 0x5b1b31a1
+    .word 0x9562, 0x11d2
+    .byte 0x8e, 0x3f, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b
+file_system_guid:                               /* 964e5b22-6459-11d2-8e39-00a0c969723b */
+    .long 0x964e5b22
+    .word 0x6459, 0x11d2
+    .byte 0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b
 mp_services_guid:                               /* EFI_MP_SERVICES_PROTOCOL_GUID */
     .long 0x3fdda605
     .word 0xa76e, 0x4f46

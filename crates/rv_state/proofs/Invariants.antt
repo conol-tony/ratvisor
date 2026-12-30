@@ -1,0 +1,129 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, suc, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+from RattleGenerated.Prelude use length, true, false, ◌≡◌
+from native.Bool use eqb
+from Rattle.rv_state.crate.given use crc_byte-given, tags_fit-given, who_check-given, who_stays-given, devices_check-given, head_check-given, head_seal-given, zeros-given, apic_fits-given, crc_more-given, crc_word-given, nothing-given, part_of-given, pat_fits-given, profile_check-given,
+    profile_same-given, segments_fit-given, state_read-given, state_write-given, vectors_fit-given, vectors_normal-given
+from Rattle.rv_state.specs use In, KeysFit, TagAlone, TagFits, device_mask, PartFits, SegmentFits, at, bit_and, crc_bits, crc_words, laid_at, part_from, pat_ok, vector_mask
+from Prim.Native.Nat use bit_xor
+
+abbrev pub state_write {𝓁} : state_write-given {𝓁, _}
+state_write = record {
+  loop-i = λ now. (now.i ≤ 1024) × ((j : ℕ) → j < now.i → at now.r.old j ≡ laid_at now.values.now j);
+}
+
+abbrev pub state_read {𝓁} : state_read-given {𝓁, _}
+state_read = record {
+  loop-i = λ now. (101 ≤ now.i) × (now.i ≤ 512) × ((j : ℕ) → 101 ≤ j → j < now.i → at now.r.now j ≡ 0);
+  loop-n = λ now. (now.n ≤ 613) × ((j : ℕ) → j < now.n → at now.values.old j ≡ at now.r.now (Rattle.rv_state.specs.place j));
+}
+
+abbrev pub profile_check {𝓁} : profile_check-given {𝓁, _}
+profile_check = record {
+  loop-i = λ now. (now.i ≤ 64) × ((j : ℕ) → j < now.i → PartFits now.p.now j);
+  loop-n = λ now. (72 + at now.p.now 7 * 3 ≤ now.n) × (now.n ≤ 512) × ((j : ℕ) → 72 + at now.p.now 7 * 3 ≤ j → j < now.n → at now.p.now j ≡ 0);
+}
+
+abbrev pub profile_same {𝓁} : profile_same-given {𝓁, _}
+profile_same = record {
+  loop-i = λ now. (now.i ≤ 512) × ((j : ℕ) → j < now.i → at now.a.now j ≡ at now.b.now j);
+}
+
+abbrev pub apic_fits {𝓁} : apic_fits-given {𝓁, _}
+apic_fits = record {
+  loop-i = λ now. (72 ≤ now.i) × (now.i ≤ 78) × ((j : ℕ) → 72 ≤ j → j < now.i → at now.r.now j < 524288);
+}
+
+abbrev pub segments_fit {𝓁} : segments_fit-given {𝓁, _}
+segments_fit = record {
+  loop-i = λ now. (now.i ≤ 8) × ((j : ℕ) → j < now.i → SegmentFits now.r.now j);
+}
+
+abbrev pub pat_fits {𝓁} : pat_fits-given {𝓁, _}
+pat_fits = record {
+  loop-left = λ now. (now.left ≤ 8) × (pat_ok now.left now.rest ≡ pat_ok 8 now.args.pat);
+}
+
+abbrev pub part_of {𝓁} : part_of-given {𝓁, _}
+part_of = record {
+  loop-left = λ now. (now.left ≤ 62) × (part_from now.p.now now.i now.left ≡ part_from now.p.now now.i 62);
+}
+
+abbrev pub vectors_normal {𝓁} : vectors_normal-given {𝓁, _}
+vectors_normal = record {
+  loop-i = λ now. (now.i ≤ 512)
+    × ((j : ℕ) → j < 512 + now.i → 512 ≤ j → eqb j 576 ≡ false
+        → at now.r.old j ≡ bit_and (at now.args.r.old j) (vector_mask now.p.now now.on (j - 512)))
+    × (64 < now.i → at now.r.old 576 ≡ now.on)
+    × ((j : ℕ) → j < 512 → at now.r.old j ≡ at now.args.r.old j)
+    × ((j : ℕ) → 512 + now.i ≤ j → at now.r.old j ≡ at now.args.r.old j);
+}
+
+abbrev pub vectors_fit {𝓁} : vectors_fit-given {𝓁, _}
+vectors_fit = record {
+  loop-i = λ now. (now.i ≤ 512) × ((j : ℕ) → j < now.i → In (at now.r.now (512 + j)) (vector_mask now.p.now now.on j));
+}
+
+abbrev pub nothing {𝓁} : nothing-given {𝓁, _}
+nothing = record {
+  loop-i = λ now. (now.from ≤ now.i) × (now.i ≤ now.to) × ((j : ℕ) → now.from ≤ j → j < now.i → at now.r.now j ≡ 0);
+}
+
+abbrev pub crc_byte {𝓁} : crc_byte-given {𝓁, _}
+crc_byte = record {
+  loop-left = λ now. (now.left ≤ 8) × (crc_bits now.left now.c ≡ crc_bits 8 now.args.b);
+}
+
+abbrev pub crc_word {𝓁} : crc_word-given {𝓁, _}
+crc_word = record {
+  loop-left = λ now. (now.left ≤ 8) × (crc_bits (8 * now.left) now.c ≡ crc_bits 64 (bit_xor now.args.crc now.word));
+}
+
+abbrev pub crc_more {𝓁} : crc_more-given {𝓁, _}
+crc_more = record {
+  loop-i = λ now. (now.i ≤ 256) × ((j : ℕ) → j < now.i → at now.table j ≡ crc_bits 8 j);
+  loop-word = λ now. crc_words now.word-iterator now.c ≡ crc_words now.words.now now.args.crc;
+}
+
+abbrev pub head_check {𝓁} : head_check-given {𝓁, _}
+head_check = record {
+  loop-i = λ now. (28 ≤ now.i) × (now.i ≤ 512) × ((j : ℕ) → 28 ≤ j → j < now.i → at now.h.now j ≡ 0);
+}
+
+abbrev pub head_seal {𝓁} : head_seal-given {𝓁, _}
+head_seal = record {
+  loop-i = λ now. (28 ≤ now.i) × (now.i ≤ 512) × ((j : ℕ) → 28 ≤ j → j < now.i → at now.h.old j ≡ 0)
+    × ((j : ℕ) → 3 ≤ j → j < 20 → at now.h.old j ≡ at now.args.h.old j) × ((j : ℕ) → 23 ≤ j → j < 28 → at now.h.old j ≡ at now.args.h.old j)
+    × (at now.h.old 0 ≡ 3559379042420618866) × (at now.h.old 1 ≡ 1) × (at now.h.old 2 ≡ 0) × (at now.h.old 20 ≡ 524288) × (at now.h.old 21 ≡ 516096)
+    × (at now.h.old 22 ≡ at now.args.h.old 12 % 65536 * 1048576);
+}
+
+abbrev pub devices_check {𝓁} : devices_check-given {𝓁, _}
+devices_check = record {
+  loop-i = λ now. (2 ≤ now.i) × (now.i ≤ 64) × ((j : ℕ) → 2 ≤ j → j < now.i → j < 8 → at now.d.now j < 65536)
+    × ((j : ℕ) → 8 ≤ j → j < now.i → at now.d.now j ≡ 0);
+  loop-n = λ now. (now.n ≤ 64) × ((j : ℕ) → j < now.n → In (at now.d.now (64 + j)) (device_mask j));
+  loop-k = λ now. (now.k ≤ 4096) × ((j : ℕ) → j < now.k → KeysFit (at now.d.now 1) j (at now.d.now (128 + j)));
+}
+
+abbrev pub zeros {𝓁} : zeros-given {𝓁, _}
+zeros = record {
+  loop-i = λ now. (now.i ≤ length now.words.now) × ((j : ℕ) → j < now.i → at now.words.now j ≡ 0);
+}
+
+abbrev pub tags_fit {𝓁} : tags_fit-given {𝓁, _}
+tags_fit = record {
+  loop-i = λ now. (now.i ≤ 8) × ((k : ℕ) → k < now.i → TagFits now.w.now k) × ((k j : ℕ) → k < now.i → j < k → TagAlone now.w.now k j);
+  loop-j = λ now. (now.j ≤ now.i) × ((k : ℕ) → k < now.j → TagAlone now.w.now now.i k);
+}
+
+abbrev pub who_check {𝓁} : who_check-given {𝓁, _}
+who_check = record {
+  loop-i = λ now. (24 ≤ now.i) × (now.i ≤ 512) × ((j : ℕ) → 24 ≤ j → j < now.i → at now.w.now j ≡ 0);
+}
+
+abbrev pub who_stays {𝓁} : who_stays-given {𝓁, _}
+who_stays = record {
+  loop-i = λ now. (now.i ≤ 11) × ((j : ℕ) → j < now.i → at now.was.now j ≡ at now.here.now j);
+}

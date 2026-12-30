@@ -1,8 +1,9 @@
 /* ratvisor's assembly layer: everything the hypervisor does that Rattle cannot say.
  *
- * It has five parts. `rv_prepare` is where the UEFI stub, on the bootstrap processor, sets up what
+ * It has six parts. `rv_prepare` is where the UEFI stub, on the bootstrap processor, sets up what
  * all the processors share; then `rv_entry` is where it enters the image on each processor. Each
- * records the state of the firmware on its processor, which becomes that processor's guest. The
+ * records the state of the firmware on its processor, which becomes that processor's guest.
+ * `microcode` has each load its microcode update, if there is one, before the Rattle code starts. The
  * `hw_*` routines are the hardware primitives that the Rattle code imports: each is a privileged
  * instruction or two behind the C calling convention. The host's own tables (paging, segments,
  * interrupts) are data here. The last part is what the Rattle runtime expects of the "libc" it is
@@ -75,6 +76,13 @@
 #define D_INDEX         (CPU_DATA + 0x2b0)      /* the processor's number, from the stub */
 #define D_HOST_RSP      (CPU_DATA + 0x2b8)      /* the host's stack pointer last written to the VMCS */
 #define D_LAYOUT        (CPU_DATA + 0x2c0)      /* `Layout`: 11 quads */
+
+#define D_UCODE         (CPU_DATA + 0x320)      /* `Seen` in rv_microcode, as it was at the start: 6 longs */
+#define D_UCODE_NOW     (CPU_DATA + 0x338)      /* the same, now */
+#define D_UCODE_FOUND   (CPU_DATA + 0x350)      /* `Found` there: 4 longs */
+#define SEEN_SIGNATURE  12
+#define SEEN_PLATFORM   16
+#define SEEN_REVISION   20
 
 /* In a task segment: the two stacks of the interrupt table, and where its I/O map would be. */
 #define TSS_IST1        0x24
@@ -451,6 +459,8 @@ rv_entry:
     mov 8(%rax), %rdx
     mov %rdx, 80(%rcx)
 
+    call microcode                              /* before the Rattle code reads anything of the processor */
+
     /* rv_main(hw, layout, launch, regs). The token has no size; any address will do. */
     mov %r12, %rdi
     lea D_LAYOUT(%r12), %rsi
@@ -491,6 +501,8 @@ back_to_firmware:
 /* A refusal before any Rattle code ran: the others are told, so that none of them starts. */
 refused_early:
     mov %eax, %r13d
+    movabs $ucode_turn, %rdx                    /* nor do they wait for this one's microcode */
+    movl $-1, (%rdx)
     xor %edi, %edi
     mov D_INDEX(%r12), %rsi
     call agree
@@ -631,6 +643,182 @@ agree:
     sete %al
     movzbl %al, %eax
     ret
+
+/* ------------------------------------------------------------------------------------------------
+ * The processors' microcode, before rv_main, so that everything that the Rattle code reads of a processor
+ * is of its new one. (What rv_entry asked before, whether it has XSAVE, AVX2 and the like and how much room its
+ * registers need, was of the old one.) The Rattle code (rv_microcode) says which update of the file it is to load, and what
+ * is said of it; this reads the MSRs and writes them. Intel's SDM (Vol. 3A, "Microcode Update
+ * Facilities") asks that no two processors of a core load one at the same time, and while one loads,
+ * the others had better do nothing: so all of them come together first, as many as the stub counted,
+ * and each then has its turn, by its number, while the others wait here. When all have had one, each has a
+ * second, in which it only reads its revision: a later turn of its core's other processor may have changed
+ * it. What is said at the end is of these. The turn is 0 until all have come, and -1 if one does not come in time, or refuses
+ * to start: then none loads anything. Without a file nobody waits. Once all have come, nobody waits with a limit:
+ * a processor that never comes back from its load stops the start here.
+ *
+ * microcode: r12 is the processor's block, and rsp is aligned but for the return address. Changes
+ * what a call may. It is kept behind the tables (hv.ld), where there is room: like all of the image it
+ * runs from there.
+ * ---------------------------------------------------------------------------------------------- */
+    .section .microcode, "awx"
+microcode:
+    push %rbx
+    push %rbp
+    push %r13
+    lea D_UCODE(%r12), %rdi
+    call see_microcode
+    movabs $ucode_turn, %rbx
+    movabs $rv_ucode, %r13                      /* the file's address, and how many bytes it has */
+    mov D_INDEX(%r12), %ebp
+    inc %ebp                                    /* this processor's turn */
+    cmpq $0, 8(%r13)
+    je 6f
+    lock incl 4(%rbx)                           /* here */
+    movabs $bsp_index, %rax
+    mov (%rax), %eax
+    inc %eax
+    cmp %eax, %ebp
+    jne 3f
+    rdtsc                                       /* the bootstrap processor waits for all of them, */
+    shl $32, %rdx                               /* as long as `agree` does */
+    lea (%rax,%rdx), %rcx
+    movabs $cpu_count, %r8
+1:  mov (%r8), %eax
+    cmp %eax, 4(%rbx)
+    je 2f
+    cmpl $0, (%rbx)
+    js 6f
+    pause
+    rdtsc
+    shl $32, %rdx
+    or %rdx, %rax
+    sub %rcx, %rax
+    movabs $AGREE_TICKS, %rdx
+    cmp %rdx, %rax
+    jb 1b
+    movl $-1, (%rbx)
+    jmp 6f
+2:  movl $1, (%rbx)
+3:  mov (%rbx), %eax
+    test %eax, %eax
+    js 6f
+    cmp %ebp, %eax
+    je 4f
+    pause
+    jmp 3b
+4:  lea D_UCODE_NOW(%r12), %rdi                 /* its core's other processor may have loaded it */
+    call see_microcode
+    mov 0(%r13), %rdi                           /* rv_microcode_choose(file, its whole longs, */
+    mov 8(%r13), %rdx                           /* its bytes, seen, found) */
+    mov %rdx, %rsi
+    shr $2, %rsi
+    lea D_UCODE_NOW(%r12), %rcx
+    lea D_UCODE_FOUND(%r12), %r8
+    call rv_microcode_choose
+    test %rax, %rax
+    jz 5f
+    add 0(%r13), %rax                           /* where the update's data are */
+    mov %rax, %rdx
+    shr $32, %rdx
+    mov $0x79, %ecx                             /* IA32_BIOS_UPDT_TRIG */
+    wrmsr
+    lea D_UCODE_NOW(%r12), %rdi
+    call see_microcode
+    mov (D_UCODE_NOW + SEEN_REVISION)(%r12), %eax
+    cmp D_UCODE_FOUND(%r12), %eax               /* the revision that was loaded */
+    je 5f
+    movabs $ucode_refused, %rcx
+    lock incl (%rcx)
+5:  lock incl (%rbx)                            /* the next one's turn */
+    movabs $cpu_count, %rcx
+    mov (%rcx), %ecx
+    lea (%rcx,%rbp), %edx                       /* this processor's second turn */
+9:  cmp %edx, (%rbx)
+    je 10f
+    pause
+    jmp 9b
+10: lea D_UCODE_NOW(%r12), %rdi
+    call see_microcode
+    mov (D_UCODE_NOW + SEEN_REVISION)(%r12), %eax
+    movabs $ucode_revisions, %rcx
+    mov %eax, -4(%rcx,%rbp,4)
+    lock incl (%rbx)
+    movabs $cpu_count, %rcx
+    mov (%rcx), %ecx
+    add %ecx, %ecx
+7:  cmp %ecx, (%rbx)
+    jg 6f
+    pause
+    jmp 7b
+6:  movabs $bsp_index, %rax                     /* the bootstrap processor says what came of it: */
+    mov (%rax), %eax
+    inc %eax
+    cmp %eax, %ebp
+    jne 8f
+    mov %r12, %rdi                              /* rv_microcode_report(hw, longs, came, seen, found, */
+    mov 8(%r13), %rsi                           /* now, revisions, processors, refused) */
+    xor %edx, %edx
+    cmpl $0, (%rbx)
+    setg %dl
+    lea D_UCODE(%r12), %rcx
+    lea D_UCODE_FOUND(%r12), %r8
+    mov (D_UCODE_NOW + SEEN_REVISION)(%r12), %r9d
+    push %rax                                   /* for a multiple of 16 */
+    movabs $ucode_refused, %rax
+    push (%rax)
+    movabs $cpu_count, %rax
+    push (%rax)
+    movabs $ucode_revisions, %rax
+    push %rax
+    call rv_microcode_report
+    add $32, %rsp
+8:  pop %r13
+    pop %rbp
+    pop %rbx
+    ret
+
+/* see_microcode: what this processor is, to the `Seen` at rdi. MSRs 0x17, 0x8b and 0x79 as they are
+ * used here are Intel's: another vendor's processor may fault, so there they are left alone, and the
+ * platform and the revision are 0. Changes rax, rcx, rdx, r8. */
+see_microcode:
+    push %rbx
+    xor %eax, %eax
+    xor %ecx, %ecx
+    cpuid
+    mov %ebx, 0(%rdi)
+    mov %edx, 4(%rdi)
+    mov %ecx, 8(%rdi)
+    mov %edx, %r8d
+    movq $0, SEEN_PLATFORM(%rdi)
+    xor $0x756e6547, %ebx                       /* "GenuineIntel" */
+    xor $0x49656e69, %r8d
+    or %r8d, %ebx
+    xor $0x6c65746e, %ecx
+    or %ecx, %ebx
+    mov %ebx, %r8d
+    jnz 1f
+    mov $0x8b, %ecx                             /* IA32_BIOS_SIGN_ID: 0, then CPUID leaf 1 puts */
+    xor %eax, %eax                              /* the revision into its upper half */
+    xor %edx, %edx
+    wrmsr
+1:  mov $1, %eax
+    xor %ecx, %ecx
+    cpuid
+    mov %eax, SEEN_SIGNATURE(%rdi)
+    test %r8d, %r8d
+    jnz 2f
+    mov $0x8b, %ecx
+    rdmsr
+    mov %edx, SEEN_REVISION(%rdi)
+    mov $0x17, %ecx                             /* IA32_PLATFORM_ID, bits 50 to 52 */
+    rdmsr
+    shr $18, %edx
+    and $7, %edx
+    mov %edx, SEEN_PLATFORM(%rdi)
+2:  pop %rbx
+    ret
+    .text
 
 /* ------------------------------------------------------------------------------------------------
  * Stopping the machine. The first processor to stop says why and, where the processors agreed to
@@ -1561,8 +1749,8 @@ hw_vm_long:
 
 /* hw_slot_save(hw, slot), hw_slot_load(hw, slot). The words from 100 on: XCR0 in the host, CR2, DR0
  * to DR3, DR6, STAR, LSTAR, CSTAR, SFMASK, KERNEL_GS_BASE, TSC_AUX and IA32_SPEC_CTRL. */
-slot_start:                                     /* r8 the block, r9 the slot, r10 its words, and */
-    mov %rsp, %r8                               /* ecx the size of the vector state, at most 4096 */
+slot_start:                                     /* r8 the block, r9 the slot, r10 its words, ecx the size of */
+    mov %rsp, %r8                               /* the vector state, at most 4096, and edx:eax its components */
     and $~(RV_CPU_BLOCK - 1), %r8
     imul $CPU_SLOT_SIZE, %rsi, %rsi
     lea CPU_SLOTS(%r8,%rsi), %r9
@@ -1576,10 +1764,10 @@ slot_start:                                     /* r8 the block, r9 the slot, r1
     xor %ecx, %ecx
     cpuid
     pop %rbx
-    mov $4096, %eax
-    cmp %eax, %ecx
-    cmova %eax, %ecx
-    ret
+    cmp $4096, %ecx
+    jbe 1f
+    mov $4096, %ecx
+1:  ret
     .macro save_msr index, at
     mov $\index, %ecx
     rdmsr
@@ -1627,12 +1815,11 @@ hw_slot_load:
     mov %r9, %rsi
     lea CPU_XSAVE(%r8), %rdi
     rep movsb
-    mov (%r10), %rax                            /* XRSTOR takes only what is on */
+    xor %ecx, %ecx                              /* every component on, as after hw_fresh: XRSTOR gives those that */
+    xsetbv                                      /* this guest has off their first value, so that it finds nothing */
+    shl $32, %rdx                               /* of another's there, should it put them on */
+    or %rdx, %rax
     mov %rax, D_XCR0(%r8)
-    mov %rax, %rdx
-    shr $32, %rdx
-    xor %ecx, %ecx
-    xsetbv
     mov 8(%r10), %rax
     mov %rax, %cr2
     mov 16(%r10), %rax
@@ -1655,6 +1842,62 @@ hw_slot_load:
     jnc 1f
     load_msr 0x48, 104
 1:  ret
+/* hw_slot_out(hw, slot, words), hw_slot_in(hw, config, slot, on, words): the slot's own words but XCR0, which are 13
+ * from 108 on, and the 4096 bytes of vector state, of which what the processor does not have is zeros. */
+    .globl hw_slot_out, hw_slot_in, hw_vm_window
+hw_slot_out:
+    push %rdx
+    call slot_start
+    pop %rdx
+    lea 8(%r10), %rsi
+    mov %rdx, %rdi
+    mov %ecx, %r8d
+    mov $13, %ecx
+    rep movsq
+    bt $26, %r11d                               /* no IA32_SPEC_CTRL: nothing was ever kept there */
+    jc 1f
+    movq $0, 96(%rdx)
+1:  mov %r9, %rsi
+    lea 7(%r8), %ecx
+    shr $3, %ecx
+    mov $512, %edx
+    sub %ecx, %edx
+    rep movsq
+    mov %edx, %ecx
+    xor %eax, %eax
+    rep stosq
+    ret
+hw_slot_in:
+    push %rcx
+    push %r8
+    mov %rdx, %rsi
+    call slot_start
+    pop %rsi
+    pop %rax
+    or $7, %rax                                 /* the host's: the guest's, and what the host needs */
+    mov %rax, (%r10)
+    lea 8(%r10), %rdi
+    mov $13, %ecx
+    rep movsq
+    mov %r9, %rdi
+    mov $512, %ecx
+    rep movsq
+    ret
+/* hw_vm_window(hw, layout, vm, base, size, at, words, len, to_vm) */
+hw_vm_window:
+    lea (%rcx,%r9), %rax                        /* in the machine */
+    mov 8(%rsp), %rdx                           /* ratvisor's */
+    mov 16(%rsp), %rcx
+    cmpb $0, 24(%rsp)
+    je 1f
+    mov %rdx, %rsi
+    mov %rax, %rdi
+    rep movsq
+    ret
+1:  mov %rax, %rsi
+    mov %rdx, %rdi
+    rep movsq
+    ret
 hw_word_get:
     movabs $shared_words, %rax
     mov (%rax,%rsi,8), %rax
@@ -2102,6 +2345,15 @@ hw_nic_there:
     cmpq $0, (%rax)
     setne %al
     ret
+    .globl hw_nic_profile
+hw_nic_profile:                                 /* hw_nic_profile(hw): 0 without such a card */
+    xor %eax, %eax
+    movabs $rv_nic, %rcx
+    cmpq $0, (%rcx)
+    je 1f
+    movabs $rv_nic_kind, %rcx
+    mov (%rcx), %eax
+1:  ret
 hw_nic_get:
     movabs $rv_nic, %rax
     mov (%rax), %rax
@@ -2785,6 +3037,16 @@ serial_held:
     .long 0
 stopping:
     .long 0
+    .balign 8
+ucode_turn:                                     /* of `microcode`: whose turn it is, and how many came */
+    .long 0, 0
+ucode_refused:                                  /* how many loads left another revision than the update's */
+    .quad 0
+/* The microcode file, which the stub writes in the copy before rv_prepare: its address and how many
+ * bytes it has, 0 if there is none. */
+    .globl rv_ucode
+rv_ucode:
+    .quad 0, 0
 /* The screen, which the stub writes in the copy before rv_prepare: the frame buffer, its bytes a
  * row, its pixels a row and its rows; 0 where it found no screen (map_screen, hw_screen_width). */
     .balign 8
@@ -2829,6 +3091,13 @@ rv_cards:
 rv_area:
     .quad 0, 0, 0, 0
     .quad 0                                     /* and on USB, by which ports it is (hw_area_ports) */
+/* The vendor and device of the network card that rv_nic is of, as PCI's first four bytes (hw_nic_profile). The stub
+ * writes it where it is from rv_files on. */
+rv_nic_kind:
+    .quad 0
+    .if rv_nic_kind - rv_files - 2336
+    .error "rv_nic_kind is not where the stub writes it"
+    .endif
 /* Of line_*: whether line_new was called, and what the drives have (above). */
 line_given:
     .quad 0
@@ -2878,7 +3147,8 @@ screen_text:                                    /* 768 lines of 240 bytes */
     .fill 768 * 240, 1, 0
     .balign 8
 shared_words:
-    .fill 100680, 8, 0
+    .fill 121224, 8, 0                          /* rv_hw bounds each access by this number; from
+                                                   100680 on: docs/INTERFACES.md, "Shared words" */
 given_words:                                    /* 16 for each of 512 processors, and so the next */
     .fill 8192, 8, 0
 taken_words:
@@ -2887,5 +3157,7 @@ vm_ranges:                                      /* where each of 64 machines is,
     .fill 128, 8, 0
 ring_counts:
     .fill 128, 8, 0
+ucode_revisions:                                /* each processor's, after the last turn of all */
+    .fill RV_MAX_CPUS, 4, 0
 
     .section .note.GNU-stack, "", @progbits

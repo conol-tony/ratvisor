@@ -3,7 +3,7 @@
 **A formally verified, minimal hypervisor that boots in a second, written in
 [Rattle](https://github.com/anthropics/rattle).**
 
-"Formally verified" means here that all sixteen Rattle crates are proved to meet their contracts. The
+"Formally verified" means here that all nineteen Rattle crates are proved to meet their contracts. The
 assembly layer, the final binary and the isolation of untrusted machines from end to end are not
 proved ([what verified means here](#what-verified-means)).
 
@@ -49,6 +49,8 @@ as the guest, not about the machines that the shell makes.
 
 - up to 64 virtual machines, each with 1 to 64 virtual processors and its own memory, disk and
   network (NAT, IPv4 and IPv6, with forwarded ports);
+- [virtual switches](#switches-vlans-routing-and-bridging) with VLANs, access and trunk ports, routing and NAT between and
+  out of them, and, on one kind of card so far, a bridge to the network outside;
 - disks that are volumes on an NVMe drive or a USB disk, so that a machine is cloned at once, without copying its disk;
 - a shell on the screen and the serial port, with a console for each machine;
 - its own drivers for NVMe drives, USB disks and keyboards, and Intel I220 to I226 network cards;
@@ -63,9 +65,9 @@ without a disk came to its login 2.2 to 2.7 s after `vm start`. None of that cou
 <a id="what-verified-means"></a>
 **What "verified" means here**
 
-- **Proved code.** The Rattle code (sixteen crates, about 22,900 lines) is proved to meet its
-  contracts, as partial correctness. The proofs assume the contracts of 165 primitives written in
-  assembly. The assembly layer (about 5,550 lines with the UEFI stub) is trusted, and no step
+- **Proved code.** The Rattle code (nineteen crates, about 41,300 lines) is proved to meet its
+  contracts, as partial correctness. The proofs assume the contracts of 169 primitives written in
+  assembly. The assembly layer (about 6,000 lines with the UEFI stub) is trusted, and no step
   checks the linked binary against the proofs.
 - **The x86 model.** Part of what the contracts mean for the processor is proved against the x86
   model in the Rattle repository, under stated hypotheses. The proofs cover:
@@ -322,10 +324,11 @@ until another Ctrl-L does. The commands:
 | `net list` | lists the forwarded ports, and the address outside |
 | `net forward PORT VM VMPORT` | leads TCP and UDP connections to ratvisor's `PORT` (1 to 39999, but not 67 or 68) to the machine's `VMPORT`; up to 64 ports |
 | `net unforward PORT` | ends that |
+| `net` ... | switches, VLANs, gateways and the uplink ([below](#switches-vlans-routing-and-bridging)) |
 | `system usb` | lists what is on the USB controller, if ratvisor drives it |
 | `system boot` | stops every machine as `vm stop` does, closes the shell for good, gives the machines' memory back and boots the next disk as the one guest, as `ratvisor.efi` does |
 | `system reboot` | resets the machine |
-| `system report` | prints a fixed-order summary of processors, VM memory, machines, volume area and store, USB, network, and port forwards without changing shell state, machines, forwards or volumes |
+| `system report` | prints a fixed-order summary of processors, VM memory, machines, volume area and store, USB, network, switches, and port forwards without changing shell state, machines, forwards or volumes |
 
 Machines and volumes use the same name syntax: 1 to 15 bytes of `[a-z][a-z0-9-]*` (starting with a lowercase letter), in separate namespaces. Anywhere an existing machine (`VM`) or volume (`VOL`) is named, its decimal number is also accepted; new names (`NAME`, `NEW`) are mandatory and reject numbers. Machine names live in shell memory only and are forgotten on reboot; there is no rename in 0.1.0.
 
@@ -373,11 +376,11 @@ partition**:
 What a machine writes is there again when it starts the next time. `vm stop` is a power cut, so shut
 the system down first.
 
-**Network.** Machine *N* is 10.213.*N*.2, and ratvisor, at 10.213.*N*.1, is its DHCP server, its
+**Network.** Unless it is [plugged into a switch](#switches-vlans-routing-and-bridging), machine *N* is 10.213.*N*.2, and ratvisor, at 10.213.*N*.1, is its DHCP server, its
 router and its name server (`crates/rv_net`). The machines share one address outside, which
 ratvisor gets by DHCP on the first network card that the firmware has a driver for (its network
 support has to be on in the firmware's settings) or that ratvisor drives. No machine can reach
-another. TCP, UDP and ping work.
+another, unless both are at a switch. TCP, UDP and ping work.
 
 By IPv6 it is the same: where a router outside advertises a network, ratvisor makes one address in
 it, and the machines share that (NAT again, so that none is open to the world). Each has a private
@@ -389,8 +392,8 @@ Connections from outside reach a machine only at the ports that `net forward` gi
 `net forward 2200 web 22`, for example, `ssh -p 2200 ubuntu@ADDRESS` logs in to machine `web`, if its system
 runs an SSH server, as the cloud image does. **Change the password `ubuntu` first** (`passwd`):
 everyone on the network can try it. By IPv6 a forwarded port answers only the network that ratvisor is
-in, since the address could be reached from all the internet. The forwarded ports are forgotten when ratvisor ends, and a
-machine's when it is deleted.
+in, since the address could be reached from all the internet. The forwarded ports are kept if the volumes' area has an inventory, and
+forgotten when ratvisor ends if not; a machine's are forgotten when it is deleted, unplugged, or plugged in elsewhere.
 
 **How it runs.** The firmware's bootstrap processor keeps the shell. The other processors run the
 machines (`crates/rv_vm`), up to 16 virtual processors on each, so there may be more virtual
@@ -824,6 +827,110 @@ To try it, with `vmlinuz` and `initrd` in `RUN_DIR/esp/EFI/ratvisor/`:
 `EFI=ratvisor-shell.efi MEM=8192 SMP=4 tools/run-qemu.sh RUN_DIR --socket`, and connect a terminal
 to `RUN_DIR/serial.sock`.
 
+### Switches, VLANs, routing and bridging
+
+**A machine's port.** Each machine has one network card, and what that is plugged into is its port:
+
+| Port | Command | What the machine has |
+|---|---|---|
+| private | `net private VM` | the network of its own that is described [above](#the-shell-and-its-virtual-machines): NAT, and no other machine. Every new machine has this one |
+| access | `net plug VM SW [VID]` | one VLAN of a switch, without tags. Without `VID` it is VLAN 1 |
+| trunk | `net trunk VM SW VIDS` | up to eight VLANs of a switch, each frame with its 802.1Q tag; `VIDS` is a list such as `10,20`, without spaces |
+| unplugged | `net unplug VM` | a card whose cable is out |
+
+A switch has a name and exists until it is deleted; a VLAN is there as soon as something is in it. What is at the same switch *and* in the
+same VLAN has each other, and nothing else does: VLAN 10 of one switch is not VLAN 10 of another. The switch does not learn. It knows each
+machine's card address, gives a frame to the one machine that it is for or to all others in the VLAN, once, and drops what is for nobody.
+
+**The commands.** `SW` is a switch's name (1 to 15 bytes `[a-z][a-z0-9-]*`), `VID` a number from 1 to 4094.
+
+| Command | What it does |
+|---|---|
+| `net switches` | lists the switches, their gateways, and the uplink |
+| `net ports` | for each machine its port, whether its cable is in, its card's address, the IPv4 address that ratvisor gives it, whether its port is open, and how many frames were dropped from it (against the rules) and to it (no room) |
+| `net switch SW`, `net unswitch SW` | makes a switch, or deletes one that nothing uses |
+| `net plug`, `net trunk`, `net private` | set a stopped machine's port, as above |
+| `net unplug VM` | takes the cable out, at once and also while the machine runs. Its port, and the forwards that lead to it, are forgotten |
+| `net gateway SW VID CIDR MODE` | has ratvisor be the router of a VLAN: `CIDR` is `A.B.C.1/24` from 10/8 (but not 10.213/16), 172.16/12 or 192.168/16, `MODE` is `local`, `route`, `nat` or `both` |
+| `net ungateway SW VID` | ends that |
+| `net uplink SW access VID` | puts the network card on that VLAN, without tags |
+| `net uplink SW trunk VIDS` | puts it on up to eight VLANs, with tags |
+| `net unuplink` | gives the card back to NAT |
+
+A change that is refused changes nothing, and the shell says why. If there is an area for volumes with an inventory (`stor format`, or `stor upgrade` for one of 0.1), all of
+this is kept there with the machines, and is as it was after a restart; the change is done once the drive has it. Otherwise it is
+gone when ratvisor ends, and each command says `volatile, inventory not saved`. Connections and leases are never kept.
+
+**Routing, NAT and forwards.** In a VLAN with a gateway ratvisor answers ARP and ping, and is the DHCP server: machine *N* always gets `A.B.C.`(*N* + 2), with an MTU of 1480.
+
+| Mode | The machines there reach, besides each other |
+|---|---|
+| `local` | the gateway only; they get no default route |
+| `route` | the machines in the other VLANs *of the same switch* whose gateway is `route` or `both` |
+| `nat` | the network outside, from ratvisor's address there, as a private machine does; and ratvisor as name server |
+| `both` | both of these |
+
+A machine may only send from the address that it was given. What is for a network of ratvisor's that it may not reach is dropped, and never goes outside. `net forward PORT VM VMPORT` works for private
+machines and for those in a VLAN whose gateway is `nat` or `both`. For example, `web` and `app` in one VLAN, and `db` in another, which
+they reach and which has no way outside:
+
+    net switch lab
+    net plug web lab 10
+    net plug app lab 10
+    net plug db lab 20
+    net gateway lab 10 10.40.10.1/24 both
+    net gateway lab 20 10.40.20.1/24 route
+    vm start web
+    vm start app
+    vm start db
+    net forward 2200 web 22
+
+**Bridging.** With an uplink the VLANs of one switch go on outside, on the card's cable: machines have the addresses that the network there
+gives them, and are seen there with their own card addresses. In this example `web` is in VLAN 10, `db` in 10 and 20, and the cable carries both with
+their tags, to a port of a real switch that is set up as a trunk:
+
+    net switch edge
+    net plug web edge 10
+    net trunk db edge 10,20
+    net uplink edge trunk 10,20
+
+- **The card is the switch's alone then.** There is no NAT beside it: private machines still have ratvisor, but no way outside, and there are no
+  forwards. So `net uplink` is refused while a gateway is `nat` or `both`, or a port is forwarded; and it and `net unuplink` while any machine runs or is suspended.
+- **Only an Intel 82576 can bridge**, one that ratvisor drives itself. In practice that is QEMU's `igb`, where this was tested. On the I220 to I226, and on
+  cards that the firmware drives, the answer is `bridge requires a supported direct NIC`, and NAT goes on.
+- It needs an area with an inventory. The uplink is for the very card that it was made with, by its address and its kind; with another one it stays `unavailable`, and NAT does not take its place.
+- `net status` says whether it is `open`, waits for a link, or is `unavailable`, and why, and how many frames were refused from the wire or lost on the way to it; these two
+  count from ratvisor's start on, whichever uplink there was. Of the card it says who drives it, its role as it is set and as it is now (`NAT`, `bridge, access` or `bridge, trunk`; or `stopped` by ratvisor itself, `not used` as the uplink is for another card, or
+  `failed`: it did not start, or does not run any more), its device and vendor, and whether it has a link. `system report` has the same. If the link goes, the card stops, or the drive does not say what it has, nothing goes through in either direction until ratvisor has looked at the drive and the card again. It does that by itself.
+- A VLAN with a trunk or the uplink in it can have no gateway of ratvisor's, and the other way round. Addresses there are for the network, or the machines, to give.
+
+**What is kept apart, and what is not.**
+
+- **A VLAN is one domain of trust.** ratvisor checks that a machine sends from its own card address, only in its own VLANs, and with the right
+  tag. It does not check what machines in one VLAN tell each other: there is no DHCP snooping, no ARP inspection and no RA guard, so a machine
+  there can pretend to have another's IP address, to be a DHCP server, or to be an IPv6 router. That does not get it through ratvisor's
+  router. A machine whose trunk has several VLANs can pass on what it likes between them.
+- **There is no spanning tree.** A bridge makes a loop if the VLANs also meet elsewhere, for example by a machine that bridges two of them and a cable that does so too. Nothing here
+  notices. Frames for bridges themselves (01:80:c2:00:00:00 to :0f) are dropped, so a real switch does not see that ratvisor is one either.
+- **Machine *N*'s card has the same address on every ratvisor**, 02:72:61:74:76:30 and *N* more. So two of them must not be bridged into the same
+  VLAN, unless the machines there have different numbers. What comes from the wire with the address of one of its own machines is dropped.
+- IPv6 passes between the machines of a VLAN and over the uplink as any other frame. ratvisor itself has IPv4 only on switches: no IPv6 gateway, routing or NAT there. Private machines have both, as before.
+
+**Limits.** 8 switches, 16 gateways in all, 64 forwards, one uplink, one card for each machine. Frames are at most 1514 bytes, or 1518 with a tag. Two tags in one frame, and tags of other kinds than
+0x8100, are dropped; the priority in a tag is not kept. Routing takes TCP, UDP and ping, in whole packets with a plain header, and
+there are no rules for single ports or addresses. A forwarded port keeps to who spoke first: once a peer outside came in by a
+port, its place in the table of connections stays its own until 120 s after its last packet. If all 16 places that a peer could have are held in this way, a new peer, or a machine's
+own new connection that falls on the same places, is refused until one is free. So whoever can send to a forwarded port can have some new connections refused, for up to 120 s after stopping. An answer later than that may leave from another port, and is then lost.
+
+**Proved** (`crates/rv_switch`, `crates/rv_net`, `crates/rv_nic`), of the code as it is written: every change leaves a graph that is in order, or changes nothing; a frame goes only
+to machines at the same switch and in the same VLAN, to each at most once, and never back to its sender; its bytes are those that came, but for the tag; one
+machine's packet is led to another VLAN only if both gateways route, and outside only if its gateway has NAT and the card is NAT's; and the card is given a machine's
+frame only if the uplink has its VLAN and the way is open. **Not proved** but tested: what a machine reads in its virtio device, that the frame that ratvisor reads is the one that the machine wrote, what
+the card does with its registers, the clock behind the 120 s, and that a frame that may pass does arrive.
+
+`tools/net-switch.py OUT --local` runs the compiled switch code against made-up machines and a made-up card, and works out by itself who should get what. `tools/net-switch.py OUT --shell` and
+`tools/net-uplink.py OUT --direct` type the commands above and look from inside Linux and from the other end of the cable. No interface of the computer is used, and no root. No real card and no real switch has been tried.
+
 ### Volumes that can be cloned at once
 
 A machine's disk can be a volume, such as the root drive that `vm create` makes for it, in place of a partition. A volume is cloned without copying its content, so
@@ -1124,12 +1231,16 @@ in [docs/VOLUMES.md](docs/VOLUMES.md#what-belongs-to-this) has all of it, with t
 | `crates/rv_serial` | serial port output, each whole CRLF-terminated line also shown on one row by `rv_screen` |
 | `crates/rv_tables` | the VMXON and VMCS regions, the MSR bitmap and the EPT, of the firmware's guest and of virtual machines |
 | `crates/rv_setup` | checking the processor and the firmware's state, VMXON, filling the VMCS |
+| `crates/rv_microcode` | which update of a microcode file a processor is to load, and what is said of it ([docs/MICROCODE.md](docs/MICROCODE.md)) |
 | `crates/rv_exit` | the exit handlers |
 | `crates/rv_usb` | the driver of a USB controller (xHCI), with its hubs, disks and keyboards |
 | `crates/rv_volumes` | a store of volumes that can be cloned at once, with copy on write |
 | `crates/rv_area` | that store on a partition of an NVMe drive or a USB disk, and which machine has which volume |
 | `crates/rv_vm` | virtual machines: Linux put in their memory, the loop that runs them, their turns, local APICs, serial ports, disks and network cards, starting and stopping |
-| `crates/rv_net` | the virtual machines' network: DHCP, ARP, and the address that they share |
+| `crates/rv_state` | what a saved machine consists of, and its form on a drive |
+| `crates/rv_switch` | the switches, ports, gateways and the uplink as one graph: what may be changed, and where a frame goes |
+| `crates/rv_nic` | the driver of the Intel network cards, for NAT or for a bridge |
+| `crates/rv_net` | the virtual machines' network: DHCP, ARP, the address that they share, and the frames of the switches and the uplink |
 | `crates/rv_term` | the terminal that shows a virtual machine's console |
 | `crates/rv_shell` | the shell: its commands, and the table of virtual machines with their memory |
 | `crates/ratvisor` | `rv_main` and the loop that runs the guest |
@@ -1177,6 +1288,8 @@ Commands:
     tools/test-volumes.py               # host-side tests for tools/volumes.py (names, import, check, read)
     tools/test-regress.sh               # the compiled code as an ordinary program: a ring reset in the middle of a request,
                                         # also by a second processor, and a deleted machine's connections (after tools/build.sh; needs no KVM)
+    tools/test-microcode.py --local     # which microcode update is chosen, on made-up files (after tools/build.sh; needs no KVM);
+                                        # with OUT --qemu and OUT --model it boots with such files (docs/MICROCODE.md)
     tools/run-qemu.sh RUN_DIR           # boot it under QEMU/KVM + OVMF
     tools/demo.sh RUN_DIR               # boot the Ubuntu cloud image under it, log in, run a script
     tools/check-all.sh                  # check every proof again, with no cache (not the mutants
@@ -1228,7 +1341,8 @@ Ubuntu cloud image; it mounts the image's partitions with sudo:
     tools/usb-image.sh build/usb.img
     sudo dd if=build/usb.img of=/dev/sdX bs=4M conv=fsync oflag=direct   # erases all of /dev/sdX
 
-The image (3.5 GiB; Ubuntu grows its root partition to fill the stick at its first boot) is the
+With `MICROCODE=FILE` before the second command, Intel's microcode update in FILE goes onto the stick as well
+([docs/MICROCODE.md](docs/MICROCODE.md)). The image (3.5 GiB; Ubuntu grows its root partition to fill the stick at its first boot) is the
 cloud image with these changes:
 - `\EFI\ratvisor\ratvisor.efi` on its ESP, and a GRUB menu (`\EFI\ubuntu\grub.cfg`) whose first
   entry finds Ubuntu's `/boot`, has GRUB start the hypervisor, and then boots Ubuntu. The
@@ -1316,14 +1430,14 @@ standard library (`core`), which it takes as already checked. Sections 3 and 4 a
 
 ### 1. The code meets its contracts
 
-Every function with a body in the sixteen crates meets its contract and cannot panic
+Every function with a body in the nineteen crates meets its contract and cannot panic
 (`#![never_panics]`). As for all Rattle code, no contract rules out running out of stack at any
 call, which traps instead of returning.
 
 A contract is a `requires` and an `ensures`, written in AnTT over the spec library `Rv` and each
 crate's `specs/Lib.antt` (for example `goes_on`, `Enterable`, `feature_control_after`).
 
-The contracts of the 165 assembly primitives (the `unsafe extern "C"` blocks: 103 in rv_hw, 17 in rv_nvme, 14 in rv_area
+The contracts of the 169 assembly primitives (the `unsafe extern "C"` blocks: 107 in rv_hw, 17 in rv_nvme, 14 in rv_area
 and 31 in rv_usb) are assumed, not
 proved. One of them is `hw_vmenter`'s `Exited`, on which `Resumable` after every exit rests. So
 is `rv_main`'s own `requires` (VMX off, the layout's pages are the machine's, the processors
@@ -1621,7 +1735,7 @@ The theorems, by file (all under `logic/model/RvModel`):
 
 Under every theorem, the bridge between `Rv` and the model is a set of hypotheses (see "What is
 trusted"). No theorem assumes its conclusion. The AnTT libraries (Rv, RvModel and the x86 model
-they import) have no axioms and no holes. The crates' proofs rest on the 165 primitive contracts,
+they import) have no axioms and no holes. The crates' proofs rest on the 169 primitive contracts,
 which Rattle assumes as the contracts of an `extern` block (see "What is trusted"). No proof stamp
 lists them, so the stamp check below does not see them. `tools/check-all.sh` checks the libraries
 with no cache, and checks that every proof stamp of the crates lists no axiom, hole or assumed
@@ -1634,7 +1748,8 @@ they say enough to catch small bugs. It cannot show that the contracts say all t
 it does not test the primitives' assumed contracts, Rv's definitions, the model theorems or the
 assembly.
 
-It has 1490 mutants:
+The numbers here are those of 0.1.0, of which every mutant was run. The list has grown with 0.2.0, and is
+still growing; `tools/mutants.sh --check` counts it. In 0.1.0 it had 1490 mutants:
 - 1472 small, realistic bugs in the crates' code, such as a check removed, a wrong bit, bound or
   field, an error path that goes on, or a missing step;
 - 2 changes equivalent to the code, or stricter;
@@ -1650,8 +1765,8 @@ the proved outputs in `build/`, so prove the current sources first, and again af
 After `tools/check-all.sh` you can instead point it at that run's outputs, with absolute paths:
 `RV_LOGIC=$PWD/build/check/logic RV_OUT=$PWD/build/check/proved`.
 
-1371 are to be refused by the proofs. All 1490 were run, and each did what the list says. Those of `rv_vm`, `rv_term` and `ratvisor` were run on
-the code as it is now. Those of the other crates were run before the last changes to `rv_vm`, which changed neither those crates nor any contract of
+1371 were to be refused by the proofs. All 1490 were run, and each did what the list says. Those of `rv_vm`, `rv_term` and `ratvisor` were run on
+the code as it was then. Those of the other crates were run before the last changes to `rv_vm`, which changed neither those crates nor any contract of
 `rv_vm` that they see. Eight that were added since the reviews of the merge had to be written anew first, six as only names refused them and two as they
 did not compile. The script counts those that are refused by what refused them, as that is not equally good evidence. Of the 1371:
 - 1187 leave a goal open: the tactics no longer prove that the code meets a contract;
@@ -1957,8 +2072,8 @@ here.
     which compares `env.sh`'s hash of its sources with `X86_HASH`. With `X86_ANY` set it goes on
     with another model; `check-all.sh` clears `X86_ANY` and `X86`.
 - **The assembly layer.**
-  - `boot/hv.S` (about 2,900 lines), `boot/efi_stub.S` (about 2,650 lines) and `boot/layout.h`.
-  - The contracts of its 165 primitives, which the proofs assume: 103 in `crates/rv_hw/src/lib.rt`, 17 in
+  - `boot/hv.S` (about 3,150 lines), `boot/efi_stub.S` (about 2,800 lines) and `boot/layout.h`.
+  - The contracts of its 169 primitives, which the proofs assume: 107 in `crates/rv_hw/src/lib.rt`, 17 in
     `crates/rv_nvme/src/lib.rt`, 14 in `crates/rv_area/src/lib.rt` and 31 in `crates/rv_usb/src/lib.rt` (`unsafe
     extern "C"`). The last three are under "The drive under the volumes" and "The USB disk under the volumes" below. Among those of `rv_hw`:
     - `hw_vmenter` promises what a VM entry and its exit leave behind (`Exited`, `RefusedEntry`
@@ -2003,6 +2118,10 @@ here.
     assembly layer's handling of the result: from 0x100 on it stops the machine (`stopped`,
     `stop_machine`), and below that it gives the firmware back its CR0, CR4, XCR0, vector
     registers and flags, unless another processor is stopping the machine.
+  - The microcode update before `rv_main` (`microcode` and `see_microcode` in `boot/hv.S`): it reads the processor's vendor, signature, platform and
+    revision, passes them and the file that the stub read to `rv_microcode_choose` as its contract means them, loads what that chose and nothing else, one processor
+    at a time, and calls `rv_microcode_report`. No contract speaks of it, so it is not among the 169 primitives. The model's processor has no microcode: that a load leaves it a
+    processor as the model describes is assumed, and all that the proofs say begins after it.
   - The call of `rv_stopped` (`crates/ratvisor`), which shows the stop code on the screen: the
     assembly layer calls it on the first processor to stop the machine, with an aligned stack.
   - The stub: that it counts every processor, starts the hypervisor on every one of them, and
@@ -2317,7 +2436,7 @@ do not. The main gaps:
     at a time, which is slower. A disk or card that the firmware has no driver for is not there for
     them. Of NVMe drives ratvisor takes four at most, and the firmware has no use of them until
     `system boot`;
-  - no machine can reach another;
+  - no machine can reach another but through a [switch](#switches-vlans-routing-and-bridging), which has limits of its own;
   - by IPv6, the network outside has to advertise a /64 in which hosts make their addresses: there
     is no DHCPv6. ratvisor does not ask first if another host has its address. Packets with
     extension headers, fragments with them, are dropped;
@@ -2398,8 +2517,10 @@ do not. The main gaps:
     processor has the MSR;
   - task switches and TDCALL stop the machine.
 - The guest cannot load microcode. IA32_BIOS_UPDT_TRIG (0x79) is not in the bitmap, and in VMX
-  non-root operation the processor ignores a WRMSR to it, with no exit and no fault. The machine
-  keeps the firmware's microcode.
+  non-root operation the processor ignores a WRMSR to it, with no exit and no fault. ratvisor itself
+  can load one at each boot, on Intel's processors, from the file `\EFI\ratvisor\microcode.bin`; without it the machine
+  keeps the firmware's microcode. No microcode comes with ratvisor. [docs/MICROCODE.md](docs/MICROCODE.md) says how to get the
+  file, install it and check that it was loaded; it has not been tried on a real processor yet.
 - A few values differ from bare metal:
   - CPUID hides the features that the table lists, and leaf 0xD's sizes follow XCR0 | 7;
   - CR0.NE is fixed to 1, and clearing it raises #GP;

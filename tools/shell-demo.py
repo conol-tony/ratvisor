@@ -456,6 +456,11 @@ class Shell:
         self._typed = ""
         self.send_keys(line, wait_redraw=True, timeout=15.0)
         _, output, elapsed = self.enter(timeout=timeout, expect_prompt=expect_prompt)
+        # A job goes on beside the prompt, and what became of it comes above a new one.
+        if expect_prompt and re.search(r"^job \d+ has begun", output, re.M):
+            start = time.monotonic()
+            output += "\n" + self.wait_prompt(timeout=timeout)
+            elapsed += time.monotonic() - start
         return output, elapsed
 
     def console_attach(self, vm, timeout=20.0):
@@ -525,11 +530,32 @@ class Report:
         return self.good
 
 
+UNSAVED = "volatile, inventory not saved"
+KEPT_BY_AN_INVENTORY = re.compile(
+    r"\s*(vm (create|delete|clone)|stor (attach|detach)|net (forward|unforward|(un)?switch|plug|trunk|unplug|private|(un)?gateway))\s"
+)
+
+
+def without_unsaved(report, cmd, out):
+    """`out` without its last line, if that says that no drive keeps the change. Only what changes something may say it, and nothing
+    does once `stor format` or `stor upgrade` made an inventory here."""
+    if re.match(r"\s*stor (format|upgrade)", cmd) and "free for what is written" in out:
+        report.has_inventory = True
+    lines = out.splitlines()
+    if not lines or lines[-1] != UNSAVED:
+        return out
+    if getattr(report, "has_inventory", False) or not KEPT_BY_AN_INVENTORY.match(cmd):
+        report.check(f"`{cmd}` does not say that it is kept nowhere", out, absent=(UNSAVED,))
+    report.unsaved = getattr(report, "unsaved", 0) + 1
+    return "\n".join(lines[:-1])
+
+
 def ask(shell, report, cmd, name=None, *, expect=(), absent=(), exact=None, timeout=60.0):
     """Helper: sends `cmd`, logs output to `report`, and checks expect/absent/exact assertions."""
     out, took = shell.ask(cmd, timeout=timeout)
     header = f"\n{PROMPT}{cmd}    ({took * 1000:.0f} ms)"
     report.say(header + ("\n" + out if out else ""))
+    out = without_unsaved(report, cmd, out)
     if name is not None or expect or absent or exact is not None:
         report.last_ok = report.check(name or cmd, out, expect=expect, absent=absent, exact=exact)
     else:
@@ -767,14 +793,20 @@ HELP_TOP = (
     "help [GROUP]                      lists the commands, or one group: vm, stor, net, system",
 )
 HELP_VM = (
-    "vm list                           the virtual machines",
+    "vm list                           show definitions, placement, disk and port",
     "vm create NAME MIB VCPUS          a new one, with this memory and these processors, and a root drive",
     "vm create NAME MIB VCPUS DISKMIB  the same with a root drive of this size, or 0 for none",
     "vm delete VM                      removes one that is stopped",
     "vm start VM                       starts one, which runs from then on by itself",
     "vm console VM                     shows its console; Ctrl-] or F12 comes back here",
-    "vm stop VM                        stops one at once, as if its power went",
-    "vm clone VM NEW                   a new one like it, whose disk is a clone of its volume",
+    "vm stop VM                        power cut, also end a quiet blocked save",
+    "vm clone VM NEW                   fork if running, copy if stopped",
+    "vm clone VM NEW cold              copy settings and disk, leave stopped",
+    "vm suspend VM [IMAGE]             seal and save, default image is VM name",
+    "vm resume [VM]                    consume suspension and continue in place",
+    "vm restore IMAGE NEW [ROOT]       run a branch and keep the saved point",
+    "vm job                            show current phase, owner and progress",
+    "vm cancel                         request cancellation before commit",
 )
 HELP_STOR = (
     "stor list                         the volumes, and the room for them",
@@ -788,12 +820,30 @@ HELP_STOR = (
     "stor detach VM                    the machine has no volume any more; the volume stays",
     "stor format                       makes the partition ready, if its start is all zeros",
     "stor format anyway                the same whatever is there: ALL VOLUMES ARE LOST",
+    "stor upgrade                      enable inventory and images on v1",
+    "stor images                       show saved and interrupted images",
+    "stor image IMAGE                  show size, disk, port and CPU needs",
+    "stor discard IMAGE                permanently remove a saved image",
+    "stor recover                      finish an interrupted change or cleanup",
 )
 HELP_NET = (
     "net status                        the network card, and how it does",
     "net list                          the forwarded ports, and the address outside",
-    "net forward PORT VM VMPORT        leads connections from outside to a machine",
-    "net unforward PORT                ends that",
+    "net forward PORT VM VMPORT        send outside TCP and UDP to one VM",
+    "net unforward PORT                remove a forward and related flows",
+    "net switches                      list switches, VLANs and gateways",
+    "net ports                         show VM, link, MAC, VLANs, IP and drops",
+    "net switch SW                     create a switch",
+    "net unswitch SW                   delete an unused switch",
+    "net plug VM SW [VID]              set an untagged access port, default 1",
+    "net trunk VM SW VIDS              set a tagged layer-2 allowlist",
+    "net unplug VM                     disconnect and forget membership",
+    "net private VM                    use the default private NAT network",
+    "net gateway SW VID CIDR MODE      set IPv4 services on an access VLAN",
+    "net ungateway SW VID              remove IPv4 services",
+    "net uplink SW access VID          bridge one VLAN untagged to the NIC",
+    "net uplink SW trunk VIDS          bridge listed VLANs with 802.1Q tags",
+    "net unuplink                      remove bridge and return NIC to NAT",
 )
 HELP_SYSTEM = (
     "system usb                        what is plugged in",
@@ -1011,6 +1061,42 @@ def scenario_vm_lifecycle(shell, report):
         absent=("vm 0 web: stopped",),
     )
 
+    # Without `cold` a clone of a machine that runs is to have its memory. This build cannot, and does not make another thing.
+    ask(
+        shell,
+        report,
+        "vm clone web copy",
+        "vm clone refuses a running source without cold",
+        expect=("not cloned: this build cannot fork a machine that runs",),
+        absent=("created vm", "cloned volume"),
+    )
+    ask(
+        shell,
+        report,
+        "vm list",
+        "the refused clone made no machine, and web runs on",
+        expect=("vm 0 web: running, 512 MiB, 1 vcpus",),
+        absent=("copy", "vm 1"),
+    )
+    ask(
+        shell,
+        report,
+        "vm clone web copy cold",
+        "with cold it makes a stopped machine, also of one without a disk",
+        exact="created vm 1 copy",
+        absent=("cloned volume",),
+    )
+    ask(
+        shell,
+        report,
+        "vm list",
+        "the clone is stopped and has no volume, and web runs on",
+        expect=("vm 0 web: running, 512 MiB, 1 vcpus", "vm 1 copy: stopped, 512 MiB, 1 vcpus"),
+        absent=("volume",),
+    )
+    ask(shell, report, "vm delete copy", "vm delete removes the clone", expect=("deleted",))
+    for cmd in ("vm job", "vm cancel"):
+        ask(shell, report, cmd, f"`{cmd}` with no job says so", exact="no job")
     ask(
         shell,
         report,
@@ -1259,7 +1345,7 @@ def scenario_volumes(shell, report):
 def _ensure_volumes_formatted(shell):
     """Formats the scratch volume partition if not yet formatted (lets vm_clone run standalone)."""
     out, _ = shell.ask("stor list", timeout=30.0)
-    if "see stor format" in out:
+    if "no volume area: stor format makes one" in out:
         shell.ask("stor format", timeout=60.0)
 
 
@@ -1300,7 +1386,7 @@ def scenario_vm_clone(shell, report):
         report,
         "vm clone base replica",
         "vm clone base replica creates vm 1 replica with cloned volume 1 replica",
-        exact="created vm 1 replica with volume 1 replica",
+        exact="job 1 has begun: vm job shows it\ncreated vm 1 replica with volume 1 replica",
     )
     cloned_ok = report.last_ok
     if cloned_ok:
@@ -1348,7 +1434,7 @@ def _prepare_storage(shell, report, expect_disk, label):
     if not expect_disk:
         return False
     stor_probe, _ = shell.ask("stor list", timeout=30.0)
-    if "see stor format" in stor_probe:
+    if "no volume area: stor format makes one" in stor_probe:
         fmt_out, _ = shell.ask("stor format", timeout=60.0)
         stor_probe, _ = shell.ask("stor list", timeout=30.0)
         if "free for what is written to volumes:" not in stor_probe:
@@ -1360,7 +1446,7 @@ def _prepare_storage(shell, report, expect_disk, label):
             return None
     if (
         "no NVMe drive or USB disk" in stor_probe
-        or "see stor format" in stor_probe
+        or "no volume area: stor format makes one" in stor_probe
         or "the drive failed" in stor_probe
         or "free for what is written to volumes:" not in stor_probe
     ):
@@ -1485,7 +1571,7 @@ def scenario_names(shell, report, expect_disk=True):
             report,
             "vm clone 0 web2",
             "vm clone by number 0 to new name web2",
-            exact="created vm 1 web2 with volume 1 web2",
+            expect=("has begun: vm job shows it\ncreated vm 1 web2 with volume 1 web2",),
         )
         cloned_web2 = report.last_ok
         if cloned_web2:
@@ -1883,20 +1969,50 @@ def scenario_completion(shell, report, expect_disk=True):
     check_tab(
         "vm ",
         "vm ",
-        ["list  create  delete  start  console  stop  clone"],
-        "'vm ' lists all 7 vm verbs in table order",
+        ["list  create  delete  start  console  stop  clone  suspend  resume  restore", "job  cancel"],
+        "'vm ' lists all 12 vm verbs in table order, on two rows",
     )
-    check_tab("vm s", "vm st", [], "'vm s' extends to shared prefix 'vm st'")
+    check_tab("vm s", "vm s", ["start  stop  suspend"], "'vm s' lists 'start  stop  suspend'")
+    check_tab("vm su", "vm suspend ", [], "'vm su' completes to 'vm suspend '")
+    check_tab("vm res", "vm res", ["resume  restore"], "'vm res' lists 'resume  restore'")
+    check_tab("vm j", "vm job ", [], "'vm j' completes to 'vm job '")
+    check_tab("vm ca", "vm cancel ", [], "'vm ca' completes to 'vm cancel '")
     check_tab("vm st", "vm st", ["start  stop"], "'vm st' lists 'start  stop'")
     check_tab("vm li", "vm list ", [], "'vm li' completes to 'vm list '")
-    check_tab("stor d", "stor de", [], "'stor d' extends to shared prefix 'stor de'")
+    check_tab("stor d", "stor d", ["delete  detach  discard"], "'stor d' lists 'delete  detach  discard'")
     check_tab("stor de", "stor de", ["delete  detach"], "'stor de' lists 'delete  detach'")
     check_tab(
         "stor ",
         "stor ",
-        ["list  create  clone  delete  info  read  write  attach  detach  format"],
-        "'stor ' lists all 10 stor verbs in table order",
+        [
+            "list  create  clone  delete  info  read  write  attach  detach  format",
+            "upgrade  images  image  discard  recover",
+        ],
+        "'stor ' lists all 15 stor verbs in table order, on two rows",
     )
+    check_tab("stor im", "stor image", [], "'stor im' extends to 'stor image', which 'images' begins with too")
+    check_tab("stor image", "stor image", ["images  image"], "'stor image' lists both")
+    check_tab(
+        "net ",
+        "net ",
+        [
+            "status  list  forward  unforward  switches  ports  switch  unswitch  plug",
+            "trunk  unplug  private  gateway  ungateway  uplink  unuplink",
+        ],
+        "'net ' lists all 16 net verbs in table order, on two rows",
+    )
+    check_tab("net sw", "net switch", [], "'net sw' extends to 'net switch', which 'switches' begins with too")
+    check_tab("net unp", "net unplug ", [], "'net unp' completes to 'net unplug '")
+    check_tab("vm clone web copy c", "vm clone web copy cold ", [], "'vm clone web copy c' completes to 'cold '")
+    check_tab("net uplink lan ", "net uplink lan ", ["access  trunk"], "'net uplink lan ' lists its two modes")
+    check_tab("net uplink lan t", "net uplink lan trunk ", [], "'net uplink lan t' completes to 'trunk '")
+    check_tab(
+        "net gateway lan 10 10.40.10.1/24 ",
+        "net gateway lan 10 10.40.10.1/24 ",
+        ["local  nat  route  both"],
+        "'net gateway SW VID CIDR ' lists its four modes",
+    )
+    check_tab("vm cancel ", "vm cancel ", [], "'vm cancel' takes nothing, so nothing is offered")
     check_tab("help ", "help ", ["vm  stor  net  system"], "'help ' lists the 4 non-help groups")
     check_tab("help n", "help net ", [], "'help n' completes to 'help net '")
     check_tab("help h", "help h", [], "'help h' has no match (help not offered after help)")
@@ -1960,6 +2076,9 @@ def scenario_completion(shell, report, expect_disk=True):
             check_tab("stor attach w", "stor attach w", [], "VOL arg 0 of stor attach is not completed even when VMs web/web2 exist")
             check_tab("stor attach data w", "stor attach data web", [], "'stor attach data w' extends to 'web'")
             check_tab("net forward 2200 d", "net forward 2200 db ", [], "'net forward 2200 d' completes to 'db '")
+            for typed in ("vm suspend d", "vm resume d", "net plug d", "net trunk d", "net unplug d", "net private d"):
+                check_tab(typed, typed + "b ", [], f"'{typed}' completes to 'db '")
+            check_tab("vm restore d", "vm restore d", [], "an image's name is not a machine's: 'vm restore d' stays")
 
             # Two consecutive Tabs: `vm start w` + Tab -> `vm start web`, then Tab -> lists `web  web2`.
             shell.send_keys(b"vm start w")
@@ -2048,6 +2167,11 @@ def scenario_negative(shell, report, expect_disk=True):
     """Covers superseded flat spellings, unknown commands/groups/verbs, destructive wrong arity, invalid targets, garbage, and post-negative state preservation."""
     report.say("\n== negative cases (superseded flat spellings, unknown groups/verbs, destructive wrong arity, garbage) ==")
 
+    has_stor = _prepare_storage(shell, report, expect_disk, "negative scenario")
+    if has_stor is None:
+        report.say("  [abort] skipping negative volume setup because storage setup failed")
+        has_stor = False
+
     # Create live sentinel state (stopped vm 0, port forward 2201, and volume 0 if a volume area exists)
     # so destructive wrong-arity and rejected commands are proven not to mutate any state.
     ask(
@@ -2070,10 +2194,6 @@ def scenario_negative(shell, report, expect_disk=True):
         )
         sentinel_fwd = report.last_ok
 
-    has_stor = _prepare_storage(shell, report, expect_disk, "negative scenario")
-    if has_stor is None:
-        report.say("  [abort] skipping negative volume setup because storage setup failed")
-        has_stor = False
     sentinel_vol = False
     if has_stor:
         ask(shell, report, "stor create sentvol 64", "setup sentinel volume 0 sentvol for negative tests", exact="created volume 0 sentvol")
@@ -2166,7 +2286,7 @@ def scenario_negative(shell, report, expect_disk=True):
         report,
         "vm clone 0",
         "vm clone without mandatory NEW (1 arg) shows grouped usage",
-        expect=("unknown command, or not its arguments:", HELP_VM[7]),
+        expect=("unknown command, or not its arguments:", HELP_VM[7], HELP_VM[8]),
         absent=("created vm",),
     )
     ask(
@@ -2307,6 +2427,98 @@ def scenario_negative(shell, report, expect_disk=True):
         absent=("processors:", "vm memory:"),
     )
 
+    # The commands of 0.2.0: exact arity and words first, and then, as nothing can do them yet, an answer that claims nothing.
+    for cmd, row in (
+        ("vm clone 0 copy live", "vm clone VM NEW cold"),
+        ("vm clone 0 copy cold now", "vm clone VM NEW cold"),
+        ("vm suspend", "vm suspend VM [IMAGE]"),
+        ("vm suspend 0 image extra", "vm suspend VM [IMAGE]"),
+        ("vm resume 0 extra", "vm resume [VM]"),
+        ("vm restore image", "vm restore IMAGE NEW [ROOT]"),
+        ("vm restore image new root extra", "vm restore IMAGE NEW [ROOT]"),
+        ("vm job extra", "vm job"),
+        ("vm cancel now", "vm cancel"),
+        ("stor upgrade now", "stor upgrade"),
+        ("stor image", "stor image IMAGE"),
+        ("stor discard", "stor discard IMAGE"),
+        ("stor recover now", "stor recover"),
+        ("net switches lan", "net switches"),
+        ("net switch", "net switch SW"),
+        ("net plug 0", "net plug VM SW [VID]"),
+        ("net trunk 0 lan", "net trunk VM SW VIDS"),
+        ("net gateway lan 10 10.40.10.1/24", "net gateway SW VID CIDR MODE"),
+        ("net uplink lan access", "net uplink SW access VID"),
+        ("net uplink lan bridge 10", "net uplink SW access VID"),
+        ("net unuplink lan", "net unuplink"),
+    ):
+        ask(
+            shell,
+            report,
+            cmd,
+            f"wrong arity or word `{cmd}` shows its usage",
+            expect=("unknown command, or not its arguments:", f"{row:<33} "),
+            absent=("cannot do that yet", "not cloned"),
+        )
+    for cmd in (
+        "vm suspend 0",
+        "vm suspend 0 image",
+        "vm resume",
+        "vm resume 0",
+        "vm restore image copy",
+        "vm restore image copy root",
+        "stor discard image",
+    ):
+        ask(
+            shell,
+            report,
+            cmd,
+            f"`{cmd}` claims nothing: this build cannot do it",
+            expect=("this build cannot do that yet, and nothing was changed",),
+            absent=("unknown command",),
+        )
+    # What only looks is there in every build.
+    none = "there is no inventory that could have images: stor list says what there is"
+    ask(shell, report, "stor images", "no images at first", exact="no images" if has_stor else none)
+    ask(shell, report, "stor image image", "no image of that name", exact="no such image" if has_stor else none)
+    if sentinel_vm and sentinel_fwd:
+        # What the switches' commands refuse, and that each change is what the lists say afterwards. The machine's forwarded port goes first and comes back.
+        ask(shell, report, "net switches", "no switches at first", exact="there are no switches")
+        ask(shell, report, "net plug sent lan", "no plug at a switch that is not there", exact="there is no such switch")
+        ask(shell, report, "net unplug sent", "the cable of a machine with a forwarded port is taken out", exact="")
+        ask(shell, report, "net list", "and nothing is forwarded to it any more", absent=("port 2201",))
+        ask(shell, report, "net private sent", "it is at its own network again", exact="")
+        for cmd, answer in (
+            ("net switch lan", ""),
+            ("net switch lan", "switch exists: there is a switch with this name"),
+            ("net plug sent lan 4095", "invalid VLAN list: a VLAN is 1 to 4094, a trunk has 1 to 8 different ones"),
+            ("net trunk sent lan 10,10", "invalid VLAN list: a VLAN is 1 to 4094, a trunk has 1 to 8 different ones"),
+            ("net plug sent lan 10", ""),
+            ("net forward 2203 sent 22", "no NAT on port: the machine has no way outside"),
+            ("net gateway lan 10 10.40.10.2/24 both", "a gateway needs a private A.B.C.1/24"),
+            ("net gateway lan 10 10.40.10.1/24 both", ""),
+            ("net gateway lan 10 10.41.10.1/24 both", "the VLAN has a gateway already"),
+            ("net trunk sent lan 10,20", "a trunk or uplink requires VLANs without a gateway"),
+            ("net unswitch lan", "switch in use: unplug its machines, take its gateways and uplink away first"),
+            ("net unuplink", "there is no uplink"),
+        ):
+            ask(shell, report, cmd, f"`{cmd}` answers {answer or 'nothing'!r}", exact=answer)
+        ask(shell, report, "net switches", "the switch and its gateway are listed", exact="switch lan\n  VLAN 10: gateway 10.40.10.1/24 both")
+        ask(shell, report, "net ports", "the port, its card and its address are listed", expect=("vm 0 sent: lan access 10", "  link up, card ", ", 10.40.10.", ", shut, dropped 0 from it, 0 to it"))
+        ask(shell, report, "vm list", "vm list says where it is plugged in", expect=("vm 0 sent: stopped, 512 MiB, 1 vcpus", "  its port is lan access 10"))
+        for cmd in ("net ungateway lan 10", "net trunk sent lan 10,20", "net unplug sent"):
+            ask(shell, report, cmd, f"`{cmd}` is done", exact="")
+        ask(shell, report, "net ports", "an unplugged machine has no link", expect=("vm 0 sent: unplugged", "  link down, card "))
+        for cmd in ("net private sent", "net unswitch lan"):
+            ask(shell, report, cmd, f"`{cmd}` is done", exact="")
+        ask(shell, report, "net switches", "the switch is gone", exact="there are no switches")
+        ask(shell, report, "net forward 2201 sent 22", "the forwarded port is back", expect=("port 2201 leads to vm sent port 22",))
+    for cmd in ("vm job", "vm cancel"):
+        ask(shell, report, cmd, f"`{cmd}` with no job says so", exact="no job")
+    if expect_disk:
+        ask(shell, report, "stor upgrade", "stor upgrade of an inventory is refused", exact="not done: the partition has an inventory already")
+        ask(shell, report, "stor recover", "stor recover with nothing pending says so", exact="nothing to recover")
+        ask(shell, report, "stor format anyway", "stor format anyway of an inventory is refused", exact="not done: the partition has an inventory")
+
     # Invalid values / nonexistent targets.
     ask(
         shell,
@@ -2434,6 +2646,7 @@ def _parse_report(out):
         "volume attachments: ",
         "usb:",
         "network:",
+        "switches:",
         "forwards:",
     )
     indices = {}
@@ -2458,7 +2671,8 @@ def _parse_report(out):
         "volume_store": lines[indices["volume store: "] : indices["volume attachments: "]],
         "attachments_line": lines[indices["volume attachments: "]],
         "usb": lines[indices["usb:"] + 1 : indices["network:"]],
-        "network": lines[indices["network:"] + 1 : indices["forwards:"]],
+        "network": lines[indices["network:"] + 1 : indices["switches:"]],
+        "switches": lines[indices["switches:"] + 1 : indices["forwards:"]],
         "forwards": lines[indices["forwards:"] + 1 :],
     }
     return sections, ""
@@ -2539,7 +2753,7 @@ def _norm_net_status(lines):
 
 
 def _cross_check_report(shell, report, tag, sections, *, has_store):
-    """Cross-checks `system report` sections against `vm list`, `stor list`, `system usb`, `net status`, and `net list`."""
+    """Cross-checks `system report` sections against `vm list`, `stor list`, `system usb`, `net status`, `net switches`, and `net list`."""
     vm_out = ask(shell, report, "vm list", f"{tag}: cross-check vm list", absent=("unknown command",))
     report.expect(
         f"{tag}: report machine listing matches `vm list`",
@@ -2575,6 +2789,12 @@ def _cross_check_report(shell, report, tag, sections, *, has_store):
         f"{tag}: report network section matches `net status`",
         _norm_net_status(sections["network"]) == _norm_net_status(net_out.splitlines()),
         f"report={sections['network']!r} vs net_status={net_out.splitlines()!r}",
+    )
+    wired_out = ask(shell, report, "net switches", f"{tag}: cross-check net switches", absent=("unknown command",))
+    report.expect(
+        f"{tag}: report switches section matches `net switches`",
+        sections["switches"] == wired_out.splitlines(),
+        f"report={sections['switches']!r} vs net_switches={wired_out.splitlines()!r}",
     )
     fwd_out = ask(shell, report, "net list", f"{tag}: cross-check net list", absent=("unknown command",))
     report.expect(
@@ -2669,8 +2889,11 @@ def scenario_report(shell, report, *, expect_disk=True, expect_nic=True):
             f"volume_area={empty_sec['volume_area']!r}",
         )
         report.expect(
-            "empty: volume store is ready with chunk counts",
-            len(empty_sec["volume_store"]) == 2 and empty_sec["volume_store"][0] == "volume store: ready",
+            "empty: volume store is ready with chunk counts, and the inventory's generation, pending operation, job and images in this order",
+            len(empty_sec["volume_store"]) == 6
+            and empty_sec["volume_store"][0] == "volume store: ready"
+            and re.match(r"  inventory: generation \d+$", empty_sec["volume_store"][2]) is not None
+            and empty_sec["volume_store"][3:] == ["  pending: none", "  job: none", "  images: 0"],
             f"volume_store={empty_sec['volume_store']!r}",
         )
     else:
@@ -2727,13 +2950,15 @@ def scenario_report(shell, report, *, expect_disk=True, expect_nic=True):
                 ask(shell, report, "stor attach rptvol rptstop", "attach rptvol to rptstop", exact="attached")
                 attached_vol = report.last_ok
 
+        # A machine that the drive's inventory keeps gets its memory at its first start; without one it has it at once.
+        waiting = 0 if has_store else 512
         stopped_out = ask(
             shell,
             report,
             "system report",
-            "system report with one stopped VM counts its memory as allocated",
+            f"system report with one stopped VM counts {waiting} MiB as allocated",
             expect=(
-                f"vm memory: {pool_mib} MiB total, 512 MiB allocated, {pool_mib - 512} MiB free",
+                f"vm memory: {pool_mib} MiB total, {waiting} MiB allocated, {pool_mib - waiting} MiB free",
                 "machines: 1 present, 0 running, 1 stopped",
                 "vm 0 rptstop: stopped, 512 MiB, 1 vcpus",
                 f"volume attachments: {1 if attached_vol else 0}",
@@ -2779,7 +3004,7 @@ def scenario_report(shell, report, *, expect_disk=True, expect_nic=True):
                 "system report",
                 "system report with stopped VM, running VM, attached volume, and forward",
                 expect=(
-                    f"vm memory: {pool_mib} MiB total, 1024 MiB allocated, {pool_mib - 1024} MiB free",
+                    f"vm memory: {pool_mib} MiB total, {waiting + 512} MiB allocated, {pool_mib - waiting - 512} MiB free",
                     "machines: 2 present, 1 running, 1 stopped",
                     "vm 0 rptstop: stopped, 512 MiB, 1 vcpus",
                     "vm 1 rptrun: running, 512 MiB, 1 vcpus",

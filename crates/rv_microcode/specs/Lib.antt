@@ -1,0 +1,141 @@
+pub mod Allows
+
+from Prim.Native.Nat use ℕ, suc, zero, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use ◌≢◌, ◌⊎◌
+from Rattle.rv_microcode.types use Found
+from native.Bool use eqb, leb, ltb
+pub from native.List use get_or, length
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List
+from std.Path use ◌≡◌
+
+-- Everything here is of a file as a list of 32-bit words. An update whose header is at `at` has, by Intel's SDM: 0 the header's
+-- version; 1 the revision; 2 the date; 3 the signature of the processors that it is for; 4 the checksum; 5 the loader's version;
+-- 6 a bit for each platform; 7 how many bytes of data, where 0 stands for 2000; 8 how many bytes in all, 2048 if word 7 is 0;
+-- 9 to 11 nothing; then the data; and then, if there is more, a table: how many entries, its checksum, three words of nothing,
+-- and for each entry a signature, a bit for each platform, and a checksum.
+abbrev pub word : List ℕ → ℕ → ℕ
+word file n = get_or file n 0
+
+-- "GenuineIntel".
+abbrev pub intel : List ℕ → Bool
+intel vendor = eqb (word vendor 0) 0x756e6547 && eqb (word vendor 1) 0x49656e69 && eqb (word vendor 2) 0x6c65746e
+
+-- The order of revisions, which are signed: 0x80000000 is the least and 0x7fffffff the greatest.
+abbrev pub rank : ℕ → ℕ
+rank r = cond (ltb r 0x80000000) (r + 0x80000000) (r - 0x80000000)
+
+abbrev pub size : List ℕ → ℕ → ℕ
+size file at = cond (eqb (word file (at + 7)) 0) 512 (word file (at + 8) / 4)
+
+abbrev pub body : List ℕ → ℕ → ℕ
+body file at = cond (eqb (word file (at + 7)) 0) 512 (12 + word file (at + 7) / 4)
+
+unfoldable pub headed : List ℕ → ℕ → Bool
+headed file at =
+  leb (at + 12) (length file) && eqb (word file at) 1 && eqb (word file (at + 5)) 1
+    && (eqb (word file (at + 7)) 0 || (eqb (word file (at + 7) % 4) 0 && eqb (word file (at + 8) % 1024) 0))
+    && leb (body file at) (size file at) && leb (at + size file at) (length file)
+
+-- What that says of the update's parts: each is inside the file, one after the other.
+abbrev pub Inside : List ℕ → ℕ → Type 0
+Inside file at = (at + 12 ≤ length file) × (12 ≤ body file at) × (body file at ≤ size file at) × (at + size file at ≤ length file)
+
+abbrev pub named : ℕ → ℕ → Bool
+named flags platform = eqb (flags / 2 ^ platform % 2) 1
+
+unfoldable pub tabled : List ℕ → ℕ → Bool
+tabled file at =
+  leb (body file at + 5) (size file at) && eqb (size file at) (body file at + 5 + word file (at + body file at) * 3)
+
+-- A signature, flags and a checksum, added up. An entry's have the sum of the header's: put in their place, they leave the
+-- update's checksum as it is.
+abbrev pub three : ℕ → ℕ → ℕ → ℕ
+three a b c = ((a + b) % 0x100000000 + c) % 0x100000000
+
+-- Entry `n` of the table, which starts at `first`.
+abbrev pub entry : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+entry file first n signature platform own =
+  eqb (word file (first + n * 3)) signature && named (word file (first + n * 3 + 1)) platform
+    && eqb (three (word file (first + n * 3)) (word file (first + n * 3 + 1)) (word file (first + n * 3 + 2))) own
+
+-- Whether one of the first `n` entries is it.
+unfoldable pub listed : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+listed file first zero signature platform own = false
+listed file first (suc n) signature platform own =
+  listed file first n signature platform own || entry file first n signature platform own
+
+unfoldable pub meant : List ℕ → ℕ → ℕ → ℕ → Bool
+meant file at signature platform =
+  (eqb (word file (at + 3)) signature && named (word file (at + 6)) platform)
+    || (tabled file at
+          && listed file (at + body file at + 5) (word file (at + body file at)) signature platform
+               (three (word file (at + 3)) (word file (at + 6)) (word file (at + 4))))
+
+unfoldable pub sum : List ℕ → ℕ → ℕ → ℕ
+sum file from zero = 0
+sum file from (suc n) = (sum file from n + word file (from + n)) % 0x100000000
+
+unfoldable pub whole : List ℕ → ℕ → Bool
+whole file at =
+  eqb (sum file at (body file at)) 0
+    && (eqb (size file at) (body file at)
+          || (tabled file at && eqb (sum file (at + body file at) (size file at - body file at)) 0))
+
+-- An update that a processor may load.
+abbrev pub good : List ℕ → ℕ → ℕ → ℕ → Bool
+good file at signature platform = headed file at && meant file at signature platform && whole file at
+
+-- Where update `m` starts, counted from 0: each one right after the one before. After a header that is not good, and after the
+-- last update, that is the end of the file.
+unfoldable pub place : List ℕ → ℕ → ℕ
+place file zero = 0
+place file (suc m) = cond (headed file (place file m)) (place file m + size file (place file m)) (length file)
+
+-- The update whose data are `offset` bytes from the start of the file: one of the walk's, all of it in the file, good, newer than `revision`,
+-- and no good one is newer. WRMSR takes only an address that is a multiple of 16.
+abbrev pub Chosen : List ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Chosen file signature platform revision offset = (m : ℕ)
+  × (offset ≡ place file m * 4 + 48) × (offset % 16 ≡ 0) × (place file m + size file (place file m) ≤ length file)
+  × (good file (place file m) signature platform ≡ true) × (rank revision < rank (word file (place file m + 1)))
+  × ((k : ℕ) → good file (place file k) signature platform ≡ true → rank (word file (place file k + 1)) ≤ rank (word file (place file m + 1)))
+
+-- What is said to be found is: the newest good update's revision and date; or that there is none.
+abbrev pub Newest : List ℕ → ℕ → ℕ → Found → Type 0
+Newest file signature platform found =
+  ((found.any ≡ 0) × (found.revision ≡ 0) × (found.date ≡ 0) × ((k : ℕ) → good file (place file k) signature platform ≡ false))
+    ⊎ ((found.any ≡ 1)
+        × ((m : ℕ) × (good file (place file m) signature platform ≡ true) × (found.revision ≡ word file (place file m + 1)) × (found.date ≡ word file (place file m + 2)))
+        × ((k : ℕ) → good file (place file k) signature platform ≡ true → rank (word file (place file k + 1)) ≤ rank found.revision))
+
+-- Something at `at` is damaged: a header, or an update that is meant for the processor.
+abbrev pub broken : List ℕ → ℕ → ℕ → ℕ → Bool
+broken file at signature platform =
+  cond (headed file at) (cond (meant file at signature platform) (cond (whole file at) false true) false) (ltb at (length file))
+
+abbrev pub Damaged : List ℕ → ℕ → ℕ → ℕ → Type 0
+Damaged file signature platform damaged =
+  ((damaged ≡ 0) × ((k : ℕ) → broken file (place file k) signature platform ≡ false))
+    ⊎ ((damaged ≡ 1) × ((m : ℕ) × (broken file (place file m) signature platform ≡ true)))
+
+-- The same of a file of `bytes` bytes, of which `file` is the whole words: a part of a word at the end is damage as well.
+abbrev pub Flawed : List ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Flawed file bytes signature platform damaged =
+  ((damaged ≡ 0) × (bytes % 4 ≡ 0) × ((k : ℕ) → broken file (place file k) signature platform ≡ false))
+    ⊎ ((damaged ≡ 1) × ((bytes % 4 ≢ 0) ⊎ ((m : ℕ) × (broken file (place file m) signature platform ≡ true))))
+
+-- What came of it, by the numbers of the constants NO_FILE to NOT_TAKEN.
+abbrev pub verdict : ℕ → Bool → Bool → ℕ → Found → ℕ → ℕ
+verdict words came own before found now =
+  cond own
+    (cond (eqb words 0) 0
+      (cond came
+        (cond (eqb found.any 0) 3
+          (cond (leb (rank found.revision) (rank before)) 4
+            (cond (eqb now found.revision) 5 6)))
+        2))
+    1
+
+unfoldable pub others : List ℕ → ℕ → ℕ → ℕ
+others revisions own zero = 0
+others revisions own (suc n) = others revisions own n + cond (eqb (word revisions n) own) 0 1

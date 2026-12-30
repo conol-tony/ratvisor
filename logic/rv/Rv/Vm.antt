@@ -82,13 +82,14 @@ VmTables m l v =
       × ((i : ℕ) → i < 512 → m.page gigabytes_page i ≡ vm_gigabyte_entry l v i)
       × ((g i : ℕ) → g < 4 → i < 512 → m.page (megabytes_page g) i ≡ vm_megabyte_entry v g i)
 
--- The primary controls of the firmware's guest, and every I/O instruction comes to the host (24).
+-- The primary controls of the firmware's guest, and every I/O instruction comes to the host (24), and the guest's time-stamp
+-- counter is the processor's and an offset (3).
 abbrev pub vm_primary_value : ℕ
-vm_primary_value = 0x950061f2
+vm_primary_value = 0x950061fa
 
 -- The same, and the machine comes to the host once it can take an interrupt (2).
 abbrev pub vm_primary_window : ℕ
-vm_primary_window = 0x950061f6
+vm_primary_window = 0x950061fe
 
 -- The pin-based controls of the firmware's guest, and the timer that ends a turn (6).
 abbrev pub vm_pin_value : ℕ
@@ -191,12 +192,13 @@ vm_event_ok m =
       || (leb 0x80000020 (m.vmcs entry_event) && ltb (m.vmcs entry_event) 0x80000100
             && test_bit (m.vmcs guest_rflags) 9)
 
--- Each stable field of the list has its value, but for the primary controls, which have one of two.
+-- Each stable field of the list has its value, but for the primary controls, which have one of two, and for the offset of the
+-- machine's time-stamp counter, which may be any: it says what time it is there, and not what the machine can reach.
 abbrev pub VmKept : Machine → List (ℕ × ℕ) → Type 0
 VmKept m fields =
     ((i field value : ℕ)
         → get_elem? fields i ≡ some (field, value) → stable field ≡ true → eqb field primary_controls ≡ false
-        → m.vmcs field ≡ value)
+        → eqb field tsc_offset ≡ false → m.vmcs field ≡ value)
       × ((m.vmcs primary_controls ≡ vm_primary_value) ⊎ (m.vmcs primary_controls ≡ vm_primary_window))
 
 -- The states in which a virtual machine may be entered, after its VMCS was filled in and again: as
@@ -275,7 +277,7 @@ vm-ran old new launched c l v below first again exited valid =
           was.8,
           was.9,
           rw exited.4 was.10,
-          (λ i field value listed stable other. exited.5 field stable ∙ was.11.0 i field value listed stable other,
+          (λ i field value listed stable other off. exited.5 field stable ∙ was.11.0 i field value listed stable other off,
            window-same same was.11.1),
           rw (exited.6 valid) refl,
           exited.7 ∙ was.13,
@@ -287,7 +289,7 @@ vm-ran old new launched c l v below first again exited valid =
           was.2,
           was.3,
           rw exited.4 was.4,
-          (λ i field value listed stable other. exited.5 field stable ∙ was.5.0 i field value listed stable other,
+          (λ i field value listed stable other off. exited.5 field stable ∙ was.5.0 i field value listed stable other off,
            window-same same was.5.1),
           rw (exited.6 valid) refl,
           exited.7 ∙ was.7,
@@ -303,7 +305,7 @@ vm-served old new c l v was served =
       was.2,
       was.3,
       rw (ap (λ (m : Machine). m.page) served.0) was.4,
-      (λ i field value listed stable other. served.1 field stable ∙ was.5.0 i field value listed stable other,
+      (λ i field value listed stable other off. served.1 field stable ∙ was.5.0 i field value listed stable other off,
        window-same (served.1 primary_controls refl) was.5.1),
       rw served.2 refl,
       served.3 was.7,
@@ -325,7 +327,7 @@ vm-loaded old new c l v was served =
       was.8,
       was.9,
       rw (ap (λ (m : Machine). m.page) served.0) was.10,
-      (λ i field value listed stable other. served.1 field stable ∙ was.11.0 i field value listed stable other,
+      (λ i field value listed stable other off. served.1 field stable ∙ was.11.0 i field value listed stable other off,
        window-same (served.1 primary_controls refl) was.11.1),
       rw served.2 refl,
       served.3 was.13,
@@ -337,16 +339,18 @@ pub vm-filled : (m : Machine) (c : Config) (l : Layout) (start : ℕ)
     → VmKept m (vm_fields c l start) × (vm_event_ok m ≡ true) × (bit_or (m.vmcs entry_controls) 0x200 ≡ entry_value)
 unfolding test_bit
 vm-filled m c l start written =
-    ( (λ i field value listed _ _. written i field value listed, inl (written 1 primary_controls vm_primary_value refl)),
+    ( (λ i field value listed _ _ _. written i field value listed, inl (written 1 primary_controls vm_primary_value refl)),
       rw (written 12 entry_event 0 refl) refl,
       rw (written 4 entry_controls entry_value_32 refl) refl )
 
 -- What a processor does before a turn: nothing but the VMCS differs, of that no stable field but
--- the primary controls, which have one of their two values, and the event is one that may be.
+-- the primary controls, which have one of their two values, and the offset of the time-stamp counter; and the event is one
+-- that may be.
 abbrev pub Turned : Machine → Machine → Type 0
 Turned old new =
     VmcsOnly old new
-      × ((field : ℕ) → stable field ≡ true → eqb field primary_controls ≡ false → new.vmcs field ≡ old.vmcs field)
+      × ((field : ℕ) → stable field ≡ true → eqb field primary_controls ≡ false → eqb field tsc_offset ≡ false
+          → new.vmcs field ≡ old.vmcs field)
       × ((new.vmcs primary_controls ≡ vm_primary_value) ⊎ (new.vmcs primary_controls ≡ vm_primary_window))
       × (vm_event_ok new ≡ true)
       × (new.vmcs entry_controls ≡ old.vmcs entry_controls)
@@ -359,8 +363,8 @@ vm-turned old new c l v was turned =
       was.2,
       was.3,
       rw (ap (λ (m : Machine). m.page) turned.0) was.4,
-      (λ i field value listed stable other.
-         turned.1 field stable other ∙ was.5.0 i field value listed stable other,
+      (λ i field value listed stable other off.
+         turned.1 field stable other off ∙ was.5.0 i field value listed stable other off,
        turned.2),
       turned.3,
       ap (λ x. bit_or x 0x200) turned.4 ∙ was.7,
@@ -381,8 +385,8 @@ vm-turned-first old new c l v was turned =
       was.8,
       was.9,
       rw (ap (λ (m : Machine). m.page) turned.0) was.10,
-      (λ i field value listed stable other.
-         turned.1 field stable other ∙ was.11.0 i field value listed stable other,
+      (λ i field value listed stable other off.
+         turned.1 field stable other off ∙ was.11.0 i field value listed stable other off,
        turned.2),
       turned.3,
       ap (λ x. bit_or x 0x200) turned.4 ∙ was.13,
@@ -416,8 +420,8 @@ vm-restored old new c l v was restored =
       was.8,
       was.9,
       rw (ap (λ (m : Machine). m.page) restored.0) was.10,
-      (λ i field value listed stable other.
-         restored.1 field stable ∙ was.11.0 i field value listed stable other,
+      (λ i field value listed stable other off.
+         restored.1 field stable ∙ was.11.0 i field value listed stable other off,
        window-same (restored.1 primary_controls refl) was.11.1),
       rw restored.2 refl,
       restored.3,

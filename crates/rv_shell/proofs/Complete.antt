@@ -3,6 +3,7 @@ mod Complete ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
 from Rattle.rv_shell.crate.needs use
+    tab-returns-clause-done-goal, complete_image-returns-clause-common-goal, complete_image-returns-then-len-lt96-clause-whole-goal,
     cmd_arg_kind-returns-clause-vm_matches_help-goal,
     complete-loop-idx-preserved-goal,
     complete-loop-scan-preserved-goal,
@@ -24,6 +25,8 @@ from Rattle.rv_shell.crate.needs use
     complete-returns-then-matches-eq1-clause-none_unchanged-goal,
     complete-returns-then-matches-eq1-clause-space_unique-goal,
     complete-returns-then-matches-eq1-clause-unique_space-goal,
+    cand_at-returns-goal,
+    complete_mode-returns-clause-r4-goal,
     name_cand-loop-i-preserved-goal,
     name_cand-loop-j-init-goal,
     name_cand-loop-j-preserved-goal,
@@ -32,11 +35,11 @@ from Rattle.rv_shell.crate.needs use
     name_cand-returns-then-b-eq0-goal
 from Rattle.rv_shell.crate.proofs.Names use find_vm_from_bound, find_vm_named_hit
 from Rattle.rv_shell.specs use
-    AcceptedWord, ArgWordIs, CandIs, Completed, IsCandidate, Matches, MatchingCand, Name, Named, No, Present, Says,
+    ImageMatches, ImageCompleted, Tabbed, image_text, third_start, AcceptedWord, ArgWordIs, CandIs, Completed, IsCandidate, Matches, MatchingCand, Name, Named, No, Present, Says, VmWordAt,
     cand_at_of, cand_limit_of, cmd_arg_kind_of, cmd_args_of, cmd_group_of, cmd_verb_of, completed_end,
-    cur_pos, cur_word_start, find_vm_from, find_vm_named, group_word, make_name, name_bytes, no_zero, nth_word_start,
+    cur_pos, cur_word_start, find_vm_from, find_vm_named, group_word, literal_of, make_name, name_bytes, no_zero, nth_word_start,
     pack_word, past_blanks, past_word, resolve_vm_spec, same_name, scan_cur_start, scan_pos,
-    second_end, second_start, the_word_VM, the_word_anyway, the_word_help, unpack_u64, valid_name,
+    second_end, second_start, the_word_VM, the_word_anyway, the_word_help, the_word_maybe_VM, unpack_u64, valid_name,
     vm_name, word_hi, word_kind, word_lo, word_name
 from Rattle.rv_shell.types use Cand, Line, Vms
 from Rattle.rv_volumes.specs use chars_ok, full_chars, is_lower, is_name_char
@@ -77,146 +80,318 @@ nth_word_start_end ws (suc k) =
         grind only (pb, pw) in
     step ∙ nth_word_start_end ws k
 
-arg_word_at_end_no : (ws : List ℕ) (k : ℕ) → nth_word_start ws (length ws) k 0 ≡ length ws → ArgWordIs ws k the_word_VM → No
+arg_word_at_end_no : (ws : List ℕ) (k : ℕ) → nth_word_start ws (length ws) k 0 ≡ length ws → VmWordAt ws k → No
 arg_word_at_end_no ws k at_end says =
     let s = nth_word_start ws (length ws) k 0 in
     let e : length ws - s ≡ 0 = omega at_end in
     let pw : past_word ws (length ws - s) s ≡ s =
         subst (λ d. past_word ws d s ≡ s) (sym e) refl in
-    omega (says.0, pw)
+    elim says [ | inl a ↦ omega (a.0, pw) | inr a ↦ omega (a.0, pw) ]
+
+arg_word_vm_0 : (id : ℕ) → id ≤ 48 → (cmd_arg_kind_of id 0 ≡ 1 → VmWordAt (cmd_args_of id) 0) × (VmWordAt (cmd_args_of id) 0 → cmd_arg_kind_of id 0 ≡ 1)
+unfolding nth_word_start
+arg_word_vm_0 id le =
+    elim (ℕ_discrete id 0) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq1 ↦ elim (ℕ_discrete id 1) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq2 ↦ elim (ℕ_discrete id 2) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq3 ↦ elim (ℕ_discrete id 3) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega (a.1 0 omega) ]))
+    | no nq4 ↦ elim (ℕ_discrete id 4) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ _. inl (refl, λ i li. grind (li)), λ _. refl)
+    | no nq5 ↦ elim (ℕ_discrete id 5) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ _. inl (refl, λ i li. grind (li)), λ _. refl)
+    | no nq6 ↦ elim (ℕ_discrete id 6) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ _. inl (refl, λ i li. grind (li)), λ _. refl)
+    | no nq7 ↦ elim (ℕ_discrete id 7) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ _. inl (refl, λ i li. grind (li)), λ _. refl)
+    | no nq8 ↦ elim (ℕ_discrete id 8) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ _. inl (refl, λ i li. grind (li)), λ _. refl)
+    | no nq9 ↦ elim (ℕ_discrete id 9) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq10 ↦ elim (ℕ_discrete id 10) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega (a.1 0 omega) ]))
+    | no nq11 ↦ elim (ℕ_discrete id 11) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq12 ↦ elim (ℕ_discrete id 12) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq13 ↦ elim (ℕ_discrete id 13) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq14 ↦ elim (ℕ_discrete id 14) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq15 ↦ elim (ℕ_discrete id 15) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq16 ↦ elim (ℕ_discrete id 16) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq17 ↦ elim (ℕ_discrete id 17) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ _. inl (refl, λ i li. grind (li)), λ _. refl)
+    | no nq18 ↦ elim (ℕ_discrete id 18) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq19 ↦ elim (ℕ_discrete id 19) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq20 ↦ elim (ℕ_discrete id 20) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq21 ↦ elim (ℕ_discrete id 21) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega (a.1 0 omega) ]))
+    | no nq22 ↦ elim (ℕ_discrete id 22) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega (a.1 0 omega) ]))
+    | no nq23 ↦ elim (ℕ_discrete id 23) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq24 ↦ elim (ℕ_discrete id 24) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq25 ↦ elim (ℕ_discrete id 25) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq26 ↦ elim (ℕ_discrete id 26) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq27 ↦ elim (ℕ_discrete id 27) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ _. inl (refl, λ i li. grind (li)), λ _. refl)
+    | no nq28 ↦ elim (ℕ_discrete id 28) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ _. inr (refl, λ i li. grind (li)), λ _. refl)
+    | no nq29 ↦ elim (ℕ_discrete id 29) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq30 ↦ elim (ℕ_discrete id 30) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq31 ↦ elim (ℕ_discrete id 31) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq32 ↦ elim (ℕ_discrete id 32) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq33 ↦ elim (ℕ_discrete id 33) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq34 ↦ elim (ℕ_discrete id 34) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq35 ↦ elim (ℕ_discrete id 35) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq36 ↦ elim (ℕ_discrete id 36) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq37 ↦ elim (ℕ_discrete id 37) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq38 ↦ elim (ℕ_discrete id 38) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq39 ↦ elim (ℕ_discrete id 39) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega (a.1 0 omega) | inr a ↦ omega a.0 ]))
+    | no nq40 ↦ elim (ℕ_discrete id 40) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega (a.1 0 omega) | inr a ↦ omega a.0 ]))
+    | no nq41 ↦ elim (ℕ_discrete id 41) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ _. inl (refl, λ i li. grind (li)), λ _. refl)
+    | no nq42 ↦ elim (ℕ_discrete id 42) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ _. inl (refl, λ i li. grind (li)), λ _. refl)
+    | no nq43 ↦ elim (ℕ_discrete id 43) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ _. inl (refl, λ i li. grind (li)), λ _. refl)
+    | no nq44 ↦ elim (ℕ_discrete id 44) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ _. inl (refl, λ i li. grind (li)), λ _. refl)
+    | no nq45 ↦ elim (ℕ_discrete id 45) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega (a.1 0 omega) | inr a ↦ omega a.0 ]))
+    | no nq46 ↦ elim (ℕ_discrete id 46) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega (a.1 0 omega) | inr a ↦ omega a.0 ]))
+    | no nq47 ↦ elim (ℕ_discrete id 47) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega (a.1 0 omega) | inr a ↦ omega a.0 ]))
+    | no nq48 ↦ let e : id ≡ 48 = omega (le, nq1, nq2, nq3, nq4, nq5, nq6, nq7, nq8, nq9, nq10, nq11, nq12, nq13, nq14, nq15, nq16, nq17, nq18, nq19, nq20, nq21, nq22, nq23, nq24, nq25, nq26, nq27, nq28, nq29, nq30, nq31, nq32, nq33, nq34, nq35, nq36, nq37, nq38, nq39, nq40, nq41, nq42, nq43, nq44, nq45, nq46, nq47, nq48) in subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → VmWordAt (cmd_args_of n) 0) × (VmWordAt (cmd_args_of n) 0 → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ])) ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ]
+
+arg_word_vm_1 : (id : ℕ) → id ≤ 48 → (cmd_arg_kind_of id 1 ≡ 1 → VmWordAt (cmd_args_of id) 1) × (VmWordAt (cmd_args_of id) 1 → cmd_arg_kind_of id 1 ≡ 1)
+unfolding nth_word_start
+arg_word_vm_1 id le =
+    elim (ℕ_discrete id 0) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq49 ↦ elim (ℕ_discrete id 1) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq50 ↦ elim (ℕ_discrete id 2) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq51 ↦ elim (ℕ_discrete id 3) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq52 ↦ elim (ℕ_discrete id 4) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq53 ↦ elim (ℕ_discrete id 5) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq54 ↦ elim (ℕ_discrete id 6) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq55 ↦ elim (ℕ_discrete id 7) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq56 ↦ elim (ℕ_discrete id 8) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq57 ↦ elim (ℕ_discrete id 9) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq58 ↦ elim (ℕ_discrete id 10) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq59 ↦ elim (ℕ_discrete id 11) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq60 ↦ elim (ℕ_discrete id 12) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq61 ↦ elim (ℕ_discrete id 13) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq62 ↦ elim (ℕ_discrete id 14) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq63 ↦ elim (ℕ_discrete id 15) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq64 ↦ elim (ℕ_discrete id 16) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ _. inl (refl, λ i li. grind (li)), λ _. refl)
+    | no nq65 ↦ elim (ℕ_discrete id 17) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq66 ↦ elim (ℕ_discrete id 18) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq67 ↦ elim (ℕ_discrete id 19) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq68 ↦ elim (ℕ_discrete id 20) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq69 ↦ elim (ℕ_discrete id 21) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ _. inl (refl, λ i li. grind (li)), λ _. refl)
+    | no nq70 ↦ elim (ℕ_discrete id 22) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq71 ↦ elim (ℕ_discrete id 23) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq72 ↦ elim (ℕ_discrete id 24) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq73 ↦ elim (ℕ_discrete id 25) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq74 ↦ elim (ℕ_discrete id 26) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq75 ↦ elim (ℕ_discrete id 27) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq76 ↦ elim (ℕ_discrete id 28) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq77 ↦ elim (ℕ_discrete id 29) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq78 ↦ elim (ℕ_discrete id 30) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq79 ↦ elim (ℕ_discrete id 31) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq80 ↦ elim (ℕ_discrete id 32) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq81 ↦ elim (ℕ_discrete id 33) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq82 ↦ elim (ℕ_discrete id 34) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq83 ↦ elim (ℕ_discrete id 35) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq84 ↦ elim (ℕ_discrete id 36) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq85 ↦ elim (ℕ_discrete id 37) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq86 ↦ elim (ℕ_discrete id 38) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq87 ↦ elim (ℕ_discrete id 39) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq88 ↦ elim (ℕ_discrete id 40) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq89 ↦ elim (ℕ_discrete id 41) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega (a.1 0 omega) | inr a ↦ omega a.0 ]))
+    | no nq90 ↦ elim (ℕ_discrete id 42) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega (a.1 0 omega) | inr a ↦ omega a.0 ]))
+    | no nq91 ↦ elim (ℕ_discrete id 43) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq92 ↦ elim (ℕ_discrete id 44) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq93 ↦ elim (ℕ_discrete id 45) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq94 ↦ elim (ℕ_discrete id 46) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq95 ↦ elim (ℕ_discrete id 47) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq96 ↦ let e : id ≡ 48 = omega (le, nq49, nq50, nq51, nq52, nq53, nq54, nq55, nq56, nq57, nq58, nq59, nq60, nq61, nq62, nq63, nq64, nq65, nq66, nq67, nq68, nq69, nq70, nq71, nq72, nq73, nq74, nq75, nq76, nq77, nq78, nq79, nq80, nq81, nq82, nq83, nq84, nq85, nq86, nq87, nq88, nq89, nq90, nq91, nq92, nq93, nq94, nq95, nq96) in subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → VmWordAt (cmd_args_of n) 1) × (VmWordAt (cmd_args_of n) 1 → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ])) ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ]
+
+arg_word_vm_2 : (id : ℕ) → id ≤ 48 → (cmd_arg_kind_of id 2 ≡ 1 → VmWordAt (cmd_args_of id) 2) × (VmWordAt (cmd_args_of id) 2 → cmd_arg_kind_of id 2 ≡ 1)
+unfolding nth_word_start
+arg_word_vm_2 id le =
+    elim (ℕ_discrete id 0) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq97 ↦ elim (ℕ_discrete id 1) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq98 ↦ elim (ℕ_discrete id 2) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq99 ↦ elim (ℕ_discrete id 3) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq100 ↦ elim (ℕ_discrete id 4) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq101 ↦ elim (ℕ_discrete id 5) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq102 ↦ elim (ℕ_discrete id 6) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq103 ↦ elim (ℕ_discrete id 7) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq104 ↦ elim (ℕ_discrete id 8) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq105 ↦ elim (ℕ_discrete id 9) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq106 ↦ elim (ℕ_discrete id 10) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq107 ↦ elim (ℕ_discrete id 11) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq108 ↦ elim (ℕ_discrete id 12) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq109 ↦ elim (ℕ_discrete id 13) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq110 ↦ elim (ℕ_discrete id 14) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq111 ↦ elim (ℕ_discrete id 15) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega (a.1 0 omega) ]))
+    | no nq112 ↦ elim (ℕ_discrete id 16) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq113 ↦ elim (ℕ_discrete id 17) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq114 ↦ elim (ℕ_discrete id 18) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq115 ↦ elim (ℕ_discrete id 19) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq116 ↦ elim (ℕ_discrete id 20) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq117 ↦ elim (ℕ_discrete id 21) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq118 ↦ elim (ℕ_discrete id 22) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq119 ↦ elim (ℕ_discrete id 23) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq120 ↦ elim (ℕ_discrete id 24) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq121 ↦ elim (ℕ_discrete id 25) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq122 ↦ elim (ℕ_discrete id 26) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq123 ↦ elim (ℕ_discrete id 27) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq124 ↦ elim (ℕ_discrete id 28) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq125 ↦ elim (ℕ_discrete id 29) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq126 ↦ elim (ℕ_discrete id 30) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq127 ↦ elim (ℕ_discrete id 31) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq128 ↦ elim (ℕ_discrete id 32) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq129 ↦ elim (ℕ_discrete id 33) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq130 ↦ elim (ℕ_discrete id 34) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq131 ↦ elim (ℕ_discrete id 35) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq132 ↦ elim (ℕ_discrete id 36) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq133 ↦ elim (ℕ_discrete id 37) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq134 ↦ elim (ℕ_discrete id 38) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq135 ↦ elim (ℕ_discrete id 39) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq136 ↦ elim (ℕ_discrete id 40) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq137 ↦ elim (ℕ_discrete id 41) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq138 ↦ elim (ℕ_discrete id 42) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega (a.1 0 omega) ]))
+    | no nq139 ↦ elim (ℕ_discrete id 43) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq140 ↦ elim (ℕ_discrete id 44) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq141 ↦ elim (ℕ_discrete id 45) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega (a.1 0 omega) ]))
+    | no nq142 ↦ elim (ℕ_discrete id 46) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq143 ↦ elim (ℕ_discrete id 47) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq144 ↦ let e : id ≡ 48 = omega (le, nq97, nq98, nq99, nq100, nq101, nq102, nq103, nq104, nq105, nq106, nq107, nq108, nq109, nq110, nq111, nq112, nq113, nq114, nq115, nq116, nq117, nq118, nq119, nq120, nq121, nq122, nq123, nq124, nq125, nq126, nq127, nq128, nq129, nq130, nq131, nq132, nq133, nq134, nq135, nq136, nq137, nq138, nq139, nq140, nq141, nq142, nq143, nq144) in subst (λ n. (cmd_arg_kind_of n 2 ≡ 1 → VmWordAt (cmd_args_of n) 2) × (VmWordAt (cmd_args_of n) 2 → cmd_arg_kind_of n 2 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ])) ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ]
+
+arg_word_vm_3 : (id : ℕ) → id ≤ 48 → (cmd_arg_kind_of id 3 ≡ 1 → VmWordAt (cmd_args_of id) 3) × (VmWordAt (cmd_args_of id) 3 → cmd_arg_kind_of id 3 ≡ 1)
+unfolding nth_word_start
+arg_word_vm_3 id le =
+    elim (ℕ_discrete id 0) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq145 ↦ elim (ℕ_discrete id 1) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq146 ↦ elim (ℕ_discrete id 2) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq147 ↦ elim (ℕ_discrete id 3) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq148 ↦ elim (ℕ_discrete id 4) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq149 ↦ elim (ℕ_discrete id 5) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq150 ↦ elim (ℕ_discrete id 6) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq151 ↦ elim (ℕ_discrete id 7) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq152 ↦ elim (ℕ_discrete id 8) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq153 ↦ elim (ℕ_discrete id 9) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq154 ↦ elim (ℕ_discrete id 10) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq155 ↦ elim (ℕ_discrete id 11) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq156 ↦ elim (ℕ_discrete id 12) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq157 ↦ elim (ℕ_discrete id 13) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq158 ↦ elim (ℕ_discrete id 14) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq159 ↦ elim (ℕ_discrete id 15) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq160 ↦ elim (ℕ_discrete id 16) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq161 ↦ elim (ℕ_discrete id 17) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq162 ↦ elim (ℕ_discrete id 18) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq163 ↦ elim (ℕ_discrete id 19) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq164 ↦ elim (ℕ_discrete id 20) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq165 ↦ elim (ℕ_discrete id 21) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq166 ↦ elim (ℕ_discrete id 22) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq167 ↦ elim (ℕ_discrete id 23) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq168 ↦ elim (ℕ_discrete id 24) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq169 ↦ elim (ℕ_discrete id 25) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq170 ↦ elim (ℕ_discrete id 26) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq171 ↦ elim (ℕ_discrete id 27) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq172 ↦ elim (ℕ_discrete id 28) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq173 ↦ elim (ℕ_discrete id 29) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq174 ↦ elim (ℕ_discrete id 30) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq175 ↦ elim (ℕ_discrete id 31) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq176 ↦ elim (ℕ_discrete id 32) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq177 ↦ elim (ℕ_discrete id 33) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq178 ↦ elim (ℕ_discrete id 34) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq179 ↦ elim (ℕ_discrete id 35) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq180 ↦ elim (ℕ_discrete id 36) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq181 ↦ elim (ℕ_discrete id 37) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq182 ↦ elim (ℕ_discrete id 38) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq183 ↦ elim (ℕ_discrete id 39) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq184 ↦ elim (ℕ_discrete id 40) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq185 ↦ elim (ℕ_discrete id 41) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq186 ↦ elim (ℕ_discrete id 42) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq187 ↦ elim (ℕ_discrete id 43) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq188 ↦ elim (ℕ_discrete id 44) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq189 ↦ elim (ℕ_discrete id 45) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega (a.1 0 omega) ]))
+    | no nq190 ↦ elim (ℕ_discrete id 46) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq191 ↦ elim (ℕ_discrete id 47) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ]))
+    | no nq192 ↦ let e : id ≡ 48 = omega (le, nq145, nq146, nq147, nq148, nq149, nq150, nq151, nq152, nq153, nq154, nq155, nq156, nq157, nq158, nq159, nq160, nq161, nq162, nq163, nq164, nq165, nq166, nq167, nq168, nq169, nq170, nq171, nq172, nq173, nq174, nq175, nq176, nq177, nq178, nq179, nq180, nq181, nq182, nq183, nq184, nq185, nq186, nq187, nq188, nq189, nq190, nq191, nq192) in subst (λ n. (cmd_arg_kind_of n 3 ≡ 1 → VmWordAt (cmd_args_of n) 3) × (VmWordAt (cmd_args_of n) 3 → cmd_arg_kind_of n 3 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (elim s [ | inl a ↦ omega a.0 | inr a ↦ omega a.0 ])) ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ]
+
+-- No usage text has more than four words.
+fifth_none : (id : ℕ) → id ≤ 48 → nth_word_start (cmd_args_of id) (length (cmd_args_of id)) 4 0 ≡ length (cmd_args_of id)
+unfolding nth_word_start
+fifth_none id le =
+    elim (ℕ_discrete id 0) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq193 ↦ elim (ℕ_discrete id 1) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq194 ↦ elim (ℕ_discrete id 2) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq195 ↦ elim (ℕ_discrete id 3) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq196 ↦ elim (ℕ_discrete id 4) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq197 ↦ elim (ℕ_discrete id 5) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq198 ↦ elim (ℕ_discrete id 6) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq199 ↦ elim (ℕ_discrete id 7) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq200 ↦ elim (ℕ_discrete id 8) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq201 ↦ elim (ℕ_discrete id 9) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq202 ↦ elim (ℕ_discrete id 10) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq203 ↦ elim (ℕ_discrete id 11) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq204 ↦ elim (ℕ_discrete id 12) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq205 ↦ elim (ℕ_discrete id 13) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq206 ↦ elim (ℕ_discrete id 14) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq207 ↦ elim (ℕ_discrete id 15) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq208 ↦ elim (ℕ_discrete id 16) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq209 ↦ elim (ℕ_discrete id 17) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq210 ↦ elim (ℕ_discrete id 18) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq211 ↦ elim (ℕ_discrete id 19) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq212 ↦ elim (ℕ_discrete id 20) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq213 ↦ elim (ℕ_discrete id 21) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq214 ↦ elim (ℕ_discrete id 22) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq215 ↦ elim (ℕ_discrete id 23) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq216 ↦ elim (ℕ_discrete id 24) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq217 ↦ elim (ℕ_discrete id 25) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq218 ↦ elim (ℕ_discrete id 26) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq219 ↦ elim (ℕ_discrete id 27) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq220 ↦ elim (ℕ_discrete id 28) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq221 ↦ elim (ℕ_discrete id 29) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq222 ↦ elim (ℕ_discrete id 30) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq223 ↦ elim (ℕ_discrete id 31) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq224 ↦ elim (ℕ_discrete id 32) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq225 ↦ elim (ℕ_discrete id 33) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq226 ↦ elim (ℕ_discrete id 34) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq227 ↦ elim (ℕ_discrete id 35) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq228 ↦ elim (ℕ_discrete id 36) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq229 ↦ elim (ℕ_discrete id 37) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq230 ↦ elim (ℕ_discrete id 38) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq231 ↦ elim (ℕ_discrete id 39) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq232 ↦ elim (ℕ_discrete id 40) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq233 ↦ elim (ℕ_discrete id 41) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq234 ↦ elim (ℕ_discrete id 42) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq235 ↦ elim (ℕ_discrete id 43) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq236 ↦ elim (ℕ_discrete id 44) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq237 ↦ elim (ℕ_discrete id 45) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq238 ↦ elim (ℕ_discrete id 46) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq239 ↦ elim (ℕ_discrete id 47) [ | yes e ↦ subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl
+    | no nq240 ↦ let e : id ≡ 48 = omega (le, nq193, nq194, nq195, nq196, nq197, nq198, nq199, nq200, nq201, nq202, nq203, nq204, nq205, nq206, nq207, nq208, nq209, nq210, nq211, nq212, nq213, nq214, nq215, nq216, nq217, nq218, nq219, nq220, nq221, nq222, nq223, nq224, nq225, nq226, nq227, nq228, nq229, nq230, nq231, nq232, nq233, nq234, nq235, nq236, nq237, nq238, nq239, nq240) in subst (λ n. nth_word_start (cmd_args_of n) (length (cmd_args_of n)) 4 0 ≡ length (cmd_args_of n)) (sym e) refl ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ]
+
+nth_word_later : (ws : List ℕ) (k j i : ℕ) → nth_word_start ws (length ws) j i ≡ length ws
+    → nth_word_start ws (length ws) (j + k) i ≡ length ws
+unfolding nth_word_start
+nth_word_later ws k zero i at_end = elim k as (λ k. nth_word_start ws (length ws) (0 + k) i ≡ length ws) [
+      | zero ↦ at_end
+      | suc r ↦
+          let e : length ws - past_blanks ws (length ws - i) i ≡ 0 = omega at_end in
+          let pw : past_word ws (length ws - past_blanks ws (length ws - i) i) (past_blanks ws (length ws - i) i) ≡ length ws =
+              subst (λ d. past_word ws d (past_blanks ws (length ws - i) i) ≡ length ws) (sym e) at_end in
+          let e0 : suc r ≡ 0 + suc r = omega in
+          subst (λ q. nth_word_start ws (length ws) q i ≡ length ws) e0 (ap (λ p. nth_word_start ws (length ws) r p) pw ∙ nth_word_start_end ws r) ]
+nth_word_later ws k (suc j) i at_end =
+    let e1 : suc (j + k) ≡ suc j + k = omega in
+    subst (λ q. nth_word_start ws (length ws) q i ≡ length ws) e1
+      (nth_word_later ws k j (past_word ws (length ws - past_blanks ws (length ws - i) i) (past_blanks ws (length ws - i) i)) at_end)
 
 arg_word_vm_iff_at : (id k : ℕ)
-    → (cmd_arg_kind_of id k ≡ 1 → ArgWordIs (cmd_args_of id) k the_word_VM)
-      × (ArgWordIs (cmd_args_of id) k the_word_VM → cmd_arg_kind_of id k ≡ 1)
-unfolding nth_word_start
-arg_word_vm_iff_at id zero =
-    let cases : (id ≤ 26) ⊎ (27 ≤ id) = omega in
+    → (cmd_arg_kind_of id k ≡ 1 → VmWordAt (cmd_args_of id) k) × (VmWordAt (cmd_args_of id) k → cmd_arg_kind_of id k ≡ 1)
+arg_word_vm_iff_at id k =
+    let cases : (id ≤ 48) ⊎ (49 ≤ id) = omega in
     elim cases [
-      | inr big ↦ (λ h. absurd (grind only (h, big)), λ s. absurd (omega (arg_word_at_end_no [] 0 refl (grind (s, big)))))
-      | inl le ↦
-          elim (ℕ_discrete id 0) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu1 ↦ elim (ℕ_discrete id 1) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu2 ↦ elim (ℕ_discrete id 2) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu3 ↦ elim (ℕ_discrete id 3) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu4 ↦ elim (ℕ_discrete id 4) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ _. (refl, λ i li. elim (ℕ_discrete i 0) [ | yes z ↦ grind only (z) | no nz ↦ grind only (li, nz) ]), λ _. refl)
-          | no nu5 ↦ elim (ℕ_discrete id 5) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ _. (refl, λ i li. elim (ℕ_discrete i 0) [ | yes z ↦ grind only (z) | no nz ↦ grind only (li, nz) ]), λ _. refl)
-          | no nu6 ↦ elim (ℕ_discrete id 6) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ _. (refl, λ i li. elim (ℕ_discrete i 0) [ | yes z ↦ grind only (z) | no nz ↦ grind only (li, nz) ]), λ _. refl)
-          | no nu7 ↦ elim (ℕ_discrete id 7) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ _. (refl, λ i li. elim (ℕ_discrete i 0) [ | yes z ↦ grind only (z) | no nz ↦ grind only (li, nz) ]), λ _. refl)
-          | no nu8 ↦ elim (ℕ_discrete id 8) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ _. (refl, λ i li. elim (ℕ_discrete i 0) [ | yes z ↦ grind only (z) | no nz ↦ grind only (li, nz) ]), λ _. refl)
-          | no nu9 ↦ elim (ℕ_discrete id 9) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu10 ↦ elim (ℕ_discrete id 10) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu11 ↦ elim (ℕ_discrete id 11) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu12 ↦ elim (ℕ_discrete id 12) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu13 ↦ elim (ℕ_discrete id 13) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu14 ↦ elim (ℕ_discrete id 14) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu15 ↦ elim (ℕ_discrete id 15) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu16 ↦ elim (ℕ_discrete id 16) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu17 ↦ elim (ℕ_discrete id 17) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ _. (refl, λ i li. elim (ℕ_discrete i 0) [ | yes z ↦ grind only (z) | no nz ↦ grind only (li, nz) ]), λ _. refl)
-          | no nu18 ↦ elim (ℕ_discrete id 18) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu19 ↦ elim (ℕ_discrete id 19) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu20 ↦ elim (ℕ_discrete id 20) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu21 ↦ elim (ℕ_discrete id 21) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu22 ↦ elim (ℕ_discrete id 22) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu23 ↦ elim (ℕ_discrete id 23) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu24 ↦ elim (ℕ_discrete id 24) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu25 ↦ elim (ℕ_discrete id 25) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu26 ↦ let e : id ≡ 26 = omega in subst (λ n. (cmd_arg_kind_of n 0 ≡ 1 → ArgWordIs (cmd_args_of n) 0 the_word_VM) × (ArgWordIs (cmd_args_of n) 0 the_word_VM → cmd_arg_kind_of n 0 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0)) ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ]
-arg_word_vm_iff_at id (suc zero) =
-    let cases : (id ≤ 26) ⊎ (27 ≤ id) = omega in
-    elim cases [
-      | inr big ↦ (λ h. absurd (grind only (h, big)), λ s. absurd (omega (arg_word_at_end_no [] 1 refl (grind (s, big)))))
-      | inl le ↦
-          elim (ℕ_discrete id 0) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu27 ↦ elim (ℕ_discrete id 1) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu28 ↦ elim (ℕ_discrete id 2) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu29 ↦ elim (ℕ_discrete id 3) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu30 ↦ elim (ℕ_discrete id 4) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu31 ↦ elim (ℕ_discrete id 5) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu32 ↦ elim (ℕ_discrete id 6) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu33 ↦ elim (ℕ_discrete id 7) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu34 ↦ elim (ℕ_discrete id 8) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu35 ↦ elim (ℕ_discrete id 9) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu36 ↦ elim (ℕ_discrete id 10) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu37 ↦ elim (ℕ_discrete id 11) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu38 ↦ elim (ℕ_discrete id 12) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu39 ↦ elim (ℕ_discrete id 13) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu40 ↦ elim (ℕ_discrete id 14) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu41 ↦ elim (ℕ_discrete id 15) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu42 ↦ elim (ℕ_discrete id 16) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ _. (refl, λ i li. elim (ℕ_discrete i 0) [ | yes z ↦ grind only (z) | no nz ↦ grind only (li, nz) ]), λ _. refl)
-          | no nu43 ↦ elim (ℕ_discrete id 17) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu44 ↦ elim (ℕ_discrete id 18) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu45 ↦ elim (ℕ_discrete id 19) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu46 ↦ elim (ℕ_discrete id 20) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu47 ↦ elim (ℕ_discrete id 21) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ _. (refl, λ i li. elim (ℕ_discrete i 0) [ | yes z ↦ grind only (z) | no nz ↦ grind only (li, nz) ]), λ _. refl)
-          | no nu48 ↦ elim (ℕ_discrete id 22) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu49 ↦ elim (ℕ_discrete id 23) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu50 ↦ elim (ℕ_discrete id 24) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu51 ↦ elim (ℕ_discrete id 25) [ | yes e ↦ subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0))
-          | no nu52 ↦ let e : id ≡ 26 = omega in subst (λ n. (cmd_arg_kind_of n 1 ≡ 1 → ArgWordIs (cmd_args_of n) 1 the_word_VM) × (ArgWordIs (cmd_args_of n) 1 the_word_VM → cmd_arg_kind_of n 1 ≡ 1)) (sym e) (λ h. absurd (omega h), λ s. absurd (omega s.0)) ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ]
-arg_word_vm_iff_at id (suc (suc k)) =
-    let none_for : (ws : List ℕ) (m : ℕ) → nth_word_start ws (length ws) (suc (suc m)) 0 ≡ length ws → ArgWordIs ws (suc (suc m)) the_word_VM → No =
-        λ ws m at_end s. arg_word_at_end_no ws (suc (suc m)) at_end s in
-    (λ h. absurd (grind only (h)),
-      λ s.
-        let bad : No =
-          let cases : (id ≤ 26) ⊎ (27 ≤ id) = omega in
-          elim cases [
-          | inr big ↦ none_for [] k (nth_word_start_end [] (suc (suc k))) (grind (s, big))
-          | inl le ↦
-              elim (ℕ_discrete id 3) [
-                | yes e ↦
-                    let s3 : ArgWordIs (cmd_args_of 3) (suc (suc k)) the_word_VM = subst (λ n. ArgWordIs (cmd_args_of n) (suc (suc k)) the_word_VM) e s in
-                    elim k as (λ k. ArgWordIs (cmd_args_of 3) (suc (suc k)) the_word_VM → No) [
-                      | zero ↦ λ h3. omega h3.0
-                      | suc m ↦ elim m as (λ m. ArgWordIs (cmd_args_of 3) (suc (suc (suc m))) the_word_VM → No) [
-                          | zero ↦ λ h3. omega h3.0
-                          | suc r ↦ λ h3. none_for (cmd_args_of 3) (suc (suc r)) (nth_word_start_end (cmd_args_of 3) r) h3 ] ] s3
-                | no n3 ↦ elim (ℕ_discrete id 15) [
-                    | yes e ↦
-                        let s15 : ArgWordIs (cmd_args_of 15) (suc (suc k)) the_word_VM = subst (λ n. ArgWordIs (cmd_args_of n) (suc (suc k)) the_word_VM) e s in
-                        elim k as (λ k. ArgWordIs (cmd_args_of 15) (suc (suc k)) the_word_VM → No) [
-                          | zero ↦ λ h15. omega h15.0
-                          | suc r ↦ λ h15. none_for (cmd_args_of 15) (suc r) (nth_word_start_end (cmd_args_of 15) r) h15 ] s15
-                    | no n15 ↦ elim (ℕ_discrete id 21) [
-                        | yes e ↦
-                            let s21 : ArgWordIs (cmd_args_of 21) (suc (suc k)) the_word_VM = subst (λ n. ArgWordIs (cmd_args_of n) (suc (suc k)) the_word_VM) e s in
-                            elim k as (λ k. ArgWordIs (cmd_args_of 21) (suc (suc k)) the_word_VM → No) [
-                              | zero ↦ λ h21. omega h21.0
-                              | suc r ↦ λ h21. none_for (cmd_args_of 21) (suc r) (nth_word_start_end (cmd_args_of 21) r) h21 ] s21
-                        | no n21 ↦
-                            let ws = cmd_args_of id in
-                            let ln = length ws in
-                            let s0 = past_blanks ws (ln - 0) 0 in
-                            let e0 = past_word ws (ln - s0) s0 in
-                            let s1 = past_blanks ws (ln - e0) e0 in
-                            let e1 = past_word ws (ln - s1) s1 in
-                            let end2 : e1 ≡ ln =
-                                elim (ℕ_discrete id 0) [ | yes e ↦ grind (e)
-                                | no nu53 ↦ elim (ℕ_discrete id 1) [ | yes e ↦ grind (e)
-                                | no nu54 ↦ elim (ℕ_discrete id 2) [ | yes e ↦ grind (e)
-                                | no nu55 ↦ elim (ℕ_discrete id 4) [ | yes e ↦ grind (e)
-                                | no nu56 ↦ elim (ℕ_discrete id 5) [ | yes e ↦ grind (e)
-                                | no nu57 ↦ elim (ℕ_discrete id 6) [ | yes e ↦ grind (e)
-                                | no nu58 ↦ elim (ℕ_discrete id 7) [ | yes e ↦ grind (e)
-                                | no nu59 ↦ elim (ℕ_discrete id 8) [ | yes e ↦ grind (e)
-                                | no nu60 ↦ elim (ℕ_discrete id 9) [ | yes e ↦ grind (e)
-                                | no nu61 ↦ elim (ℕ_discrete id 10) [ | yes e ↦ grind (e)
-                                | no nu62 ↦ elim (ℕ_discrete id 11) [ | yes e ↦ grind (e)
-                                | no nu63 ↦ elim (ℕ_discrete id 12) [ | yes e ↦ grind (e)
-                                | no nu64 ↦ elim (ℕ_discrete id 13) [ | yes e ↦ grind (e)
-                                | no nu65 ↦ elim (ℕ_discrete id 14) [ | yes e ↦ grind (e)
-                                | no nu66 ↦ elim (ℕ_discrete id 16) [ | yes e ↦ grind (e)
-                                | no nu67 ↦ elim (ℕ_discrete id 17) [ | yes e ↦ grind (e)
-                                | no nu68 ↦ elim (ℕ_discrete id 18) [ | yes e ↦ grind (e)
-                                | no nu69 ↦ elim (ℕ_discrete id 19) [ | yes e ↦ grind (e)
-                                | no nu70 ↦ elim (ℕ_discrete id 20) [ | yes e ↦ grind (e)
-                                | no nu71 ↦ elim (ℕ_discrete id 22) [ | yes e ↦ grind (e)
-                                | no nu72 ↦ elim (ℕ_discrete id 23) [ | yes e ↦ grind (e)
-                                | no nu73 ↦ elim (ℕ_discrete id 24) [ | yes e ↦ grind (e)
-                                | no nu74 ↦ elim (ℕ_discrete id 25) [ | yes e ↦ grind (e)
-                                | no nu75 ↦ let e : id ≡ 26 = omega (le, n3, n15, n21) in grind (e) ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] in
-                            none_for ws k (ap (λ p. nth_word_start ws ln k p) end2 ∙ nth_word_start_end ws k) s ] ] ] ] in
-        absurd (omega bad) )
+      | inr big ↦
+          let none : cmd_args_of id ≡ [] = grind only (big) in
+          (λ h. absurd (grind only (h, big)),
+           λ s. absurd (omega (arg_word_at_end_no [] k (nth_word_start_end [] k) (subst (λ l. VmWordAt l k) none s))))
+      | inl le ↦ elim (ℕ_discrete k 0) [
+          | yes e ↦ subst (λ k. (cmd_arg_kind_of id k ≡ 1 → VmWordAt (cmd_args_of id) k) × (VmWordAt (cmd_args_of id) k → cmd_arg_kind_of id k ≡ 1)) (sym e) (arg_word_vm_0 id le)
+          | no n0 ↦ elim (ℕ_discrete k 1) [
+              | yes e ↦ subst (λ k. (cmd_arg_kind_of id k ≡ 1 → VmWordAt (cmd_args_of id) k) × (VmWordAt (cmd_args_of id) k → cmd_arg_kind_of id k ≡ 1)) (sym e) (arg_word_vm_1 id le)
+              | no n1 ↦ elim (ℕ_discrete k 2) [
+                  | yes e ↦ subst (λ k. (cmd_arg_kind_of id k ≡ 1 → VmWordAt (cmd_args_of id) k) × (VmWordAt (cmd_args_of id) k → cmd_arg_kind_of id k ≡ 1)) (sym e) (arg_word_vm_2 id le)
+                  | no n2 ↦ elim (ℕ_discrete k 3) [
+                      | yes e ↦ subst (λ k. (cmd_arg_kind_of id k ≡ 1 → VmWordAt (cmd_args_of id) k) × (VmWordAt (cmd_args_of id) k → cmd_arg_kind_of id k ≡ 1)) (sym e) (arg_word_vm_3 id le)
+                      | no n3 ↦
+                          let at_end : nth_word_start (cmd_args_of id) (length (cmd_args_of id)) k 0 ≡ length (cmd_args_of id) =
+                              subst (λ m. nth_word_start (cmd_args_of id) (length (cmd_args_of id)) m 0 ≡ length (cmd_args_of id))
+                                (omega (n0, n1, n2, n3)) (nth_word_later (cmd_args_of id) (k - 4) 4 0 (fifth_none id le)) in
+                          (λ h. absurd (grind only (h, n0, n1, n2, n3)), λ s. absurd (omega (arg_word_at_end_no (cmd_args_of id) k at_end s))) ] ] ] ] ]
 
 pub cmd_arg_kind-returns-clause-vm_matches_help {𝓁} : cmd_arg_kind-returns-clause-vm_matches_help-goal {𝓁}
 cmd_arg_kind-returns-clause-vm_matches_help known =
@@ -779,6 +954,127 @@ complete-loop-scan-preserved known =
 
 -- ---- 5. Candidate equivalence: `IsCandidate` <-> `cand_at_of` ----
 
+verb_no_space : (id i : ℕ) → 2 ≤ id → id ≤ 48 → i < length (cmd_verb_of id) → get_or (cmd_verb_of id) i 0 ≢ 32
+verb_no_space id i lo hi lti =
+    elim (ℕ_discrete id 2) [ | yes e ↦ grind (e, lti)
+    | no nq241 ↦ elim (ℕ_discrete id 3) [ | yes e ↦ grind (e, lti)
+    | no nq242 ↦ elim (ℕ_discrete id 4) [ | yes e ↦ grind (e, lti)
+    | no nq243 ↦ elim (ℕ_discrete id 5) [ | yes e ↦ grind (e, lti)
+    | no nq244 ↦ elim (ℕ_discrete id 6) [ | yes e ↦ grind (e, lti)
+    | no nq245 ↦ elim (ℕ_discrete id 7) [ | yes e ↦ grind (e, lti)
+    | no nq246 ↦ elim (ℕ_discrete id 8) [ | yes e ↦ grind (e, lti)
+    | no nq247 ↦ elim (ℕ_discrete id 9) [ | yes e ↦ grind (e, lti)
+    | no nq248 ↦ elim (ℕ_discrete id 10) [ | yes e ↦ grind (e, lti)
+    | no nq249 ↦ elim (ℕ_discrete id 11) [ | yes e ↦ grind (e, lti)
+    | no nq250 ↦ elim (ℕ_discrete id 12) [ | yes e ↦ grind (e, lti)
+    | no nq251 ↦ elim (ℕ_discrete id 13) [ | yes e ↦ grind (e, lti)
+    | no nq252 ↦ elim (ℕ_discrete id 14) [ | yes e ↦ grind (e, lti)
+    | no nq253 ↦ elim (ℕ_discrete id 15) [ | yes e ↦ grind (e, lti)
+    | no nq254 ↦ elim (ℕ_discrete id 16) [ | yes e ↦ grind (e, lti)
+    | no nq255 ↦ elim (ℕ_discrete id 17) [ | yes e ↦ grind (e, lti)
+    | no nq256 ↦ elim (ℕ_discrete id 18) [ | yes e ↦ grind (e, lti)
+    | no nq257 ↦ elim (ℕ_discrete id 19) [ | yes e ↦ grind (e, lti)
+    | no nq258 ↦ elim (ℕ_discrete id 20) [ | yes e ↦ grind (e, lti)
+    | no nq259 ↦ elim (ℕ_discrete id 21) [ | yes e ↦ grind (e, lti)
+    | no nq260 ↦ elim (ℕ_discrete id 22) [ | yes e ↦ grind (e, lti)
+    | no nq261 ↦ elim (ℕ_discrete id 23) [ | yes e ↦ grind (e, lti)
+    | no nq262 ↦ elim (ℕ_discrete id 24) [ | yes e ↦ grind (e, lti)
+    | no nq263 ↦ elim (ℕ_discrete id 25) [ | yes e ↦ grind (e, lti)
+    | no nq264 ↦ elim (ℕ_discrete id 26) [ | yes e ↦ grind (e, lti)
+    | no nq265 ↦ elim (ℕ_discrete id 27) [ | yes e ↦ grind (e, lti)
+    | no nq266 ↦ elim (ℕ_discrete id 28) [ | yes e ↦ grind (e, lti)
+    | no nq267 ↦ elim (ℕ_discrete id 29) [ | yes e ↦ grind (e, lti)
+    | no nq268 ↦ elim (ℕ_discrete id 30) [ | yes e ↦ grind (e, lti)
+    | no nq269 ↦ elim (ℕ_discrete id 31) [ | yes e ↦ grind (e, lti)
+    | no nq270 ↦ elim (ℕ_discrete id 32) [ | yes e ↦ grind (e, lti)
+    | no nq271 ↦ elim (ℕ_discrete id 33) [ | yes e ↦ grind (e, lti)
+    | no nq272 ↦ elim (ℕ_discrete id 34) [ | yes e ↦ grind (e, lti)
+    | no nq273 ↦ elim (ℕ_discrete id 35) [ | yes e ↦ grind (e, lti)
+    | no nq274 ↦ elim (ℕ_discrete id 36) [ | yes e ↦ grind (e, lti)
+    | no nq275 ↦ elim (ℕ_discrete id 37) [ | yes e ↦ grind (e, lti)
+    | no nq276 ↦ elim (ℕ_discrete id 38) [ | yes e ↦ grind (e, lti)
+    | no nq277 ↦ elim (ℕ_discrete id 39) [ | yes e ↦ grind (e, lti)
+    | no nq278 ↦ elim (ℕ_discrete id 40) [ | yes e ↦ grind (e, lti)
+    | no nq279 ↦ elim (ℕ_discrete id 41) [ | yes e ↦ grind (e, lti)
+    | no nq280 ↦ elim (ℕ_discrete id 42) [ | yes e ↦ grind (e, lti)
+    | no nq281 ↦ elim (ℕ_discrete id 43) [ | yes e ↦ grind (e, lti)
+    | no nq282 ↦ elim (ℕ_discrete id 44) [ | yes e ↦ grind (e, lti)
+    | no nq283 ↦ elim (ℕ_discrete id 45) [ | yes e ↦ grind (e, lti)
+    | no nq284 ↦ elim (ℕ_discrete id 46) [ | yes e ↦ grind (e, lti)
+    | no nq285 ↦ elim (ℕ_discrete id 47) [ | yes e ↦ grind (e, lti)
+    | no nq286 ↦ let e : id ≡ 48 = omega (lo, hi, nq241, nq242, nq243, nq244, nq245, nq246, nq247, nq248, nq249, nq250, nq251, nq252, nq253, nq254, nq255, nq256, nq257, nq258, nq259, nq260, nq261, nq262, nq263, nq264, nq265, nq266, nq267, nq268, nq269, nq270, nq271, nq272, nq273, nq274, nq275, nq276, nq277, nq278, nq279, nq280, nq281, nq282, nq283, nq284, nq285, nq286) in grind (e, lti) ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ]
+
+-- The words of `literal_of` have no space, and there are none of kinds and numbers from 4 on.
+literal_no_space : (kind idx i : ℕ) → i < length (literal_of kind idx) → get_or (literal_of kind idx) i 0 ≢ 32
+literal_no_space kind idx i lt =
+    elim (ℕ_discrete kind 2) [
+      | yes e ↦ elim (ℕ_discrete idx 0) [ | yes z ↦ grind (e, z, lt) | no nz ↦ absurd (grind only (e, nz, lt)) ]
+      | no n2 ↦ elim (ℕ_discrete kind 3) [
+          | yes e ↦ elim (ℕ_discrete idx 0) [ | yes z ↦ grind (e, z, lt) | no nz ↦ absurd (grind only (e, nz, lt)) ]
+          | no n3 ↦ elim (ℕ_discrete kind 4) [
+              | yes e ↦ elim (ℕ_discrete idx 0) [
+                  | yes z ↦ grind (e, z, lt)
+                  | no z0 ↦ elim (ℕ_discrete idx 1) [
+                      | yes z ↦ grind (e, z, lt)
+                      | no z1 ↦ elim (ℕ_discrete idx 2) [
+                          | yes z ↦ grind (e, z, lt)
+                          | no z2 ↦ elim (ℕ_discrete idx 3) [ | yes z ↦ grind (e, z, lt) | no z3 ↦ absurd (grind only (e, z0, z1, z2, z3, lt)) ] ] ] ]
+              | no n4 ↦ elim (ℕ_discrete kind 5) [
+                  | yes e ↦ elim (ℕ_discrete idx 0) [
+                      | yes z ↦ grind (e, z, lt)
+                      | no z0 ↦ elim (ℕ_discrete idx 1) [ | yes z ↦ grind (e, z, lt) | no z1 ↦ absurd (grind only (e, z0, z1, lt)) ] ]
+                  | no n5 ↦ absurd (grind only (n2, n3, n4, n5, lt)) ] ] ] ]
+
+-- Past the end of a mode's words there is nothing.
+none_other : (v : Vms) (mode group idx : ℕ) → ((mode ≡ 1) × (5 ≤ idx)) ⊎ (((mode ≡ 2) × (4 ≤ idx)) ⊎ (((mode ≡ 3) × (47 ≤ idx))
+    ⊎ (((mode ≡ 4) × (64 ≤ idx)) ⊎ (((5 ≤ mode) × (mode ≤ 9) × (4 ≤ idx)) ⊎ ((mode ≡ 0) ⊎ (10 ≤ mode))))))
+    → length (cand_at_of v mode group idx) ≡ 0
+none_other v mode group idx way = elim way [
+      | inl a ↦ grind only (a)
+      | inr (inl a) ↦ grind only (a)
+      | inr (inr (inl a)) ↦ grind only (a)
+      | inr (inr (inr (inl a))) ↦ grind only (a)
+      | inr (inr (inr (inr (inl a)))) ↦
+          let n1 : mode ≢ 1 = λ z. omega (z, a.0) in
+          let n2 : mode ≢ 2 = λ z. omega (z, a.0) in
+          let n3 : mode ≢ 3 = λ z. omega (z, a.0) in
+          let n4 : mode ≢ 4 = λ z. omega (z, a.0) in
+          grind only (n1, n2, n3, n4, a)
+      | inr (inr (inr (inr (inr (inl a))))) ↦ grind only (a)
+      | inr (inr (inr (inr (inr (inr a))))) ↦
+          let n1 : mode ≢ 1 = λ z. omega (z, a) in
+          let n2 : mode ≢ 2 = λ z. omega (z, a) in
+          let n3 : mode ≢ 3 = λ z. omega (z, a) in
+          let n4 : mode ≢ 4 = λ z. omega (z, a) in
+          grind only (n1, n2, n3, n4, a) ]
+
+-- What there is to choose from in a mode that is none of the first four.
+literal_mode : (v : Vms) (mode group idx : ℕ) → mode ≢ 1 → mode ≢ 2 → mode ≢ 3 → mode ≢ 4 → 0 < length (cand_at_of v mode group idx)
+    → (5 ≤ mode) × (mode ≤ 9) × (idx < 4) × (cand_at_of v mode group idx ≡ literal_of (mode - 3) idx)
+literal_mode v mode group idx n1 n2 n3 n4 some =
+    let cases : (mode ≡ 0) ⊎ ((10 ≤ mode) ⊎ ((5 ≤ mode) × (mode ≤ 9))) = omega (n1, n2, n3, n4) in
+    elim cases [
+      | inl z ↦ absurd (grind only (z, some))
+      | inr (inl big) ↦ absurd (omega (none_other v mode group idx (omega big), some))
+      | inr (inr in_) ↦
+          let small : (idx < 4) ⊎ (4 ≤ idx) = omega in
+          elim small [
+            | inl lt ↦ (in_.0, in_.1, lt, grind only (n1, n2, n3, n4, in_.0, in_.1, lt))
+            | inr ge ↦ absurd (omega (none_other v mode group idx (omega (in_.0, in_.1, ge)), some)) ] ]
+
+-- A machine's name is offered only for a number in the table with a machine, and it is that one's name.
+vm_cand_some : (v : Vms) (group idx : ℕ) → 0 < length (cand_at_of v 4 group idx) → (idx < 64) × Present v idx
+vm_cand_some v group idx some =
+    let small : (idx < 64) ⊎ (64 ≤ idx) = omega in
+    elim small [
+      | inl lt ↦ elim (ℕ_discrete (get_or v.state idx 0) 0) [
+          | yes z ↦ absurd (grind only (lt, z, some))
+          | no nz ↦ (lt, nz) ]
+      | inr ge ↦ absurd (grind only (ge, some)) ]
+
+vm_cand_is : (v : Vms) (group idx : ℕ) → idx < 64 → Present v idx → cand_at_of v 4 group idx ≡ name_bytes (vm_name v idx)
+vm_cand_is v group idx lt pres = grind only (lt, pres)
+
 -- Candidate words never contain a space (32) and are non-empty when active.
 cand_no_space : (v : Vms) (mode group idx i : ℕ) → Named v
     → i < length (cand_at_of v mode group idx)
@@ -801,54 +1097,176 @@ cand_no_space v mode group idx i named lt =
               | no nu82 ↦ let e : idx ≡ 3 = omega lt4 in grind (m2, e, lt) ] ] ]
           | no nm2 ↦ elim (ℕ_discrete mode 3) [
               | yes m3 ↦
-                  let lt25 : idx < 25 = grind only (m3, lt) in
-                  let geq : cmd_group_of (idx + 2) ≡ group = grind only (m3, lt, lt25) in
+                  let lt47 : idx < 47 = grind only (m3, lt) in
+                  let geq : cmd_group_of (idx + 2) ≡ group = grind only (m3, lt, lt47) in
                   let id = idx + 2 in
-                  let ceq : cand_at_of v mode group idx ≡ cmd_verb_of id = grind only (m3, lt25, geq) in
+                  let ceq : cand_at_of v mode group idx ≡ cmd_verb_of id = grind only (m3, lt47, geq) in
                   let lti : i < length (cmd_verb_of id) = subst (λ l. i < length l) ceq lt in
-                  let nsp_verb : get_or (cmd_verb_of id) i 0 ≢ 32 =
-                      elim (ℕ_discrete id 2) [ | yes e ↦ grind (e, lti)
-                      | no nu83 ↦ elim (ℕ_discrete id 3) [ | yes e ↦ grind (e, lti)
-                      | no nu84 ↦ elim (ℕ_discrete id 4) [ | yes e ↦ grind (e, lti)
-                      | no nu85 ↦ elim (ℕ_discrete id 5) [ | yes e ↦ grind (e, lti)
-                      | no nu86 ↦ elim (ℕ_discrete id 6) [ | yes e ↦ grind (e, lti)
-                      | no nu87 ↦ elim (ℕ_discrete id 7) [ | yes e ↦ grind (e, lti)
-                      | no nu88 ↦ elim (ℕ_discrete id 8) [ | yes e ↦ grind (e, lti)
-                      | no nu89 ↦ elim (ℕ_discrete id 9) [ | yes e ↦ grind (e, lti)
-                      | no nu90 ↦ elim (ℕ_discrete id 10) [ | yes e ↦ grind (e, lti)
-                      | no nu91 ↦ elim (ℕ_discrete id 11) [ | yes e ↦ grind (e, lti)
-                      | no nu92 ↦ elim (ℕ_discrete id 12) [ | yes e ↦ grind (e, lti)
-                      | no nu93 ↦ elim (ℕ_discrete id 13) [ | yes e ↦ grind (e, lti)
-                      | no nu94 ↦ elim (ℕ_discrete id 14) [ | yes e ↦ grind (e, lti)
-                      | no nu95 ↦ elim (ℕ_discrete id 15) [ | yes e ↦ grind (e, lti)
-                      | no nu96 ↦ elim (ℕ_discrete id 16) [ | yes e ↦ grind (e, lti)
-                      | no nu97 ↦ elim (ℕ_discrete id 17) [ | yes e ↦ grind (e, lti)
-                      | no nu98 ↦ elim (ℕ_discrete id 18) [ | yes e ↦ grind (e, lti)
-                      | no nu99 ↦ elim (ℕ_discrete id 19) [ | yes e ↦ grind (e, lti)
-                      | no nu100 ↦ elim (ℕ_discrete id 20) [ | yes e ↦ grind (e, lti)
-                      | no nu101 ↦ elim (ℕ_discrete id 21) [ | yes e ↦ grind (e, lti)
-                      | no nu102 ↦ elim (ℕ_discrete id 22) [ | yes e ↦ grind (e, lti)
-                      | no nu103 ↦ elim (ℕ_discrete id 23) [ | yes e ↦ grind (e, lti)
-                      | no nu104 ↦ elim (ℕ_discrete id 24) [ | yes e ↦ grind (e, lti)
-                      | no nu105 ↦ elim (ℕ_discrete id 25) [ | yes e ↦ grind (e, lti)
-                      | no nu106 ↦ let e : id ≡ 26 = omega lt25 in grind (e, lti) ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] in
+                  let nsp_verb = verb_no_space id i omega (omega lt47) lti in
                   λ z. nsp_verb (ap (λ l. get_or l i 0) (sym ceq) ∙ z)
               | no nm3 ↦ elim (ℕ_discrete mode 4) [
                   | yes m4 ↦
-                      let z0 : idx ≡ 0 = grind only (m4, lt) in
-                      grind (m4, z0, lt)
-                  | no nm4 ↦ elim (ℕ_discrete mode 5) [
-                      | yes m5 ↦
-                          let lt64 : idx < 64 = grind only (m5, lt) in
-                          let pres : Present v idx = λ z. grind only (m5, lt64, z, lt) in
-                          let ceq : cand_at_of v mode group idx ≡ name_bytes (vm_name v idx) =
-                              grind only (m5, lt64, pres) in
-                          let nb = name_bytes_valid (vm_name v idx) (named.0 idx lt64 pres) in
-                          let oki = nb.3 i (subst (λ l. i < length l) ceq lt) in
-                          λ z. grind only (oki, ap (λ l. get_or l i 0) ceq, z)
-                      | no nm5 ↦ absurd (grind only (nm1, nm2, nm3, nm4, nm5, lt)) ] ] ] ] ]
+                      let some = vm_cand_some v group idx (subst (λ m. 0 < length (cand_at_of v m group idx)) m4 (omega lt)) in
+                      let lt64 = some.0 in
+                      let pres = some.1 in
+                      let ceq : cand_at_of v mode group idx ≡ name_bytes (vm_name v idx) =
+                          subst (λ m. cand_at_of v m group idx ≡ name_bytes (vm_name v idx)) (sym m4) (vm_cand_is v group idx lt64 pres) in
+                      let nb = name_bytes_valid (vm_name v idx) (named.0 idx lt64 pres) in
+                      let oki = nb.3 i (subst (λ l. i < length l) ceq lt) in
+                      λ z. grind only (oki, ap (λ l. get_or l i 0) ceq, z)
+                  | no nm4 ↦
+                      let in_ = literal_mode v mode group idx nm1 nm2 nm3 nm4 (omega lt) in
+                      λ z. literal_no_space (mode - 3) idx i (subst (λ l. i < length l) in_.3 lt)
+                        (ap (λ l. get_or l i 0) (sym in_.3) ∙ z) ] ] ] ]
 
--- Non-emptiness of each group word (1..=5), verb word (2..=26), anyway, and valid VM name.
+-- Every word of the tables is short.
+group_word_short : (g : ℕ) → length (group_word g) ≤ 15
+group_word_short g =
+    elim (ℕ_discrete g 1) [ | yes e ↦ subst (λ n. length (group_word n) ≤ 15) (sym e) omega
+    | no s1 ↦ elim (ℕ_discrete g 2) [ | yes e ↦ subst (λ n. length (group_word n) ≤ 15) (sym e) omega
+    | no s2 ↦ elim (ℕ_discrete g 3) [ | yes e ↦ subst (λ n. length (group_word n) ≤ 15) (sym e) omega
+    | no s3 ↦ elim (ℕ_discrete g 4) [ | yes e ↦ subst (λ n. length (group_word n) ≤ 15) (sym e) omega
+    | no s4 ↦ elim (ℕ_discrete g 5) [ | yes e ↦ subst (λ n. length (group_word n) ≤ 15) (sym e) omega
+    | no s5 ↦ grind only (s1, s2, s3, s4, s5) ] ] ] ] ]
+
+cmd_verb_short : (id : ℕ) → length (cmd_verb_of id) ≤ 15
+cmd_verb_short id =
+    elim (ℕ_discrete id 2) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s2 ↦ elim (ℕ_discrete id 3) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s3 ↦ elim (ℕ_discrete id 4) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s4 ↦ elim (ℕ_discrete id 5) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s5 ↦ elim (ℕ_discrete id 6) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s6 ↦ elim (ℕ_discrete id 7) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s7 ↦ elim (ℕ_discrete id 8) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s8 ↦ elim (ℕ_discrete id 9) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s9 ↦ elim (ℕ_discrete id 10) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s10 ↦ elim (ℕ_discrete id 11) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s11 ↦ elim (ℕ_discrete id 12) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s12 ↦ elim (ℕ_discrete id 13) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s13 ↦ elim (ℕ_discrete id 14) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s14 ↦ elim (ℕ_discrete id 15) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s15 ↦ elim (ℕ_discrete id 16) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s16 ↦ elim (ℕ_discrete id 17) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s17 ↦ elim (ℕ_discrete id 18) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s18 ↦ elim (ℕ_discrete id 19) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s19 ↦ elim (ℕ_discrete id 20) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s20 ↦ elim (ℕ_discrete id 21) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s21 ↦ elim (ℕ_discrete id 22) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s22 ↦ elim (ℕ_discrete id 23) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s23 ↦ elim (ℕ_discrete id 24) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s24 ↦ elim (ℕ_discrete id 25) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s25 ↦ elim (ℕ_discrete id 26) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s26 ↦ elim (ℕ_discrete id 27) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s27 ↦ elim (ℕ_discrete id 28) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s28 ↦ elim (ℕ_discrete id 29) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s29 ↦ elim (ℕ_discrete id 30) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s30 ↦ elim (ℕ_discrete id 31) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s31 ↦ elim (ℕ_discrete id 32) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s32 ↦ elim (ℕ_discrete id 33) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s33 ↦ elim (ℕ_discrete id 34) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s34 ↦ elim (ℕ_discrete id 35) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s35 ↦ elim (ℕ_discrete id 36) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s36 ↦ elim (ℕ_discrete id 37) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s37 ↦ elim (ℕ_discrete id 38) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s38 ↦ elim (ℕ_discrete id 39) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s39 ↦ elim (ℕ_discrete id 40) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s40 ↦ elim (ℕ_discrete id 41) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s41 ↦ elim (ℕ_discrete id 42) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s42 ↦ elim (ℕ_discrete id 43) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s43 ↦ elim (ℕ_discrete id 44) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s44 ↦ elim (ℕ_discrete id 45) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s45 ↦ elim (ℕ_discrete id 46) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s46 ↦ elim (ℕ_discrete id 47) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s47 ↦ elim (ℕ_discrete id 48) [ | yes e ↦ subst (λ n. length (cmd_verb_of n) ≤ 15) (sym e) omega
+    | no s48 ↦ grind only (s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15, s16, s17, s18, s19, s20, s21, s22, s23, s24, s25, s26, s27, s28, s29, s30, s31, s32, s33, s34, s35, s36, s37, s38, s39, s40, s41, s42, s43, s44, s45, s46, s47, s48) ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ]
+
+-- What `cand_at` gives is the word of the mode and the number.
+cand_text : (c : Cand) (a b : List ℕ) → length a ≤ 15 → CandIs c a → a ≡ b → (c.len ≤ 15) × CandIs c b
+cand_text c a b short is eq = subst (λ w. (c.len ≤ 15) × CandIs c w) eq (omega (is.0, short), is)
+
+cand_none : (c : Cand) (b : List ℕ) → c.len ≡ 0 → length b ≡ 0 → (c.len ≤ 15) × CandIs c b
+cand_none c b none empty = (omega none, (omega (none, empty), λ i lt. absurd (omega (none, lt))))
+
+pub cand_at-returns {𝓁} : cand_at-returns-goal {𝓁}
+cand_at-returns known =
+    let v = known.args.vms.now in
+    let mode = known.args.mode in
+    let group = known.args.group in
+    let idx = known.args.idx in
+    let ok = λ (c : Cand). (c.len ≤ 15) × CandIs c (cand_at_of v mode group idx) in
+    let answer : ok known.after-if-mode-eq1.value =
+      elim known.after-if-mode-eq1.branch [
+        | inl w ↦ subst ok (sym w.value-is) (cand_text w.slice_cand.result (group_word (idx + 1)) (cand_at_of v mode group idx)
+            (group_word_short (idx + 1)) (grind only (w.slice_cand.ensures.value, w.group_name.ensures.value))
+            (grind only (w.if-mode-eq1.is, w.if-idx-lt5.is)))
+        | inr w ↦ subst ok (sym w.value-is) (elim w.after-if-mode-eq2.branch [
+            | inl x ↦ subst ok (sym x.value-is) (cand_text x.slice_cand-then-idx.result (group_word (idx + 2)) (cand_at_of v mode group idx)
+                (group_word_short (idx + 2)) (grind only (x.slice_cand-then-idx.ensures.value, x.group_name-then-idx.ensures.value))
+                (grind only (x.if-mode-eq2.is, x.if-idx.is)))
+            | inr x ↦ subst ok (sym x.value-is) (elim x.after-if-mode-eq3.branch [
+                | inl y ↦ subst ok (sym y.value-is) (elim y.if-cmd_group-group.branch [
+                    | inl z ↦ subst ok (sym z.value-is) (cand_text z.slice_cand-then-cmd_group-group.result (cmd_verb_of (idx + 2)) (cand_at_of v mode group idx)
+                        (cmd_verb_short (idx + 2))
+                        (grind only (z.slice_cand-then-cmd_group-group.ensures.value, z.cmd_verb.ensures.value, y.id.is))
+                        (grind only (y.if-mode-eq3.is, y.if-idx-then-mode-eq3.is, y.id.is, y.cmd_group.ensures.value, z.if-cmd_group-group.is)))
+                    | inr z ↦ subst ok (sym z.value-is) (cand_none z.empty_cand.result (cand_at_of v mode group idx) z.empty_cand.ensures.value
+                        (grind only (y.if-mode-eq3.is, y.if-idx-then-mode-eq3.is, y.id.is, y.cmd_group.ensures.value, z.if-cmd_group-group.is))) ])
+                | inr y ↦ subst ok (sym y.value-is) (elim y.after-if-mode-ge5.branch [
+                    | inl z ↦
+                        let n1 : mode ≢ 1 = λ q. omega (q, z.if-mode-ge5.is) in
+                        let n2 : mode ≢ 2 = λ q. omega (q, z.if-mode-ge5.is) in
+                        let n3 : mode ≢ 3 = λ q. omega (q, z.if-mode-ge5.is) in
+                        let n4 : mode ≢ 4 = λ q. omega (q, z.if-mode-ge5.is) in
+                        subst ok (sym z.value-is) (cand_text z.slice_cand-then-idx-lt4.result (literal_of (mode - 3) idx) (cand_at_of v mode group idx)
+                          (grind only (z.literal.ensures.value, z.literal.ensures.len)) (grind only (z.slice_cand-then-idx-lt4.ensures.value, z.literal.ensures.value))
+                          (grind only (n1, n2, n3, n4, z.if-mode-ge5.is, z.if-mode-le9.is, z.if-idx-lt4.is)))
+                    | inr z ↦ subst ok (sym z.value-is) (elim z.after-if-mode-eq4.branch [
+                        | inl u ↦
+                            let state_is : get_or v.state idx 0 ≡ u.element-vms-state.value = grind only (u.element-vms-state.is, get_elem?-eq-get_or v.state 0 {n = idx} (subst (λ n. idx < n) (sym known.ranges.vms-state-length) u.if-idx-lt64.is)) in
+                            subst ok (sym u.value-is) (elim u.if-state-ne0.branch [
+                              | inl t ↦
+                                  let pres : Present v idx = λ q. t.if-state-ne0.is (sym state_is ∙ q) in
+                                  let same : cand_at_of v mode group idx ≡ name_bytes (vm_name v idx) =
+                                      subst (λ m. cand_at_of v m group idx ≡ name_bytes (vm_name v idx)) (sym u.if-mode-eq4.is) (vm_cand_is v group idx u.if-idx-lt64.is pres) in
+                                  let lo : get_or v.name_lo idx 0 ≡ t.element-vms-name_lo.value = grind only (t.element-vms-name_lo.is, get_elem?-eq-get_or v.name_lo 0 {n = idx} (subst (λ n. idx < n) (sym known.ranges.vms-name_lo-length) u.if-idx-lt64.is)) in
+                                  let hi : get_or v.name_hi idx 0 ≡ t.element-vms-name_hi.value = grind only (t.element-vms-name_hi.is, get_elem?-eq-get_or v.name_hi 0 {n = idx} (subst (λ n. idx < n) (sym known.ranges.vms-name_hi-length) u.if-idx-lt64.is)) in
+                                  let named : name_bytes (make_name t.element-vms-name_lo.value t.element-vms-name_hi.value) ≡ name_bytes (vm_name v idx) =
+                                      ap (λ a. name_bytes (make_name a t.element-vms-name_hi.value)) (sym lo) ∙ ap (λ b. name_bytes (make_name (get_or v.name_lo idx 0) b)) (sym hi) in
+                                  subst ok (sym t.value-is) (t.name_cand.ensures.value.0,
+                                    subst (λ l. CandIs t.name_cand.result l) (named ∙ sym same) t.name_cand.ensures.value.1)
+                              | inr t ↦ subst ok (sym t.value-is) (cand_none t.empty_cand-else-state-ne0.result (cand_at_of v mode group idx) t.empty_cand-else-state-ne0.ensures.value
+                                  (grind only (u.if-mode-eq4.is, u.if-idx-lt64.is, state_is, t.if-state-ne0.is))) ])
+                        | inr u ↦ subst ok (sym u.value-is) (cand_none u.empty_cand-else-mode-eq4.result (cand_at_of v mode group idx) u.empty_cand-else-mode-eq4.ensures.value
+                            (none_other v mode group idx (omega (w.not-then-mode-eq1.branch, x.not-then-mode-eq2.branch, y.not-then-mode-eq3.branch, z.not-then-mode-ge5.branch, u.not-then-mode-eq4.branch)))) ]) ]) ]) ]) ] in
+    answer
+
+pub complete_mode-returns-clause-r4 {𝓁} : complete_mode-returns-clause-r4-goal {𝓁}
+complete_mode-returns-clause-r4 known big =
+    elim known.if-pos-eq0.branch [
+      | inl w ↦ absurd (omega (big, w.value-is))
+      | inr w ↦ elim w.if-pos-eq1.branch [
+          | inl x ↦ elim x.if-g-eq1.branch [
+              | inl y ↦ absurd (omega (big, w.value-is, x.value-is, y.value-is))
+              | inr y ↦ elim y.after-if-g-ge2.branch [
+                  | inl z ↦ absurd (omega (big, w.value-is, x.value-is, y.value-is, z.value-is))
+                  | inr z ↦ absurd (omega (big, w.value-is, x.value-is, y.value-is, z.value-is)) ] ]
+          | inr x ↦ elim x.after-if-g-ge2-else-pos-eq1.branch [
+              | inr y ↦ absurd (omega (big, w.value-is, x.value-is, y.value-is))
+              | inl y ↦ elim y.if-cmd-ne0.branch [
+                  | inr z ↦ absurd (omega (big, w.value-is, x.value-is, y.value-is, z.value-is))
+                  | inl z ↦ elim z.if-kind-ne0.branch [
+                      | inr u ↦ absurd (omega (big, w.value-is, x.value-is, y.value-is, z.value-is, u.value-is))
+                      | inl u ↦
+                          let g = x.lookup_group-g-else-pos-eq1 in
+                          let cmd = y.lookup_command-cmd in
+                          let found = cmd.ensures.value.2 z.if-cmd-ne0.is in
+                          ( omega (w.if-pos-eq0.is, x.if-pos-eq1.is),
+                            (g.result, cmd.result, y.if-g-ge2-else-pos-eq1.is, y.if-g-le5-then-g-ge2.is,
+                            omega (z.if-cmd-ne0.is, cmd.ensures.value.1), cmd.ensures.value.0, found.0,
+                            g.ensures.value.1 (λ q. omega (q, y.if-g-ge2-else-pos-eq1.is)), found.1,
+                            w.value-is ∙ x.value-is ∙ y.value-is ∙ z.value-is ∙ u.value-is ∙ ap (λ n. n + 3) z.cmd_arg_kind-kind.ensures.value) ) ] ] ] ] ]
+
+-- Non-emptiness of each group word (1..=5), and verb word (2..=48).
 group_word_nonempty : (g : ℕ) → 1 ≤ g → g ≤ 5 → 0 < length (group_word g)
 group_word_nonempty g lo hi =
     elim (ℕ_discrete g 1) [ | yes e ↦ grind (e)
@@ -857,33 +1275,55 @@ group_word_nonempty g lo hi =
     | no nu109 ↦ elim (ℕ_discrete g 4) [ | yes e ↦ grind (e)
     | no nu110 ↦ let e : g ≡ 5 = omega (lo, hi) in grind (e) ] ] ] ]
 
-cmd_verb_nonempty : (id : ℕ) → 2 ≤ id → id ≤ 26 → 0 < length (cmd_verb_of id)
+cmd_verb_nonempty : (id : ℕ) → 2 ≤ id → id ≤ 48 → 0 < length (cmd_verb_of id)
 cmd_verb_nonempty id lo hi =
-    elim (ℕ_discrete id 2) [ | yes e ↦ grind (e)
-    | no nu111 ↦ elim (ℕ_discrete id 3) [ | yes e ↦ grind (e)
-    | no nu112 ↦ elim (ℕ_discrete id 4) [ | yes e ↦ grind (e)
-    | no nu113 ↦ elim (ℕ_discrete id 5) [ | yes e ↦ grind (e)
-    | no nu114 ↦ elim (ℕ_discrete id 6) [ | yes e ↦ grind (e)
-    | no nu115 ↦ elim (ℕ_discrete id 7) [ | yes e ↦ grind (e)
-    | no nu116 ↦ elim (ℕ_discrete id 8) [ | yes e ↦ grind (e)
-    | no nu117 ↦ elim (ℕ_discrete id 9) [ | yes e ↦ grind (e)
-    | no nu118 ↦ elim (ℕ_discrete id 10) [ | yes e ↦ grind (e)
-    | no nu119 ↦ elim (ℕ_discrete id 11) [ | yes e ↦ grind (e)
-    | no nu120 ↦ elim (ℕ_discrete id 12) [ | yes e ↦ grind (e)
-    | no nu121 ↦ elim (ℕ_discrete id 13) [ | yes e ↦ grind (e)
-    | no nu122 ↦ elim (ℕ_discrete id 14) [ | yes e ↦ grind (e)
-    | no nu123 ↦ elim (ℕ_discrete id 15) [ | yes e ↦ grind (e)
-    | no nu124 ↦ elim (ℕ_discrete id 16) [ | yes e ↦ grind (e)
-    | no nu125 ↦ elim (ℕ_discrete id 17) [ | yes e ↦ grind (e)
-    | no nu126 ↦ elim (ℕ_discrete id 18) [ | yes e ↦ grind (e)
-    | no nu127 ↦ elim (ℕ_discrete id 19) [ | yes e ↦ grind (e)
-    | no nu128 ↦ elim (ℕ_discrete id 20) [ | yes e ↦ grind (e)
-    | no nu129 ↦ elim (ℕ_discrete id 21) [ | yes e ↦ grind (e)
-    | no nu130 ↦ elim (ℕ_discrete id 22) [ | yes e ↦ grind (e)
-    | no nu131 ↦ elim (ℕ_discrete id 23) [ | yes e ↦ grind (e)
-    | no nu132 ↦ elim (ℕ_discrete id 24) [ | yes e ↦ grind (e)
-    | no nu133 ↦ elim (ℕ_discrete id 25) [ | yes e ↦ grind (e)
-    | no nu134 ↦ let e : id ≡ 26 = omega (lo, hi) in grind (e) ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ]
+    elim (ℕ_discrete id 2) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq287 ↦ elim (ℕ_discrete id 3) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq288 ↦ elim (ℕ_discrete id 4) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq289 ↦ elim (ℕ_discrete id 5) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq290 ↦ elim (ℕ_discrete id 6) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq291 ↦ elim (ℕ_discrete id 7) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq292 ↦ elim (ℕ_discrete id 8) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq293 ↦ elim (ℕ_discrete id 9) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq294 ↦ elim (ℕ_discrete id 10) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq295 ↦ elim (ℕ_discrete id 11) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq296 ↦ elim (ℕ_discrete id 12) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq297 ↦ elim (ℕ_discrete id 13) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq298 ↦ elim (ℕ_discrete id 14) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq299 ↦ elim (ℕ_discrete id 15) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq300 ↦ elim (ℕ_discrete id 16) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq301 ↦ elim (ℕ_discrete id 17) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq302 ↦ elim (ℕ_discrete id 18) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq303 ↦ elim (ℕ_discrete id 19) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq304 ↦ elim (ℕ_discrete id 20) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq305 ↦ elim (ℕ_discrete id 21) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq306 ↦ elim (ℕ_discrete id 22) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq307 ↦ elim (ℕ_discrete id 23) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq308 ↦ elim (ℕ_discrete id 24) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq309 ↦ elim (ℕ_discrete id 25) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq310 ↦ elim (ℕ_discrete id 26) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq311 ↦ elim (ℕ_discrete id 27) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq312 ↦ elim (ℕ_discrete id 28) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq313 ↦ elim (ℕ_discrete id 29) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq314 ↦ elim (ℕ_discrete id 30) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq315 ↦ elim (ℕ_discrete id 31) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq316 ↦ elim (ℕ_discrete id 32) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq317 ↦ elim (ℕ_discrete id 33) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq318 ↦ elim (ℕ_discrete id 34) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq319 ↦ elim (ℕ_discrete id 35) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq320 ↦ elim (ℕ_discrete id 36) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq321 ↦ elim (ℕ_discrete id 37) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq322 ↦ elim (ℕ_discrete id 38) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq323 ↦ elim (ℕ_discrete id 39) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq324 ↦ elim (ℕ_discrete id 40) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq325 ↦ elim (ℕ_discrete id 41) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq326 ↦ elim (ℕ_discrete id 42) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq327 ↦ elim (ℕ_discrete id 43) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq328 ↦ elim (ℕ_discrete id 44) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq329 ↦ elim (ℕ_discrete id 45) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq330 ↦ elim (ℕ_discrete id 46) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq331 ↦ elim (ℕ_discrete id 47) [ | yes e ↦ subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega
+    | no nq332 ↦ let e : id ≡ 48 = omega (lo, hi, nq287, nq288, nq289, nq290, nq291, nq292, nq293, nq294, nq295, nq296, nq297, nq298, nq299, nq300, nq301, nq302, nq303, nq304, nq305, nq306, nq307, nq308, nq309, nq310, nq311, nq312, nq313, nq314, nq315, nq316, nq317, nq318, nq319, nq320, nq321, nq322, nq323, nq324, nq325, nq326, nq327, nq328, nq329, nq330, nq331, nq332) in subst (λ n. 0 < length (cmd_verb_of n)) (sym e) omega ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ]
 
 -- ---- 6. `complete::loop-idx` preserved ----
 
@@ -1036,6 +1476,16 @@ complete-loop-idx-preserved known =
 
 -- ---- 7. Bridge between `after-loop-scan` / `if-pos-eq0-2` and `IsCandidate` / `AcceptedWord` ----
 
+arg_kind_most : (id k : ℕ) → cmd_arg_kind_of id k ≤ 6
+arg_kind_most id k = grind_qf
+
+literal_at : (v : Vms) (mode group idx : ℕ) → 5 ≤ mode → mode ≤ 9 → idx < 4
+    → cand_at_of v mode group idx ≡ literal_of (mode - 3) idx
+literal_at v mode group idx lo hi lt = grind only (lo, hi, lt)
+
+literal_below : (mode idx : ℕ) → 5 ≤ mode → mode ≤ 9 → idx < 4 → idx < cand_limit_of mode
+literal_below mode idx lo hi lt = grind only (lo, hi, lt)
+
 -- Connects `IsCandidate` with `(mode, group)` chosen by `complete`.
 cand_equiv_from_mode : (v : Vms) (bs : List ℕ) (ln pos cs mode grp : ℕ)
     → Named v
@@ -1043,25 +1493,20 @@ cand_equiv_from_mode : (v : Vms) (bs : List ℕ) (ln pos cs mode grp : ℕ)
     → (pos ≡ 0 → mode ≡ 1)
     → (pos ≡ 1 → Says bs (past_blanks bs ln 0) (second_end bs ln (past_blanks bs ln 0)) the_word_help → mode ≡ 2)
     → (pos ≡ 1 → (g : ℕ) → 2 ≤ g → g ≤ 5 → Says bs (past_blanks bs ln 0) (second_end bs ln (past_blanks bs ln 0)) (group_word g) → (mode ≡ 3) × (grp ≡ g))
-    → (2 ≤ pos → (g id : ℕ) → 2 ≤ g → g ≤ 5 → 2 ≤ id → id ≤ 26 → cmd_group_of id ≡ g
+    → (2 ≤ pos → (g id : ℕ) → 2 ≤ g → g ≤ 5 → 2 ≤ id → id ≤ 48 → cmd_group_of id ≡ g
         → Says bs (past_blanks bs ln 0) (second_end bs ln (past_blanks bs ln 0)) (group_word g)
         → Says bs (second_start bs ln) (second_end bs ln (second_start bs ln)) (cmd_verb_of id)
-        → (cmd_arg_kind_of id (pos - 2) ≡ 1 → mode ≡ 5)
-          × (cmd_arg_kind_of id (pos - 2) ≡ 2 → mode ≡ 4))
+        → cmd_arg_kind_of id (pos - 2) ≢ 0 → mode ≡ cmd_arg_kind_of id (pos - 2) + 3)
     → (mode ≡ 1 → pos ≡ 0)
     → (mode ≡ 2 → (pos ≡ 1) × Says bs (past_blanks bs ln 0) (second_end bs ln (past_blanks bs ln 0)) the_word_help)
     → (mode ≡ 3 → (pos ≡ 1) × (2 ≤ grp) × (grp ≤ 5) × Says bs (past_blanks bs ln 0) (second_end bs ln (past_blanks bs ln 0)) (group_word grp))
-    → (mode ≡ 4 → (2 ≤ pos) × ((g : ℕ) × (id : ℕ) × (2 ≤ g) × (g ≤ 5) × (2 ≤ id) × (id ≤ 26) × (cmd_group_of id ≡ g)
+    → (4 ≤ mode → (2 ≤ pos) × ((g : ℕ) × (id : ℕ) × (2 ≤ g) × (g ≤ 5) × (2 ≤ id) × (id ≤ 48) × (cmd_group_of id ≡ g)
         × Says bs (past_blanks bs ln 0) (second_end bs ln (past_blanks bs ln 0)) (group_word g)
         × Says bs (second_start bs ln) (second_end bs ln (second_start bs ln)) (cmd_verb_of id)
-        × (cmd_arg_kind_of id (pos - 2) ≡ 2)))
-    → (mode ≡ 5 → (2 ≤ pos) × ((g : ℕ) × (id : ℕ) × (2 ≤ g) × (g ≤ 5) × (2 ≤ id) × (id ≤ 26) × (cmd_group_of id ≡ g)
-        × Says bs (past_blanks bs ln 0) (second_end bs ln (past_blanks bs ln 0)) (group_word g)
-        × Says bs (second_start bs ln) (second_end bs ln (second_start bs ln)) (cmd_verb_of id)
-        × (cmd_arg_kind_of id (pos - 2) ≡ 1)))
+        × (mode ≡ cmd_arg_kind_of id (pos - 2) + 3)))
     → (((cand : List ℕ) → IsCandidate v bs ln cand → (k : ℕ) × (k < cand_limit_of mode) × (0 < length (cand_at_of v mode grp k)) × (cand_at_of v mode grp k ≡ cand))
       × ((k : ℕ) → k < cand_limit_of mode → 0 < length (cand_at_of v mode grp k) → IsCandidate v bs ln (cand_at_of v mode grp k)))
-cand_equiv_from_mode v bs ln pos cs mode grp named peq m0 m1h m1g m2 r1 r2 r3 r4 r5 =
+cand_equiv_from_mode v bs ln pos cs mode grp named peq m0 m1h m1g m2 r1 r2 r3 r4 =
     ( (λ cand ic.
         elim ic [
           | inl c0 ↦
@@ -1110,18 +1555,27 @@ cand_equiv_from_mode v bs ln pos cs mode grp named peq m0 m1h m1g m2 r1 r2 r3 r4
               let mm = m2 p2 g id gl gh il ih ig sg sv in
               elim d.9 [
                 | inl vm_c ↦
-                    let m5 = mm.0 (subst (λ p. cmd_arg_kind_of id (p - 2) ≡ 1) (sym peq.0) vm_c.0) in
+                    let kind : cmd_arg_kind_of id (pos - 2) ≡ 1 = subst (λ p. cmd_arg_kind_of id (p - 2) ≡ 1) (sym peq.0) vm_c.0 in
+                    let m4 : mode ≡ 4 = omega (mm (omega kind), kind) in
                     let slot = vm_c.1.0 in
                     let slt = vm_c.1.1 in
                     let spres = vm_c.1.2 in
                     let ceq : cand_at_of v mode grp slot ≡ name_bytes (vm_name v slot) =
-                        grind only (m5, slt, spres) in
+                        grind only (m4, slt, spres) in
                     let nb = name_bytes_valid (vm_name v slot) (named.0 slot slt spres) in
-                    (slot, grind only (m5, slt), subst (λ l. 0 < length l) (sym ceq) (omega nb.0), ceq ∙ sym vm_c.1.3)
-                | inr any_c ↦
-                    let m4 = mm.1 (subst (λ p. cmd_arg_kind_of id (p - 2) ≡ 2) (sym peq.0) any_c.0) in
-                    let ceq : cand_at_of v mode grp 0 ≡ the_word_anyway = grind only (m4) in
-                    (0, grind only (m4), subst (λ l. 0 < length l) (sym ceq) omega, ceq ∙ sym any_c.1) ] ]),
+                    (slot, grind only (m4, slt), subst (λ l. 0 < length l) (sym ceq) (omega nb.0), ceq ∙ sym vm_c.1.3)
+                | inr lit ↦
+                    let back = sym peq.0 in
+                    let kind : 2 ≤ cmd_arg_kind_of id (pos - 2) = subst (λ p. 2 ≤ cmd_arg_kind_of id (p - 2)) back lit.0 in
+                    let few = arg_kind_most id (pos - 2) in
+                    let at = mm (omega kind) in
+                    let j = lit.1.0 in
+                    let its : literal_of (mode - 3) j ≡ literal_of (cmd_arg_kind_of id (cur_pos bs ln - 2)) j =
+                        let less : mode - 3 ≡ cmd_arg_kind_of id (pos - 2) = omega at in
+                        ap (λ n. literal_of n j) (less ∙ ap (λ p. cmd_arg_kind_of id (p - 2)) peq.0) in
+                    let ceq : cand_at_of v mode grp j ≡ literal_of (mode - 3) j = literal_at v mode grp j (omega (at, kind)) (omega (at, few)) lit.1.1 in
+                    (j, literal_below mode j (omega (at, kind)) (omega (at, few)) lit.1.1,
+                      subst (λ l. 0 < length l) (sym (ceq ∙ its)) lit.1.2, ceq ∙ its ∙ sym lit.1.3) ] ]),
       (λ k lk pos_len.
         elim (ℕ_discrete mode 1) [
           | yes m1 ↦
@@ -1138,31 +1592,36 @@ cand_equiv_from_mode v bs ln pos cs mode grp named peq m0 m1h m1g m2 r1 r2 r3 r4
               | no nm2 ↦ elim (ℕ_discrete mode 3) [
                   | yes m3 ↦
                       let h = r3 m3 in
-                      let lt25 : k < 25 = grind only (m3, lk) in
-                      let geq : cmd_group_of (k + 2) ≡ grp = grind only (m3, lt25, pos_len) in
-                      let ceq : cand_at_of v mode grp k ≡ cmd_verb_of (k + 2) = grind only (m3, lt25, geq) in
-                      inr (inr (inl (sym peq.0 ∙ h.0, (grp, h.1, h.2, h.3, (k + 2, omega, omega lt25, geq, ceq)))))
+                      let lt47 : k < 47 = grind only (m3, lk) in
+                      let geq : cmd_group_of (k + 2) ≡ grp = grind only (m3, lt47, pos_len) in
+                      let ceq : cand_at_of v mode grp k ≡ cmd_verb_of (k + 2) = grind only (m3, lt47, geq) in
+                      inr (inr (inl (sym peq.0 ∙ h.0, (grp, h.1, h.2, h.3, (k + 2, omega, omega lt47, geq, ceq)))))
                   | no nm3 ↦ elim (ℕ_discrete mode 4) [
                       | yes m4 ↦
-                          let h = r4 m4 in
-                          let k0 : k ≡ 0 = grind only (m4, lk) in
-                          let ceq : cand_at_of v mode grp k ≡ the_word_anyway = grind only (m4, k0) in
+                          let h = r4 (omega m4) in
+                          let lt64 : k < 64 = grind only (m4, lk) in
+                          let pres : Present v k = (vm_cand_some v grp k (subst (λ m. 0 < length (cand_at_of v m grp k)) m4 pos_len)).1 in
+                          let ceq : cand_at_of v mode grp k ≡ name_bytes (vm_name v k) =
+                              subst (λ m. cand_at_of v m grp k ≡ name_bytes (vm_name v k)) (sym m4) (vm_cand_is v grp k lt64 pres) in
                           let d = h.1 in
+                          let kind : cmd_arg_kind_of d.1 (pos - 2) ≡ 1 = omega (m4, d.9) in
                           inr (inr (inr (omega (peq.0, h.0),
                             (d.0, d.1, d.2, d.3, d.4, d.5, d.6, d.7, d.8,
-                             inr (subst (λ p. cmd_arg_kind_of d.1 (p - 2) ≡ 2) peq.0 d.9, ceq)))))
-                      | no nm4 ↦ elim (ℕ_discrete mode 5) [
-                          | yes m5 ↦
-                              let h = r5 m5 in
-                              let lt64 : k < 64 = grind only (m5, lk) in
-                              let pres : Present v k = λ z. grind only (m5, lt64, z, pos_len) in
-                              let ceq : cand_at_of v mode grp k ≡ name_bytes (vm_name v k) = grind only (m5, lt64, pres) in
-                              let d = h.1 in
-                              inr (inr (inr (omega (peq.0, h.0),
-                                (d.0, d.1, d.2, d.3, d.4, d.5, d.6, d.7, d.8,
-                                 inl (subst (λ p. cmd_arg_kind_of d.1 (p - 2) ≡ 1) peq.0 d.9,
-                                   (k, lt64, pres, ceq))))))
-                          | no nm5 ↦ absurd (grind only (nm1, nm2, nm3, nm4, nm5, lk)) ] ] ] ] ]) )
+                             inl (subst (λ p. cmd_arg_kind_of d.1 (p - 2) ≡ 1) peq.0 kind,
+                               (k, lt64, pres, ceq))))))
+                      | no nm4 ↦
+                          let in_ = literal_mode v mode grp k nm1 nm2 nm3 nm4 pos_len in
+                          let h = r4 (omega in_.0) in
+                          let d = h.1 in
+                          let kind : 2 ≤ cmd_arg_kind_of d.1 (pos - 2) = omega (in_.0, d.9) in
+                          let its : literal_of (mode - 3) k ≡ literal_of (cmd_arg_kind_of d.1 (cur_pos bs ln - 2)) k =
+                              let less : mode - 3 ≡ cmd_arg_kind_of d.1 (pos - 2) = omega d.9 in
+                              ap (λ n. literal_of n k) (less ∙ ap (λ p. cmd_arg_kind_of d.1 (p - 2)) peq.0) in
+                          let ceq = in_.3 ∙ its in
+                          inr (inr (inr (omega (peq.0, h.0),
+                            (d.0, d.1, d.2, d.3, d.4, d.5, d.6, d.7, d.8,
+                             inr (subst (λ p. 2 ≤ cmd_arg_kind_of d.1 (p - 2)) peq.0 kind,
+                               (k, in_.2, subst (λ l. 0 < length l) ceq pos_len, ceq)))))) ] ] ] ]) )
 
 -- Every candidate `cand` that `new_bytes[cs..w_end)` says is accepted by the shell's own lookup.
 cand_to_accepted : (v : Vms) (old_bytes : List ℕ) (old_len : ℕ) (new_bytes : List ℕ) (cs w_end : ℕ) (cand : List ℕ)
@@ -1193,9 +1652,7 @@ cand_to_accepted v ob ol nb cs w_end cand named ic says =
                        subst (λ l. Says nb cs w_end l) vm_c.1.3 says in
                    let res = resolve_present_name v vm_c.1.0 nb cs w_end named vm_c.1.1 vm_c.1.2 s in
                    inl (vm_c.0, res.0, res.1)
-               | inr any_c ↦
-                   let s : Says nb cs w_end the_word_anyway = subst (λ l. Says nb cs w_end l) any_c.1 says in
-                   inr (any_c.0, s) ])))) ]
+               | inr lit ↦ inr (lit.0, (lit.1.0, lit.1.1, lit.1.2, subst (λ l. Says nb cs w_end l) lit.1.3 says)) ])))) ]
 
 -- ---- 8. Helpers to unpack `after-loop-scan` and `if-pos-eq0-2` inside `complete` ----
 
@@ -1235,23 +1692,19 @@ cand_equiv_from_cm : (v : Vms) (bs : List ℕ) (ln pos cs w0s w0e w1s w1e mode g
     → (pos ≡ 0 → mode ≡ 1)
     → (pos ≡ 1 → Says bs w0s w0e the_word_help → mode ≡ 2)
     → (pos ≡ 1 → (g : ℕ) → 2 ≤ g → g ≤ 5 → Says bs w0s w0e (group_word g) → mode ≡ 3)
-    → (2 ≤ pos → (g id : ℕ) → 2 ≤ g → g ≤ 5 → 2 ≤ id → id ≤ 26 → cmd_group_of id ≡ g
+    → (2 ≤ pos → (g id : ℕ) → 2 ≤ g → g ≤ 5 → 2 ≤ id → id ≤ 48 → cmd_group_of id ≡ g
         → Says bs w0s w0e (group_word g) → Says bs w1s w1e (cmd_verb_of id)
-        → (cmd_arg_kind_of id (pos - 2) ≡ 1 → mode ≡ 5)
-          × (cmd_arg_kind_of id (pos - 2) ≡ 2 → mode ≡ 4))
+        → cmd_arg_kind_of id (pos - 2) ≢ 0 → mode ≡ cmd_arg_kind_of id (pos - 2) + 3)
     → (mode ≡ 1 → pos ≡ 0)
     → (mode ≡ 2 → (pos ≡ 1) × Says bs w0s w0e the_word_help)
     → (mode ≡ 3 → (pos ≡ 1) × ((g : ℕ) × (2 ≤ g) × (g ≤ 5) × Says bs w0s w0e (group_word g)))
-    → (mode ≡ 4 → (2 ≤ pos) × ((g : ℕ) × (id : ℕ) × (2 ≤ g) × (g ≤ 5) × (2 ≤ id) × (id ≤ 26)
+    → (4 ≤ mode → (2 ≤ pos) × ((g : ℕ) × (id : ℕ) × (2 ≤ g) × (g ≤ 5) × (2 ≤ id) × (id ≤ 48)
         × (cmd_group_of id ≡ g) × Says bs w0s w0e (group_word g) × Says bs w1s w1e (cmd_verb_of id)
-        × (cmd_arg_kind_of id (pos - 2) ≡ 2)))
-    → (mode ≡ 5 → (2 ≤ pos) × ((g : ℕ) × (id : ℕ) × (2 ≤ g) × (g ≤ 5) × (2 ≤ id) × (id ≤ 26)
-        × (cmd_group_of id ≡ g) × Says bs w0s w0e (group_word g) × Says bs w1s w1e (cmd_verb_of id)
-        × (cmd_arg_kind_of id (pos - 2) ≡ 1)))
+        × (mode ≡ cmd_arg_kind_of id (pos - 2) + 3)))
     → (mode ≡ 3 → (g : ℕ) → 1 ≤ g → g ≤ 5 → Says bs w0s w0e (group_word g) → grp ≡ g)
     → (((cand : List ℕ) → IsCandidate v bs ln cand → (k : ℕ) × (k < cand_limit_of mode) × (0 < length (cand_at_of v mode grp k)) × (cand_at_of v mode grp k ≡ cand))
       × ((k : ℕ) → k < cand_limit_of mode → 0 < length (cand_at_of v mode grp k) → IsCandidate v bs ln (cand_at_of v mode grp k)))
-cand_equiv_from_cm v bs ln pos cs w0s w0e w1s w1e mode grp named peq w0p w1p m0 m1h m1g m2 r1 r2 r3 r4 r5 gfound =
+cand_equiv_from_cm v bs ln pos cs w0s w0e w1s w1e mode grp named peq w0p w1p m0 m1h m1g m2 r1 r2 r3 r4 gfound =
     let lift_w0 : (w : List ℕ) → 1 ≤ pos → Says bs (past_blanks bs ln 0) (second_end bs ln (past_blanks bs ln 0)) w → Says bs w0s w0e w =
         λ w p1 s.
           let h = w0p p1 in
@@ -1297,13 +1750,6 @@ cand_equiv_from_cm v bs ln pos cs w0s w0e w1s w1e mode grp named peq w0p w1p m0 
           drop_w0 (group_word d.0) (omega h.0) d.7,
           drop_w1 (cmd_verb_of d.1) h.0 d.8,
           d.9)))
-      (λ m5.
-        let h = r5 m5 in
-        let d = h.1 in
-        (h.0, (d.0, d.1, d.2, d.3, d.4, d.5, d.6,
-          drop_w0 (group_word d.0) (omega h.0) d.7,
-          drop_w1 (cmd_verb_of d.1) h.0 d.8,
-          d.9)))
 
 -- ---- 9. `complete` return-point goals ----
 
@@ -1325,7 +1771,7 @@ complete-returns-then-matches-eq0-clause-maximal known c1 mc _ =
         known.loop-scan.w0_s known.loop-scan.w0_e known.loop-scan.w1_s known.loop-scan.w1_e
         known.complete_mode-mode.result known.if-mode-eq3.group known.requires.0 peq
         (λ p1. let h = sc.8 p1 in (h.0, h.1)) (λ p2. let h = sc.10 p2 in (h.0, h.1))
-        cm.m0 cm.m1h cm.m1g cm.m2 cm.r1 cm.r2 cm.r3 cm.r4 cm.r5
+        cm.m0 cm.m1h cm.m1g cm.m2 cm.r1 cm.r2 cm.r3 cm.r4
         (λ m3 g lo hi sg. elim known.if-mode-eq3.branch [
           | inl w ↦ w.group-is ∙ w.lookup_group-group.ensures.found g lo hi sg
           | inr w ↦ absurd (w.if-mode-eq3.is m3) ]) in
@@ -1363,7 +1809,7 @@ complete-returns-then-matches-eq1-clause-none_unchanged known no_mc =
         known.loop-scan.w0_s known.loop-scan.w0_e known.loop-scan.w1_s known.loop-scan.w1_e
         known.complete_mode-mode.result known.if-mode-eq3.group known.requires.0 peq
         (λ p1. let h = sc.8 p1 in (h.0, h.1)) (λ p2. let h = sc.10 p2 in (h.0, h.1))
-        cm.m0 cm.m1h cm.m1g cm.m2 cm.r1 cm.r2 cm.r3 cm.r4 cm.r5
+        cm.m0 cm.m1h cm.m1g cm.m2 cm.r1 cm.r2 cm.r3 cm.r4
         (λ m3 g lo hi sg. elim known.if-mode-eq3.branch [
           | inl w ↦ w.group-is ∙ w.lookup_group-group.ensures.found g lo hi sg
           | inr w ↦ absurd (w.if-mode-eq3.is m3) ]) in
@@ -1396,7 +1842,7 @@ complete-returns-then-matches-eq1-clause-none_ruled_out known cand mc =
         known.loop-scan.w0_s known.loop-scan.w0_e known.loop-scan.w1_s known.loop-scan.w1_e
         known.complete_mode-mode.result known.if-mode-eq3.group known.requires.0 peq
         (λ p1. let h = sc.8 p1 in (h.0, h.1)) (λ p2. let h = sc.10 p2 in (h.0, h.1))
-        cm.m0 cm.m1h cm.m1g cm.m2 cm.r1 cm.r2 cm.r3 cm.r4 cm.r5
+        cm.m0 cm.m1h cm.m1g cm.m2 cm.r1 cm.r2 cm.r3 cm.r4
         (λ m3 g lo hi sg. elim known.if-mode-eq3.branch [
           | inl w ↦ w.group-is ∙ w.lookup_group-group.ensures.found g lo hi sg
           | inr w ↦ absurd (w.if-mode-eq3.is m3) ]) in
@@ -1500,7 +1946,7 @@ complete-returns-then-matches-eq1-clause-space_unique known lt_len last_sp =
         known.loop-scan.w0_s known.loop-scan.w0_e known.loop-scan.w1_s known.loop-scan.w1_e
         mode grp known.requires.0 peq
         (λ p1. let h = sc.8 p1 in (h.0, h.1)) (λ p2. let h = sc.10 p2 in (h.0, h.1))
-        cm.m0 cm.m1h cm.m1g cm.m2 cm.r1 cm.r2 cm.r3 cm.r4 cm.r5
+        cm.m0 cm.m1h cm.m1g cm.m2 cm.r1 cm.r2 cm.r3 cm.r4
         (λ m3 g lo hi sg. elim known.if-mode-eq3.branch [
           | inl w ↦ w.group-is ∙ w.lookup_group-group.ensures.found g lo hi sg
           | inr w ↦ absurd (w.if-mode-eq3.is m3) ]) in
@@ -1587,7 +2033,7 @@ complete-returns-then-matches-eq1-clause-maximal known c1 mc1 no_sp_added =
         known.loop-scan.w0_s known.loop-scan.w0_e known.loop-scan.w1_s known.loop-scan.w1_e
         mode grp known.requires.0 peq
         (λ p1. let h = sc.8 p1 in (h.0, h.1)) (λ p2. let h = sc.10 p2 in (h.0, h.1))
-        cm.m0 cm.m1h cm.m1g cm.m2 cm.r1 cm.r2 cm.r3 cm.r4 cm.r5
+        cm.m0 cm.m1h cm.m1g cm.m2 cm.r1 cm.r2 cm.r3 cm.r4
         (λ m3 g lo hi sg. elim known.if-mode-eq3.branch [
           | inl w ↦ w.group-is ∙ w.lookup_group-group.ensures.found g lo hi sg
           | inr w ↦ absurd (w.if-mode-eq3.is m3) ]) in
@@ -1698,7 +2144,7 @@ complete-returns-clause-none_unchanged known no_mc =
         known.loop-scan.w0_s known.loop-scan.w0_e known.loop-scan.w1_s known.loop-scan.w1_e
         mode grp known.requires.0 peq
         (λ p1. let h = sc.8 p1 in (h.0, h.1)) (λ p2. let h = sc.10 p2 in (h.0, h.1))
-        cm.m0 cm.m1h cm.m1g cm.m2 cm.r1 cm.r2 cm.r3 cm.r4 cm.r5
+        cm.m0 cm.m1h cm.m1g cm.m2 cm.r1 cm.r2 cm.r3 cm.r4
         (λ m3 g lo hi sg. elim known.if-mode-eq3.branch [
           | inl w ↦ w.group-is ∙ w.lookup_group-group.ensures.found g lo hi sg
           | inr w ↦ absurd (w.if-mode-eq3.is m3) ]) in
@@ -1761,7 +2207,7 @@ complete-returns-clause-none_ruled_out known cand mc =
         known.loop-scan.w0_s known.loop-scan.w0_e known.loop-scan.w1_s known.loop-scan.w1_e
         mode grp known.requires.0 peq
         (λ p1. let h = sc.8 p1 in (h.0, h.1)) (λ p2. let h = sc.10 p2 in (h.0, h.1))
-        cm.m0 cm.m1h cm.m1g cm.m2 cm.r1 cm.r2 cm.r3 cm.r4 cm.r5
+        cm.m0 cm.m1h cm.m1g cm.m2 cm.r1 cm.r2 cm.r3 cm.r4
         (λ m3 g lo hi sg. elim known.if-mode-eq3.branch [
           | inl w ↦ w.group-is ∙ w.lookup_group-group.ensures.found g lo hi sg
           | inr w ↦ absurd (w.if-mode-eq3.is m3) ]) in
@@ -1851,7 +2297,7 @@ complete-returns-clause-maximal known c1 mc1 _ =
         known.loop-scan.w0_s known.loop-scan.w0_e known.loop-scan.w1_s known.loop-scan.w1_e
         mode grp known.requires.0 peq
         (λ p1. let h = sc.8 p1 in (h.0, h.1)) (λ p2. let h = sc.10 p2 in (h.0, h.1))
-        cm.m0 cm.m1h cm.m1g cm.m2 cm.r1 cm.r2 cm.r3 cm.r4 cm.r5
+        cm.m0 cm.m1h cm.m1g cm.m2 cm.r1 cm.r2 cm.r3 cm.r4
         (λ m3 g lo hi sg. elim known.if-mode-eq3.branch [
           | inl w ↦ w.group-is ∙ w.lookup_group-group.ensures.found g lo hi sg
           | inr w ↦ absurd (w.if-mode-eq3.is m3) ]) in
@@ -2005,64 +2451,134 @@ group_word_inj g1 g2 lo1 hi1 lo2 hi2 eq =
     sym (recover g1 lo1 hi1) ∙ ap (λ w. inv_g (group_key w)) eq ∙ recover g2 lo2 hi2
 
 verb_key : ℕ → List ℕ → ℕ
-verb_key g w = g * 65536 + get_or w 0 0 * 256 + get_or w 2 0
+verb_key g w = g * 100000000 + length w * 1000000 + get_or w 0 0 * 1000 + get_or w 2 0
 
--- Recovers command id `2..=26` from `(cmd_group_of id, byte 0, byte 2)` of `cmd_verb_of id`.
+-- Recovers command id `2..=48` from its group and its verb's length, byte 0 and byte 2.
 verb_key_inv : ℕ → ℕ
 verb_key_inv k =
-    cond (eqb k (2 * 65536 + 108 * 256 + 115)) 2
-      (cond (eqb k (2 * 65536 + 99 * 256 + 101)) 3
-        (cond (eqb k (2 * 65536 + 100 * 256 + 108)) 4
-          (cond (eqb k (2 * 65536 + 115 * 256 + 97)) 5
-            (cond (eqb k (2 * 65536 + 99 * 256 + 110)) 6
-              (cond (eqb k (2 * 65536 + 115 * 256 + 111)) 7
-                (cond (eqb k (2 * 65536 + 99 * 256 + 111)) 8
-                  (cond (eqb k (3 * 65536 + 108 * 256 + 115)) 9
-                    (cond (eqb k (3 * 65536 + 99 * 256 + 101)) 10
-                      (cond (eqb k (3 * 65536 + 99 * 256 + 111)) 11
-                        (cond (eqb k (3 * 65536 + 100 * 256 + 108)) 12
-                          (cond (eqb k (3 * 65536 + 105 * 256 + 102)) 13
-                            (cond (eqb k (3 * 65536 + 114 * 256 + 97)) 14
-                              (cond (eqb k (3 * 65536 + 119 * 256 + 105)) 15
-                                (cond (eqb k (3 * 65536 + 97 * 256 + 116)) 16
-                                  (cond (eqb k (3 * 65536 + 100 * 256 + 116)) 17
-                                    (cond (eqb k (3 * 65536 + 102 * 256 + 114)) 18
-                                      (cond (eqb k (4 * 65536 + 115 * 256 + 97)) 19
-                                        (cond (eqb k (4 * 65536 + 108 * 256 + 115)) 20
-                                          (cond (eqb k (4 * 65536 + 102 * 256 + 114)) 21
-                                            (cond (eqb k (4 * 65536 + 117 * 256 + 102)) 22
-                                              (cond (eqb k (5 * 65536 + 117 * 256 + 98)) 23
-                                                (cond (eqb k (5 * 65536 + 98 * 256 + 111)) 24
-                                                  (cond (eqb k (5 * 65536 + 114 * 256 + 98)) 25 26)))))))))))))))))))))))
+    cond (eqb k 204108115) 2 (
+    cond (eqb k 206099101) 3 (
+    cond (eqb k 206100108) 4 (
+    cond (eqb k 205115097) 5 (
+    cond (eqb k 207099110) 6 (
+    cond (eqb k 204115111) 7 (
+    cond (eqb k 205099111) 8 (
+    cond (eqb k 304108115) 9 (
+    cond (eqb k 306099101) 10 (
+    cond (eqb k 305099111) 11 (
+    cond (eqb k 306100108) 12 (
+    cond (eqb k 304105102) 13 (
+    cond (eqb k 304114097) 14 (
+    cond (eqb k 305119105) 15 (
+    cond (eqb k 306097116) 16 (
+    cond (eqb k 306100116) 17 (
+    cond (eqb k 306102114) 18 (
+    cond (eqb k 406115097) 19 (
+    cond (eqb k 404108115) 20 (
+    cond (eqb k 407102114) 21 (
+    cond (eqb k 409117102) 22 (
+    cond (eqb k 503117098) 23 (
+    cond (eqb k 504098111) 24 (
+    cond (eqb k 506114098) 25 (
+    cond (eqb k 506114112) 26 (
+    cond (eqb k 207115115) 27 (
+    cond (eqb k 206114115) 28 (
+    cond (eqb k 207114115) 29 (
+    cond (eqb k 203106098) 30 (
+    cond (eqb k 206099110) 31 (
+    cond (eqb k 307117103) 32 (
+    cond (eqb k 306105097) 33 (
+    cond (eqb k 305105097) 34 (
+    cond (eqb k 307100115) 35 (
+    cond (eqb k 307114099) 36 (
+    cond (eqb k 408115105) 37 (
+    cond (eqb k 405112114) 38 (
+    cond (eqb k 406115105) 39 (
+    cond (eqb k 408117115) 40 (
+    cond (eqb k 404112117) 41 (
+    cond (eqb k 405116117) 42 (
+    cond (eqb k 406117112) 43 (
+    cond (eqb k 407112105) 44 (
+    cond (eqb k 407103116) 45 (
+    cond (eqb k 409117103) 46 (
+    cond (eqb k 406117108) 47 (
+    48))))))))))))))))))))))))))))))))))))))))))))))
 
-verb_key_recover : (id : ℕ) → 2 ≤ id → id ≤ 26 → verb_key_inv (verb_key (cmd_group_of id) (cmd_verb_of id)) ≡ id
+verb_key_recover : (id : ℕ) → 2 ≤ id → id ≤ 48 → verb_key_inv (verb_key (cmd_group_of id) (cmd_verb_of id)) ≡ id
 unfolding verb_key_inv verb_key
 verb_key_recover id lo hi =
-    elim (ℕ_discrete id 2) [ | yes e ↦ grind (e)
-    | no nu2 ↦ elim (ℕ_discrete id 3) [ | yes e ↦ grind (e)
-    | no nu3 ↦ elim (ℕ_discrete id 4) [ | yes e ↦ grind (e)
-    | no nu4 ↦ elim (ℕ_discrete id 5) [ | yes e ↦ grind (e)
-    | no nu5 ↦ elim (ℕ_discrete id 6) [ | yes e ↦ grind (e)
-    | no nu6 ↦ elim (ℕ_discrete id 7) [ | yes e ↦ grind (e)
-    | no nu7 ↦ elim (ℕ_discrete id 8) [ | yes e ↦ grind (e)
-    | no nu8 ↦ elim (ℕ_discrete id 9) [ | yes e ↦ grind (e)
-    | no nu9 ↦ elim (ℕ_discrete id 10) [ | yes e ↦ grind (e)
-    | no nu10 ↦ elim (ℕ_discrete id 11) [ | yes e ↦ grind (e)
-    | no nu11 ↦ elim (ℕ_discrete id 12) [ | yes e ↦ grind (e)
-    | no nu12 ↦ elim (ℕ_discrete id 13) [ | yes e ↦ grind (e)
-    | no nu13 ↦ elim (ℕ_discrete id 14) [ | yes e ↦ grind (e)
-    | no nu14 ↦ elim (ℕ_discrete id 15) [ | yes e ↦ grind (e)
-    | no nu15 ↦ elim (ℕ_discrete id 16) [ | yes e ↦ grind (e)
-    | no nu16 ↦ elim (ℕ_discrete id 17) [ | yes e ↦ grind (e)
-    | no nu17 ↦ elim (ℕ_discrete id 18) [ | yes e ↦ grind (e)
-    | no nu18 ↦ elim (ℕ_discrete id 19) [ | yes e ↦ grind (e)
-    | no nu19 ↦ elim (ℕ_discrete id 20) [ | yes e ↦ grind (e)
-    | no nu20 ↦ elim (ℕ_discrete id 21) [ | yes e ↦ grind (e)
-    | no nu21 ↦ elim (ℕ_discrete id 22) [ | yes e ↦ grind (e)
-    | no nu22 ↦ elim (ℕ_discrete id 23) [ | yes e ↦ grind (e)
-    | no nu23 ↦ elim (ℕ_discrete id 24) [ | yes e ↦ grind (e)
-    | no nu24 ↦ elim (ℕ_discrete id 25) [ | yes e ↦ grind (e)
-    | no nu25 ↦ let e : id ≡ 26 = omega (lo, hi, nu2, nu3, nu4, nu5, nu6, nu7, nu8, nu9, nu10, nu11, nu12, nu13, nu14, nu15, nu16, nu17, nu18, nu19, nu20, nu21, nu22, nu23, nu24, nu25) in grind (e) ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ]
+    elim (ℕ_discrete id 2) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq333 ↦ elim (ℕ_discrete id 3) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq334 ↦ elim (ℕ_discrete id 4) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq335 ↦ elim (ℕ_discrete id 5) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq336 ↦ elim (ℕ_discrete id 6) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq337 ↦ elim (ℕ_discrete id 7) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq338 ↦ elim (ℕ_discrete id 8) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq339 ↦ elim (ℕ_discrete id 9) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq340 ↦ elim (ℕ_discrete id 10) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq341 ↦ elim (ℕ_discrete id 11) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq342 ↦ elim (ℕ_discrete id 12) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq343 ↦ elim (ℕ_discrete id 13) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq344 ↦ elim (ℕ_discrete id 14) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq345 ↦ elim (ℕ_discrete id 15) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq346 ↦ elim (ℕ_discrete id 16) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq347 ↦ elim (ℕ_discrete id 17) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq348 ↦ elim (ℕ_discrete id 18) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq349 ↦ elim (ℕ_discrete id 19) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq350 ↦ elim (ℕ_discrete id 20) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq351 ↦ elim (ℕ_discrete id 21) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq352 ↦ elim (ℕ_discrete id 22) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq353 ↦ elim (ℕ_discrete id 23) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq354 ↦ elim (ℕ_discrete id 24) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq355 ↦ elim (ℕ_discrete id 25) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq356 ↦ elim (ℕ_discrete id 26) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq357 ↦ elim (ℕ_discrete id 27) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq358 ↦ elim (ℕ_discrete id 28) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq359 ↦ elim (ℕ_discrete id 29) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq360 ↦ elim (ℕ_discrete id 30) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq361 ↦ elim (ℕ_discrete id 31) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq362 ↦ elim (ℕ_discrete id 32) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq363 ↦ elim (ℕ_discrete id 33) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq364 ↦ elim (ℕ_discrete id 34) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq365 ↦ elim (ℕ_discrete id 35) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq366 ↦ elim (ℕ_discrete id 36) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq367 ↦ elim (ℕ_discrete id 37) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq368 ↦ elim (ℕ_discrete id 38) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq369 ↦ elim (ℕ_discrete id 39) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq370 ↦ elim (ℕ_discrete id 40) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq371 ↦ elim (ℕ_discrete id 41) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq372 ↦ elim (ℕ_discrete id 42) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq373 ↦ elim (ℕ_discrete id 43) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq374 ↦ elim (ℕ_discrete id 44) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq375 ↦ elim (ℕ_discrete id 45) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq376 ↦ elim (ℕ_discrete id 46) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq377 ↦ elim (ℕ_discrete id 47) [ | yes e ↦ subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl
+    | no nq378 ↦ let e : id ≡ 48 = omega (lo, hi, nq333, nq334, nq335, nq336, nq337, nq338, nq339, nq340, nq341, nq342, nq343, nq344, nq345, nq346, nq347, nq348, nq349, nq350, nq351, nq352, nq353, nq354, nq355, nq356, nq357, nq358, nq359, nq360, nq361, nq362, nq363, nq364, nq365, nq366, nq367, nq368, nq369, nq370, nq371, nq372, nq373, nq374, nq375, nq376, nq377, nq378) in subst (λ n. verb_key_inv (verb_key (cmd_group_of n) (cmd_verb_of n)) ≡ n) (sym e) refl ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ]
+
+-- Two words of one kind differ in their first letter.
+literal_key_inv : ℕ → ℕ → ℕ
+literal_key_inv kind b = cond (eqb kind 4) (cond (eqb b 108) 0 (cond (eqb b 110) 1 (cond (eqb b 114) 2 3))) (cond (eqb kind 5) (cond (eqb b 97) 0 1) 0)
+
+literal_recover : (kind idx : ℕ) → 0 < length (literal_of kind idx) → literal_key_inv kind (get_or (literal_of kind idx) 0 0) ≡ idx
+unfolding literal_key_inv
+literal_recover kind idx lt =
+    elim (ℕ_discrete kind 2) [
+      | yes e ↦ elim (ℕ_discrete idx 0) [ | yes z ↦ grind (e, z) | no nz ↦ absurd (grind only (e, nz, lt)) ]
+      | no n2 ↦ elim (ℕ_discrete kind 3) [
+          | yes e ↦ elim (ℕ_discrete idx 0) [ | yes z ↦ grind (e, z) | no nz ↦ absurd (grind only (e, nz, lt)) ]
+          | no n3 ↦ elim (ℕ_discrete kind 4) [
+              | yes e ↦ elim (ℕ_discrete idx 0) [
+                  | yes z ↦ grind (e, z)
+                  | no z0 ↦ elim (ℕ_discrete idx 1) [
+                      | yes z ↦ grind (e, z)
+                      | no z1 ↦ elim (ℕ_discrete idx 2) [
+                          | yes z ↦ grind (e, z)
+                          | no z2 ↦ elim (ℕ_discrete idx 3) [ | yes z ↦ grind (e, z) | no z3 ↦ absurd (grind only (e, z0, z1, z2, z3, lt)) ] ] ] ]
+              | no n4 ↦ elim (ℕ_discrete kind 5) [
+                  | yes e ↦ elim (ℕ_discrete idx 0) [
+                      | yes z ↦ grind (e, z)
+                      | no z0 ↦ elim (ℕ_discrete idx 1) [ | yes z ↦ grind (e, z) | no z1 ↦ absurd (grind only (e, z0, z1, lt)) ] ]
+                  | no n5 ↦ absurd (grind only (n2, n3, n4, n5, lt)) ] ] ] ]
 
 cand_at_injective : (v : Vms) (mode group i j : ℕ) → Named v
     → i < cand_limit_of mode → j < cand_limit_of mode → i ≢ j
@@ -2087,8 +2603,8 @@ cand_at_injective v mode group i j named li lj ne pi pj eq =
               absurd (ne (omega geq))
           | no nm2 ↦ elim (ℕ_discrete mode 3) [
               | yes m3 ↦
-                  let l1 : i < 25 = grind only (m3, li) in
-                  let l2 : j < 25 = grind only (m3, lj) in
+                  let l1 : i < 47 = grind only (m3, li) in
+                  let l2 : j < 47 = grind only (m3, lj) in
                   let g1 : cmd_group_of (i + 2) ≡ group = grind only (m3, l1, pi) in
                   let g2 : cmd_group_of (j + 2) ≡ group = grind only (m3, l2, pj) in
                   let e1 : cand_at_of v mode group i ≡ cmd_verb_of (i + 2) = grind only (m3, l1, g1) in
@@ -2101,30 +2617,34 @@ cand_at_injective v mode group i j named li lj ne pi pj eq =
                   absurd (ne (omega ideq))
               | no nm3 ↦ elim (ℕ_discrete mode 4) [
                   | yes m4 ↦
-                      let l1 : i < 1 = grind only (m4, li) in
-                      let l2 : j < 1 = grind only (m4, lj) in
-                      absurd (ne (omega (l1, l2)))
-                  | no nm4 ↦ elim (ℕ_discrete mode 5) [
-                      | yes m5 ↦
-                          let l1 : i < 64 = grind only (m5, li) in
-                          let l2 : j < 64 = grind only (m5, lj) in
-                          let p1 : Present v i = λ z. grind only (m5, l1, z, pi) in
-                          let p2 : Present v j = λ z. grind only (m5, l2, z, pj) in
-                          let e1 : cand_at_of v mode group i ≡ name_bytes (vm_name v i) = grind only (m5, l1, p1) in
-                          let e2 : cand_at_of v mode group j ≡ name_bytes (vm_name v j) = grind only (m5, l2, p2) in
-                          let nbeq : name_bytes (vm_name v i) ≡ name_bytes (vm_name v j) = sym e1 ∙ eq ∙ e2 in
-                          let nb1 = name_bytes_valid (vm_name v i) (named.0 i l1 p1) in
-                          let nb2 = name_bytes_valid (vm_name v j) (named.0 j l2 p2) in
-                          let self_says : (ws : List ℕ) → Says ws 0 (length ws) ws = λ ws.
-                              (omega, λ k _. ap (λ x. get_or ws x 0) omega) in
-                          let s2 : Says (name_bytes (vm_name v i)) 0 (length (name_bytes (vm_name v i))) (name_bytes (vm_name v j)) =
-                              subst (λ w. Says (name_bytes (vm_name v i)) 0 (length (name_bytes (vm_name v i))) w) nbeq (self_says (name_bytes (vm_name v i))) in
-                          let nmeq : vm_name v i ≡ vm_name v j =
-                              sym (nb1.4 (name_bytes (vm_name v i)) 0 (length (name_bytes (vm_name v i))) (self_says (name_bytes (vm_name v i))))
-                                ∙ nb2.4 (name_bytes (vm_name v i)) 0 (length (name_bytes (vm_name v i))) s2 in
-                          let diff = named.2 i j l1 l2 ne p1 p2 in
-                          absurd (grind only (diff, nmeq))
-                      | no nm5 ↦ absurd (grind only (nm1, nm2, nm3, nm4, nm5, li)) ] ] ] ] ]
+                      let s1 = vm_cand_some v group i (subst (λ m. 0 < length (cand_at_of v m group i)) m4 pi) in
+                      let l1 = s1.0 in
+                      let p1 = s1.1 in
+                      let e1 : cand_at_of v mode group i ≡ name_bytes (vm_name v i) =
+                          subst (λ m. cand_at_of v m group i ≡ name_bytes (vm_name v i)) (sym m4) (vm_cand_is v group i l1 p1) in
+                      let s2 = vm_cand_some v group j (subst (λ m. 0 < length (cand_at_of v m group j)) m4 pj) in
+                      let l2 = s2.0 in
+                      let p2 = s2.1 in
+                      let e2 : cand_at_of v mode group j ≡ name_bytes (vm_name v j) =
+                          subst (λ m. cand_at_of v m group j ≡ name_bytes (vm_name v j)) (sym m4) (vm_cand_is v group j l2 p2) in
+                      let nbeq : name_bytes (vm_name v i) ≡ name_bytes (vm_name v j) = sym e1 ∙ eq ∙ e2 in
+                      let nb1 = name_bytes_valid (vm_name v i) (named.0 i l1 p1) in
+                      let nb2 = name_bytes_valid (vm_name v j) (named.0 j l2 p2) in
+                      let self_says : (ws : List ℕ) → Says ws 0 (length ws) ws = λ ws.
+                          (omega, λ k _. ap (λ x. get_or ws x 0) omega) in
+                      let says2 : Says (name_bytes (vm_name v i)) 0 (length (name_bytes (vm_name v i))) (name_bytes (vm_name v j)) =
+                          subst (λ w. Says (name_bytes (vm_name v i)) 0 (length (name_bytes (vm_name v i))) w) nbeq (self_says (name_bytes (vm_name v i))) in
+                      let nmeq : vm_name v i ≡ vm_name v j =
+                          sym (nb1.4 (name_bytes (vm_name v i)) 0 (length (name_bytes (vm_name v i))) (self_says (name_bytes (vm_name v i))))
+                            ∙ nb2.4 (name_bytes (vm_name v i)) 0 (length (name_bytes (vm_name v i))) says2 in
+                      let diff = named.2 i j l1 l2 ne p1 p2 in
+                      absurd (grind only (diff, nmeq))
+                  | no nm4 ↦
+                      let a = literal_mode v mode group i nm1 nm2 nm3 nm4 pi in
+                      let b = literal_mode v mode group j nm1 nm2 nm3 nm4 pj in
+                      absurd (ne (sym (literal_recover (mode - 3) i (subst (λ l. 0 < length l) a.3 pi))
+                        ∙ ap (λ l. literal_key_inv (mode - 3) (get_or l 0 0)) (sym a.3 ∙ eq ∙ b.3)
+                        ∙ literal_recover (mode - 3) j (subst (λ l. 0 < length l) b.3 pj))) ] ] ] ]
 
 pub complete-returns-then-matches-eq0-clause-unique_space {𝓁} : complete-returns-then-matches-eq0-clause-unique_space-goal {𝓁}
 complete-returns-then-matches-eq0-clause-unique_space known cand mc _ _ =
@@ -2146,7 +2666,7 @@ complete-returns-then-matches-eq0-clause-unique_space known cand mc _ _ =
         known.loop-scan.w0_s known.loop-scan.w0_e known.loop-scan.w1_s known.loop-scan.w1_e
         mode grp known.requires.0 peq
         (λ p1. let h = sc.8 p1 in (h.0, h.1)) (λ p2. let h = sc.10 p2 in (h.0, h.1))
-        cm.m0 cm.m1h cm.m1g cm.m2 cm.r1 cm.r2 cm.r3 cm.r4 cm.r5
+        cm.m0 cm.m1h cm.m1g cm.m2 cm.r1 cm.r2 cm.r3 cm.r4
         (λ m3 g lo hi sg. elim known.if-mode-eq3.branch [
           | inl w ↦ w.group-is ∙ w.lookup_group-group.ensures.found g lo hi sg
           | inr w ↦ absurd (w.if-mode-eq3.is m3) ]) in
@@ -2183,7 +2703,7 @@ complete-returns-then-matches-eq0-clause-completed known =
               known.loop-scan.w0_s known.loop-scan.w0_e known.loop-scan.w1_s known.loop-scan.w1_e
               mode grp known.requires.0 peq
               (λ p1. let h = sc.8 p1 in (h.0, h.1)) (λ p2. let h = sc.10 p2 in (h.0, h.1))
-              cm.m0 cm.m1h cm.m1g cm.m2 cm.r1 cm.r2 cm.r3 cm.r4 cm.r5
+              cm.m0 cm.m1h cm.m1g cm.m2 cm.r1 cm.r2 cm.r3 cm.r4
               (λ m3 g lo hi sg. elim known.if-mode-eq3.branch [
                 | inl w ↦ w.group-is ∙ w.lookup_group-group.ensures.found g lo hi sg
                 | inr w ↦ absurd (w.if-mode-eq3.is m3) ]) in
@@ -2225,7 +2745,7 @@ complete-returns-then-matches-eq1-clause-unique_space known cand mc _ lt96 =
         known.loop-scan.w0_s known.loop-scan.w0_e known.loop-scan.w1_s known.loop-scan.w1_e
         mode grp known.requires.0 peq
         (λ p1. let h = sc.8 p1 in (h.0, h.1)) (λ p2. let h = sc.10 p2 in (h.0, h.1))
-        cm.m0 cm.m1h cm.m1g cm.m2 cm.r1 cm.r2 cm.r3 cm.r4 cm.r5
+        cm.m0 cm.m1h cm.m1g cm.m2 cm.r1 cm.r2 cm.r3 cm.r4
         (λ m3 g lo hi sg. elim known.if-mode-eq3.branch [
           | inl w ↦ w.group-is ∙ w.lookup_group-group.ensures.found g lo hi sg
           | inr w ↦ absurd (w.if-mode-eq3.is m3) ]) in
@@ -2312,7 +2832,7 @@ complete-returns-clause-unique_space known cand _ only_cand _ =
         known.loop-scan.w0_s known.loop-scan.w0_e known.loop-scan.w1_s known.loop-scan.w1_e
         mode grp known.requires.0 peq
         (λ p1. let h = sc.8 p1 in (h.0, h.1)) (λ p2. let h = sc.10 p2 in (h.0, h.1))
-        cm.m0 cm.m1h cm.m1g cm.m2 cm.r1 cm.r2 cm.r3 cm.r4 cm.r5
+        cm.m0 cm.m1h cm.m1g cm.m2 cm.r1 cm.r2 cm.r3 cm.r4
         (λ m3 g lo hi sg. elim known.if-mode-eq3.branch [
           | inl w ↦ w.group-is ∙ w.lookup_group-group.ensures.found g lo hi sg
           | inr w ↦ absurd (w.if-mode-eq3.is m3) ]) in
@@ -2358,3 +2878,87 @@ complete-returns-clause-completed known =
       complete-returns-clause-unique_space known,
       complete-returns-clause-maximal known,
       complete-returns-clause-accepted known)
+
+-- ---- 10. The names of images ----
+
+-- What the line has from `start` on, with what was added, is how the name begins.
+goes_on : (old new first text : List ℕ) (start len cur ext lcp : ℕ) → cur ≡ len - start → start ≤ len → ext ≡ lcp - cur → cur ≤ lcp
+    → Matches old start len text → ((j : ℕ) → j < lcp → get_or first j 0 ≡ get_or text j 0)
+    → ((i : ℕ) → i < len → get_or new i 0 ≡ get_or old i 0) → ((i : ℕ) → i < ext → get_or new (len + i) 0 ≡ get_or first (cur + i) 0)
+    → (i : ℕ) → i < lcp → get_or new (start + i) 0 ≡ get_or text i 0
+goes_on old new first text start len cur ext lcp ec sl ee cl m same kept added i li =
+    let cases : (i < cur) ⊎ (cur ≤ i) = omega in
+    elim cases [
+      | inl lt ↦ kept (start + i) (omega (lt, ec, sl)) ∙ m.1 i (omega (lt, ec))
+      | inr ge ↦
+          let d : i ≡ cur + (i - cur) = omega ge in
+          let at : start + i ≡ len + (i - cur) = omega (ge, ec, sl) in
+          ap (λ k. get_or new k 0) at ∙ added (i - cur) (omega (li, ee, ge)) ∙ ap (λ k. get_or first k 0) (sym d) ∙ same i li ]
+
+pub complete_image-returns-clause-common {𝓁} : complete_image-returns-clause-common-goal {𝓁}
+complete_image-returns-clause-common known _ i m =
+    let some = known.loop-idx.invariant.2.1 known.if-matches-eq0-2.is in
+    let its = some.8 i (omega (m.0, known.loop-idx-test.is)) m in
+    let j = known.loop-j.invariant in
+    let all : known.loop-j.j ≡ known.ext.result = omega (j.0, known.loop-j-test.is) in
+    let bytes : known.args.typed.new.bytes ≡ known.loop-j.typed-bytes = ap (λ (l : Line). l.bytes) known.end-typed in
+    let len : known.args.typed.new.len ≡ known.args.typed.old.len + known.ext.result = ap (λ (l : Line). l.len) known.end-typed in
+    let on = goes_on known.args.typed.old.bytes known.loop-j.typed-bytes known.loop-idx.first.bytes (image_text known.args.bank.now i) known.args.start known.args.typed.old.len
+          known.cur.result known.ext.result known.loop-idx.lcp known.cur.is known.requires.0 known.ext.is (omega (some.5, known.cur.is)) m.2 its.1 j.2
+          (λ k lk. j.3 k (omega (lk, all))) in
+    ( omega (len, its.0, known.ext.is, known.cur.is, some.5, known.requires.0),
+      λ k lk. ap (λ l. get_or l (known.args.start + k) 0) bytes ∙ on k (omega (lk, len, known.ext.is, known.cur.is, some.5, known.requires.0)) )
+
+pub complete_image-returns-then-len-lt96-clause-whole {𝓁} : complete_image-returns-then-len-lt96-clause-whole-goal {𝓁}
+complete_image-returns-then-len-lt96-clause-whole known _ =
+    let some = known.loop-idx.invariant.2.1 known.if-matches-eq0-2.is in
+    let hit = some.0 in
+    let its = some.8 hit some.1 some.2 in
+    let full : known.loop-idx.lcp ≡ length (image_text known.args.bank.now hit) = some.7 known.if-matches-eq1.is ∙ some.3.0 in
+    let j = known.loop-j.invariant in
+    let all : known.loop-j.j ≡ known.ext.result = omega (j.0, known.loop-j-test.is) in
+    let end = known.args.typed.old.len + known.ext.result in
+    let bytes : known.args.typed.new.bytes ≡ set known.loop-j.typed-bytes end 32 = ap (λ (l : Line). l.bytes) known.end-typed in
+    let len : known.args.typed.new.len ≡ end + 1 = ap (λ (l : Line). l.len) known.end-typed in
+    let last : known.args.typed.new.len - 1 ≡ end = omega len in
+    let room : end < length known.loop-j.typed-bytes = omega (known.if-len-lt96.is, known.ranges-loop-j.typed-bytes-length) in
+    let on = goes_on known.args.typed.old.bytes known.loop-j.typed-bytes known.loop-idx.first.bytes (image_text known.args.bank.now hit) known.args.start known.args.typed.old.len
+          known.cur.result known.ext.result known.loop-idx.lcp known.cur.is known.requires.0 known.ext.is (omega (some.5, known.cur.is)) some.2.2 its.1 j.2
+          (λ k lk. j.3 k (omega (lk, all))) in
+    ( ap (λ l. get_or l (known.args.typed.new.len - 1) 0) bytes ∙ ap (λ k. get_or (set known.loop-j.typed-bytes end 32) k 0) last ∙ get_or-set_same known.loop-j.typed-bytes end 32 0 room,
+      (hit, (omega (last, full, known.ext.is, known.cur.is, some.5, known.requires.0),
+        (λ k lk. ap (λ l. get_or l (known.args.start + k) 0) bytes
+          ∙ get_or-set-ne known.loop-j.typed-bytes end (known.args.start + k) 32 0 (omega (lk, full, known.ext.is, known.cur.is, some.5, known.requires.0))
+          ∙ on k (omega (lk, full)))),
+        λ k m. (some.8 k (omega (m.0, known.loop-idx-test.is)) m).2 known.if-matches-eq1.is) )
+
+pub tab-returns-clause-done {𝓁} : tab-returns-clause-done-goal {𝓁}
+unfolding Tabbed ImageCompleted
+tab-returns-clause-done known =
+    let at = known.image_word-at.result in
+    let old = known.args.typed.old in
+    let new = known.args.typed.new in
+    let bank = known.args.disks.now.volumes.work.old.graph in
+    let Line_is = λ (start : ℕ). ((i : ℕ) → ImageMatches bank old.bytes start old.len i → Matches new.bytes start new.len (image_text bank i))
+          ⊎ ((get_or new.bytes (new.len - 1) 0 ≡ 32)
+              × ((i : ℕ) × Says new.bytes start (new.len - 1) (image_text bank i)
+                  × ((j : ℕ) → ImageMatches bank old.bytes start old.len j → j ≡ i))) in
+    elim known.if-at-gt96.branch [
+      | inl w ↦ inl w.complete.ensures.completed
+      | inr w ↦
+          let word = known.image_word-at.ensures.value w.if-at-gt96.is in
+          let start = word.1 in
+          elim w.if-mounted.branch [
+            | inl u ↦
+                let c = u.complete_image.ensures in
+                let last : (new ≡ old) ⊎ ((known.args.disks.now.volumes.mounted ≡ true) × Line_is (third_start old.bytes old.len)) =
+                    elim (ℕ_discrete u.complete_image.result 0) [
+                      | yes none ↦ inl (c.nothing none)
+                      | no some ↦ inr (u.if-mounted.is, subst Line_is start (elim (ℕ_discrete u.complete_image.result 1) [
+                          | yes one ↦ inl (c.common one)
+                          | no more ↦ inr (c.whole (omega (some, more, c.value.2))) ])) ] in
+                inr (word.2, omega (word.0, start), c.kept.0, c.value.1, c.kept.1, last)
+            | inr u ↦
+                let len : new.len ≡ old.len = ap (λ (l : Line). l.len) u.end-typed in
+                inr (word.2, omega (word.0, start), omega len, omega (len, known.requires.1),
+                  (λ i _. ap (λ (l : Line). get_or l.bytes i 0) u.end-typed), inl u.end-typed) ] ]

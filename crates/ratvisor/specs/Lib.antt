@@ -1,6 +1,6 @@
 pub mod Allows
 
-pub from Rattle.rv_hw.specs use config_of, launch_of, layout_of
+pub from Rattle.rv_hw.specs use cond, config_of, launch_of, layout_of
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
 from Rattle.rv_hw.types use Config, GuestRegs
 pub from Rattle.rv_hw.specs use Enterable, Exited, RefusedEntry, registers
@@ -8,13 +8,14 @@ pub from Rattle.rv_exit.specs use Handled, exit_vmcall, skipped
 from Rv.Machine use Machine
 pub from Rattle.rv_vm.specs use Recorded
 from Rattle.rv_vm.types use Request
+pub from Rattle.rv_vm.specs use eqb
 from std.Bool use Bool, true
 from std.Logic use ◌⊎◌
 from RattleGenerated.Prelude use None, Option, Some, ⊤, ◌≢◌
 from Rattle.rv_area.types use Disks
 from Rattle.rv_area.specs use Medium, Orderly, Token
 from std.Path use ◌≡◌
-pub from Rattle.rv_shell.specs use Housed, Linked, key_char, screen_next
+pub from Rattle.rv_shell.specs use Housed, Linked, key_char, screen_next, unavailable
 from Rattle.rv_shell.types use Shell
 pub from Rv.Exits use Resumable, Served, event_ok, xcr0_ok
 pub from Rv.Launch use Launchable, LayoutFits
@@ -53,6 +54,11 @@ abbrev pub HasDisks : Option (Disks Token Medium) → Type 0
 HasDisks None = ⊥
 HasDisks (Some _) = ⊤
 
+-- If the drive has an inventory and it is not known what that is, then the way over the uplink is shut: also while a job waits for the drive.
+abbrev pub DoubtShuts : Option (Disks Token Medium) → Shell → Type 0
+DoubtShuts None shell = ⊤
+DoubtShuts (Some disks) shell = unavailable disks.volumes ≡ true → (shell.wires.way.stage ≡ 0) ⊎ (shell.wires.way.stage ≡ 4)
+
 -- What becomes of the shell's `screen` in a call of the firmware's side that brought `key`, or 0 for none,
 -- and says with `good` whether the screen is as it should be: exactly what `screen_next` says, so that a mode
 -- that was asked for (2) is there again (0) or failed (3) after this call. There are two exceptions: a wish
@@ -74,3 +80,7 @@ HandedOver (Some disks) r = (request : Request) × (now : ℕ) × Recorded disks
 -- No machine has any memory: the pool is no one's.
 abbrev pub NoMachine : Machine → Type 0
 NoMachine m = (i : ℕ) → i < 64 → m.share.long i ≡ 0
+
+-- What the disks are yet to hear: what was kept, or what came now.
+abbrev pub owed_after : ℕ → ℕ → ℕ
+owed_after had now = cond (eqb now 0) had now

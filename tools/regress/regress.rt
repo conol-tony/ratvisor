@@ -1,25 +1,46 @@
 //! What `tools/test-regress.sh` runs of ratvisor's own code, as an ordinary program: the script (`regress.c`) gets everything
 //! that `ratvisor::run` keeps, made as it is made there, and calls these. Nothing here is part of the hypervisor or proved.
 
-use rv_area::{Disks, new_disks};
-use rv_hw::{Hw, Layout};
-use rv_net::{NO_TALK, NO_TALK_SIX, Talk, TalkSix};
-use rv_shell::{Shell, new_shell, take_key};
-use rv_vm::{Turns, disk_step, net_give, net_take, new_turns, virtio_write};
+use rv_area::{Disks, detach, disk_sectors, give, has_partition, new_disks, set_bare};
+use ratvisor::handle;
+use rv_exit::guest_cpuid;
+use rv_hw::{Config, GuestRegs, Hw, Layout, hw_nic_profile, hw_ring_put};
+use rv_net::{NO_TALK, NO_TALK_SIX, Talk, TalkSix, stage_of};
+use rv_shell::{Report, Shell, admit, job_report, job_step, new_shell, settle_places, take_key, tend_uplink, shut_in_doubt, test_area, test_graph, test_publish, test_slot, test_uplink, test_way};
+use rv_vm::{Fork, TestAp, Turns, adopt, fork_fill, reserve, test_aside, export, import, set_cut, stop, test_ap, test_ap_do, test_new_place, cut, cut_time, disk_step, exit_vm_cpuid, has, identity_ask, identity_said, said_to, send_from_here, job_at, mail_at, net_give, net_give_wide, net_take, net_take_wide, new_turns, output, owner_at, owner_begin, owner_of, park, park_refused, parked, release, released, virtio_read, virtio_write, vm_cpuid};
 
 unsafe extern "C" {
+    safe fn calls(hw: &mut Hw, layout: &Layout, ap: &mut TestAp, turns: &mut Turns, disks: &mut Disks);
     safe fn script(hw: &mut Hw, layout: &Layout, turns: &mut Turns, disks: &mut Disks, shell: &mut Shell, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096]);
+    safe fn replies(hw: &mut Hw, layout: &Layout, turns: &mut Turns, disks: &mut Option<Disks>, shell: &mut Shell, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096]);
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn t_run(hw: &mut Hw, layout: &Layout)
 {
     let mut turns = new_turns();
-    let mut disks = new_disks(hw);
+    let mut disks = Some(new_disks(hw));
     let mut fours = [NO_TALK; 4096];
     let mut sixes = [NO_TALK_SIX; 4096];
     let mut shell = new_shell(true, layout.pool, layout.pool_end);
-    script(hw, layout, &mut turns, &mut disks, &mut shell, &mut fours, &mut sixes);
+    if let Some(disks) = &mut disks {
+        script(hw, layout, &mut turns, disks, &mut shell, &mut fours, &mut sixes);
+    }
+    let mut ap = test_ap();
+    if let Some(disks) = &mut disks {
+        calls(hw, layout, &mut ap, &mut turns, disks);
+    }
+    // The script ends with the disk's boot, which closes the shell.
+    shell.open = true;
+    replies(hw, layout, &mut turns, &mut disks, &mut shell, &mut fours, &mut sixes);
+}
+
+/// A call of the firmware's side on the bootstrap processor, as `ratvisor::run` handles it.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_handle(hw: &mut Hw, layout: &Layout, turns: &mut Turns, disks: &mut Option<Disks>, shell: &mut Shell, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], regs: &mut GuestRegs, config: &Config, owed: &mut u64) -> u64
+{
+    let mut typed: u64 = 0;
+    handle(hw, regs, config, layout, shell, disks, fours, sixes, turns, 18, true, &mut typed, owed)
 }
 
 #[unsafe(no_mangle)]
@@ -32,6 +53,88 @@ pub extern "C" fn t_net_take(hw: &mut Hw, layout: &Layout, turns: &mut Turns, vm
 pub extern "C" fn t_net_give(hw: &mut Hw, layout: &Layout, turns: &mut Turns, vm: u64, from: u64, len: u64) -> u64
 {
     net_give(hw, layout, turns, vm, from, len)
+}
+
+/// The same for the switches' longer frames.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_net_take_wide(hw: &mut Hw, layout: &Layout, turns: &mut Turns, vm: u64, to: u64) -> u64
+{
+    net_take_wide(hw, layout, turns, vm, to)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn t_net_give_wide(hw: &mut Hw, layout: &Layout, turns: &mut Turns, vm: u64, from: u64, len: u64) -> u64
+{
+    net_give_wide(hw, layout, turns, vm, from, len)
+}
+
+/// The machine's memory was filled from another's: what is in its ring for frames sent was the other one's to send.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_send_from_here(hw: &mut Hw, layout: &Layout, turns: &mut Turns, vm: u64)
+{
+    send_from_here(hw, layout, turns, vm);
+}
+
+/// Has the shell be at phase `phase` of a job of that kind for machine `vm`, with `why` for what went wrong before; or 0 says what went wrong since.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_publish(shell: &mut Shell, kind: u64, vm: u64, phase: u64, why: u64) -> u64
+{
+    test_publish(shell, kind, vm, phase, why)
+}
+
+/// What a machine's CPUID gives, with the processor's own answers below that.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_cpuid(hw: &mut Hw, regs: &mut GuestRegs, config: &Config) -> u64
+{
+    exit_vm_cpuid(hw, regs, config, 0, 1)
+}
+
+/// The same with who the machine's guest is.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_vm_cpuid(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, vm: u64) -> u64
+{
+    vm_cpuid(hw, regs, config, vm, 0, 1)
+}
+
+/// Whose a place is: 0 for its number, 1 for the next, 2 for what the guest answered to `challenge`, 3 to ask it, and 4 for whether the answer of machine
+/// `status` is taken for that of `vm`.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_owner(hw: &mut Hw, what: u64, vm: u64, status: u64, challenge: u64, words: &[u64; 48]) -> u64
+{
+    if what == 0 {
+        owner_of(hw, vm)
+    } else if what == 1 {
+        owner_begin(hw, vm, words)
+    } else if what == 2 {
+        // As the shell takes it: what was answered, if it is this machine's answer to this question.
+        said_to(&identity_said(hw, vm), vm, challenge)
+    } else if what == 4 {
+        said_to(&identity_said(hw, status), vm, challenge)
+    } else {
+        identity_ask(hw, vm, status, challenge);
+        0
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn t_nic_profile(hw: &Hw) -> u64
+{
+    hw_nic_profile(hw)
+}
+
+/// Register `n` of what the firmware's guest gets, where the processor itself says ones.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_firmware_cpuid(leaf: u32, subleaf: u32, n: u64) -> u64
+{
+    let ones = 0xffff_ffff;
+    guest_cpuid(leaf, subleaf, ones, ones, ones, ones, 0, 0)[(n % 4) as usize] as u64
+}
+
+/// Places of the shared words' new part: an owner's, the job's or a mailbox's.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_place(which: u64, of: u64, word: u64) -> u64
+{
+    if which == 0 { owner_at(of, word) } else if which == 1 { job_at(word) } else { mail_at(of, word) }
 }
 
 /// The request's kind, and from bit 8 on its first descriptor.
@@ -68,4 +171,299 @@ pub extern "C" fn t_what(fours: &[Talk; 4096], sixes: &[TalkSix; 4096], i: u64, 
 pub extern "C" fn t_virtio_write(hw: &mut Hw, vm: u64, dev: u64, place: u64, value: u64)
 {
     virtio_write(hw, vm, dev, place, value);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn t_virtio_read(hw: &mut Hw, vm: u64, dev: u64, place: u64) -> u64
+{
+    virtio_read(hw, vm, dev, place)
+}
+
+/// What each part of ratvisor goes by for machine `vm`'s disk, one at a time: the volume's number + 1; `bare`; the word that
+/// the shell's processor keeps of it; whether its disk is its partition; its sectors; and whether the machine sees a disk.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_disk_of(hw: &Hw, disks: &Disks, vm: u64, which: u64) -> u64
+{
+    if which == 0 {
+        disks.of[vm as usize]
+    } else if which == 1 {
+        disks.bare[vm as usize]
+    } else if which == 2 {
+        disks.told[vm as usize]
+    } else if which == 3 {
+        has_partition(disks, hw, vm) as u64
+    } else if which == 4 {
+        disk_sectors(hw, vm)
+    } else {
+        has(hw, vm, 0) as u64
+    }
+}
+
+/// Changes it: 0 for its partition without a volume, 1 for none, 2 for its volume taken away, and else a volume of `what`
+/// sectors, number `vm`. There is no drive here, so that volume is only a number.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_disk_set(hw: &Hw, disks: &mut Disks, vm: u64, what: u64)
+{
+    if what < 2 {
+        set_bare(disks, hw, vm, what == 1);
+    } else if what == 2 {
+        detach(disks, hw, vm);
+    } else {
+        give(disks, hw, vm, vm, what);
+    }
+}
+
+/// The shell's one job: its generation, kind, phase, whether it was cancelled, the bytes that are copied, the phase that it was
+/// blocked in, and what came of the last command.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_job(shell: &Shell, which: u64) -> u64
+{
+    if which == 0 {
+        shell.job.generation
+    } else if which == 1 {
+        shell.job.kind
+    } else if which == 2 {
+        shell.job.phase
+    } else if which == 3 {
+        shell.job.cancel
+    } else if which == 4 {
+        shell.job.done
+    } else if which == 5 {
+        shell.job.stuck
+    } else {
+        shell.told
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn t_admit(shell: &mut Shell, kind: u64, source: u64, target: u64, all: u64) -> u64
+{
+    admit(&mut shell.job, &shell.vms, kind, source, target, all) as u64
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn t_report(shell: &mut Shell, generation: u64, what: u64, bytes: u64) -> u64
+{
+    job_report(&mut shell.job, &shell.vms, &Report { generation, what, bytes }) as u64
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn t_job_step(hw: &mut Hw, config: &Config, layout: &Layout, shell: &mut Shell, disks: &mut Disks, turns: &mut Turns, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096]) -> u64
+{
+    job_step(hw, config, layout, shell, disks, turns, fours, sixes) as u64
+}
+
+/// Whether what the drive keeps is not settled.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_pending(shell: &mut Shell, yes: bool)
+{
+    shell.pending = yes;
+}
+
+/// What the table says of machine `vm`: its state, where its memory is and how much it has, and its owner's number.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_vm(shell: &Shell, vm: u64, which: u64) -> u64
+{
+    let at = (vm % 64) as usize;
+    if which == 0 {
+        shell.vms.state[at] as u64
+    } else if which == 1 {
+        shell.vms.base[at]
+    } else if which == 2 {
+        shell.vms.size[at]
+    } else {
+        shell.vms.owner[at]
+    }
+}
+
+/// Changes it: 0 to 2 are its state, and 3 takes its place.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_vm_set(shell: &mut Shell, vm: u64, what: u64)
+{
+    let at = (vm % 64) as usize;
+    if what < 3 {
+        shell.vms.state[at] = what as u8;
+    } else {
+        // 3 takes its place in memory away, and more than that is one.
+        shell.vms.base[at] = if what == 3 { 0 } else { what };
+    }
+}
+
+/// The machine in that place is the one that the job makes.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_slot(shell: &mut Shell, slot: u64)
+{
+    test_slot(shell, slot);
+}
+
+/// Makes it another owner's.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_owner_set(shell: &mut Shell, vm: u64, owner: u64)
+{
+    shell.vms.owner[(vm % 64) as usize] = owner;
+}
+
+/// A byte that machine `vm` sends by its serial port.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_send(hw: &mut Hw, vm: u64, byte: u8)
+{
+    hw_ring_put(hw, output(vm), byte);
+}
+
+/// What the shell's processor does to have a machine stand still: 0 asks for it, 1 whether it does, 2 makes the cut, 3 lets
+/// it go on, 4 whether it does, 5 whether it cannot, 6 when the cut was,
+/// and 7 and 8 have a drive work for it, or not.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_park(hw: &mut Hw, turns: &mut Turns, disks: &mut Disks, what: u64, vm: u64, job: u64) -> u64
+{
+    if what == 0 {
+        park(hw, vm, job) as u64
+    } else if what == 1 {
+        parked(hw, vm, job) as u64
+    } else if what == 2 {
+        cut(hw, turns, &disks.slots, vm, job) as u64
+    } else if what == 3 {
+        release(hw, vm, job);
+        0
+    } else if what == 4 {
+        released(hw, vm, job) as u64
+    } else if what == 5 {
+        park_refused(hw, vm, job) as u64
+    } else if what == 6 {
+        cut_time(hw, vm)
+    } else {
+        // What a drive still has to do for a machine, and nothing.
+        disks.slots.waits[0] = 8 - what;
+        disks.slots.vm[0] = vm;
+        0
+    }
+}
+
+/// A place that is new, once it is ready for a turn.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_new_place(hw: &mut Hw, layout: &Layout, cpu: u64, slot: u64, word: u64) -> u64
+{
+    test_new_place(hw, layout, cpu, slot, word)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn t_graph(hw: &mut Hw, shell: &mut Shell, disks: &mut Disks, at: u64, count: u64) -> bool
+{
+    test_graph(hw, shell, disks, at, count)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn t_area(disks: &mut Disks, what: u64, at: u64, value: u64)
+{
+    test_area(disks, what, at, value)
+}
+
+/// The way over the uplink, after the shell looked after it, if it was as far open as `stage`; with 64 more, after what it does right
+/// before the frames.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_way(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096], stage: u64) -> u64
+{
+    test_way(shell, true, stage % 64);
+    if stage < 64 { tend_uplink(hw, layout, shell, disks, fours, sixes); } else { shut_in_doubt(hw, shell, disks, fours, sixes); }
+    let after = shell.wires.way.stage;
+    test_way(shell, false, 0);
+    after
+}
+
+/// The gate of place `vm`: how far it is open for the owner and the port that it has now, for whom it was opened, the port, and how
+/// far it is open for whomever it was opened.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_gate(hw: &mut Hw, shell: &Shell, vm: u64, which: u64) -> u64
+{
+    let at = (vm % 64) as usize;
+    if which == 0 { stage_of(hw, &shell.wires, vm) } else if which == 1 { shell.wires.gates[at].owner }
+    else if which == 3 { shell.wires.gates[at].stage } else { shell.wires.graph.ports[at].binding }
+}
+
+/// The port of place `vm`: its mode, or its card; 2 has it be for the last owner that there can be, and 3 as new; 4 puts its cable in again.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_port(shell: &mut Shell, vm: u64, which: u64) -> u64
+{
+    let at = (vm % 64) as usize;
+    if which == 2 { shell.wires.graph.ports[at].binding = 0xffff_ffff_ffff_ffff; }
+    if which == 3 { shell.wires.graph.ports[at].binding = 1; }
+    if which == 4 { shell.wires.graph.ports[at].mode = 0; }
+    if which == 1 { shell.wires.graph.ports[at].mac } else { shell.wires.graph.ports[at].mode }
+}
+
+/// What comes after each key.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_settle(hw: &mut Hw, shell: &mut Shell, disks: &mut Disks, fours: &mut [Talk; 4096], sixes: &mut [TalkSix; 4096])
+{
+    settle_places(hw, shell, disks, fours, sixes);
+}
+
+/// Whether a place is held; 2 has it held first, and 3 lets it go.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_hold(shell: &mut Shell, what: u64, vm: u64) -> u64
+{
+    if what == 2 { rv_net::keep_shut(&mut shell.wires, vm); }
+    if what == 3 { rv_net::release(&mut shell.wires, vm); }
+    rv_net::held(&shell.wires, vm) as u64
+}
+
+/// A processor that serves machines, as the script says.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_ap(hw: &mut Hw, config: &Config, layout: &Layout, ap: &mut TestAp, cpu: u64, what: u64, a: u64, b: u64) -> u64
+{
+    test_ap_do(hw, config, layout, ap, cpu, what, a, b)
+}
+
+/// One step of a clone that gives machine `to` what `from` has, with the count at `at`: what came of it, and from bit 8 on the count after it.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_fork_fill(hw: &mut Hw, config: &Config, layout: &Layout, turns: &mut Turns, words: &mut [u64; 16384], pair: &[u64; 2], job: u64, count: u64, at: u64) -> u64
+{
+    let mut fork = Fork { job: job, from: pair[0] % 64, to: pair[1] % 64, count: count, from_base: 0, to_base: 0, size: 0, at: at };
+    let what = fork_fill(hw, config, layout, turns, &mut fork, words);
+    what + fork.at * 256
+}
+
+/// And the shell's side of a record: 0 takes it out, 1 puts it in, 2 stops the machine, 3 makes room for one and has its places wait for
+/// records, 4 says when it was cut, 5 only makes room, for `k` processors, 6 only has place `k` wait, and 7 gives up mailbox `k`.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_record(hw: &mut Hw, layout: &Layout, what: u64, p: &[u64; 512], r: &mut [u64; 1024], vm: u64, k: u64, job: u64) -> u64
+{
+    if what == 0 {
+        export(hw, p, vm, k, job, r) as u64
+    } else if what == 1 {
+        // It counts itself: once if it was taken, and not at all if it was refused.
+        let mut fork = Fork { job: job, from: (vm + 1) % 64, to: vm, count: 2, from_base: 0, to_base: 0, size: 0, at: k + 1 };
+        let took = import(hw, p, &mut fork, r);
+        if fork.at == k + 1 + took as u64 { took as u64 } else { 99 }
+    } else if what == 2 {
+        stop(hw, vm) as u64
+    } else if what == 3 {
+        // Its memory and places first, and then, if there is no other job, a mailbox for each.
+        let why = reserve(hw, layout, p, vm, 0x1_3000_0000, 0x1000_0000, 2, job);
+        if why == 0 && (!adopt(hw, vm, 0, job) || !adopt(hw, vm, 1, job)) { 9 } else { why }
+    } else if what == 5 {
+        reserve(hw, layout, p, vm, 0x1_3000_0000, 0x1000_0000, k, job)
+    } else if what == 6 {
+        adopt(hw, vm, k, job) as u64
+    } else if what == 7 {
+        test_aside(hw, vm, k, job) as u64
+    } else {
+        set_cut(hw, vm, job, k);
+        0
+    }
+}
+
+/// The driver itself: it starts a card that was never used (0), stops it (1), or gives it the role `role` (2); 3 is whether it failed to start.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_nic(hw: &mut Hw, what: u64, role: u64) -> u64
+{
+    let yes = if what == 0 { rv_nic::nic_works(hw) } else if what == 1 { rv_nic::nic_stop(hw) } else if what == 2 { rv_nic::nic_role(hw, role) } else { rv_nic::nic_failed(hw) };
+    yes as u64
+}
+
+/// What the shell says of the network card is for the uplink and with the numbers that this sets.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_uplink(shell: &mut Shell, mode: u64, stage: u64, mac: u64, profile: u64, refused: u64, lost: u64)
+{
+    test_uplink(shell, mode, stage, mac, profile, refused, lost);
 }

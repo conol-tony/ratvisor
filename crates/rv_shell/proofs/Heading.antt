@@ -1,0 +1,265 @@
+-- **The header of a state says what the inventory and the machine are**: when it is published, when nobody knows whether it was, and when it is read again.
+
+from RattleGenerated.Prelude use Bool, Some, ThisTarget, false, true, ◌≢◌
+mod Heading ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.rv_area.specs use Copied, Finds, FoundBy, ImageAt, ImageRow, Medium, SaveOver, Shown, Sound, Stays, Token, at_word, disk_of
+from Rattle.rv_area.types use Disks, Volumes
+from Rattle.rv_shell.crate.needs use save_end-returns-clause-ready-goal, save_end-returns-then-not-mounted-clause-ready-goal,
+    save_end-returns-then-state-ne2-clause-ready-goal, save_end-returns-then-bank-eq0-clause-ready-goal,
+    save_end-returns-then-not-head_check-clause-ready-goal, save_end-returns-then-is_suspended-clause-ready-goal, is_suspended-returns-clause-no-goal, head_is-returns-clause-all-goal, read_header-returns-clause-agrees-goal
+from Rattle.rv_shell.specs use HeadFits, HeadLoaded, HeadOfMachine, HeadOfRow, HeadRight, ImageAsked, ImageReady, SaveTaken, SuspendedBy
+from Rattle.rv_shell.types use Task
+from Rattle.rv_state.specs use Sealed
+from Rattle.rv_volumes.specs use Beside, Described, MachineRow, Left, Saved, Selector, bank_at, crc_of, sealed, selector_word, word_of
+from Rattle.rv_volumes.specs use Disk
+from Rattle.rv_volumes.types use Change
+from Rattle.rv_volumes.specs use Image as Sectors
+from native.List use drop, ext_get_or, get_elem?, get_elem?-eq-get_or, get_or, get_or-take, length, length-drop, length-take, take, take-append, take-length
+from std.List use List, [], ◌++◌, append-nil
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- What a list begins with.
+front : (part t : List ℕ) → length part ≡ 512 → take 512 (part ++ t) ≡ part
+front part t is = subst (λ n. take n (part ++ t) ≡ part) is
+    let none : length part - length part ≡ 0 = omega in
+    (take-append (length part) part t ∙ ap (λ k. take (length part) part ++ take k t) none ∙ ap (λ l. l ++ []) (take-length part) ∙ append-nil part)
+
+-- ---- While nothing is asked of a drive it comes back with the inventory that it has.
+
+one_gen : (s : Sectors) (a b g h t u : ℕ) → Selector s a g t → Selector s b h u → g ≡ h
+unfolding sealed selector_word
+one_gen s a b g h t u one two = sym (one 3 omega) ∙ two 3 omega
+
+its_own : (v : Volumes Token Medium) (bank : List ℕ) → Sound v → v.mounted ≡ true → length v.work.old.graph ≡ 16384 → Finds v bank → bank ≡ v.work.old.graph
+unfolding Shown Stays bank_at
+its_own v bank sound on long found_ =
+    let s = found_.0 in
+    let its = sound.1 on in
+    let kept : (w : ℕ) → w < 8454144 → s w ≡ (disk_of v).now w = λ w lt.
+        let one = found_.1 (w / 64) in
+        let at : w / 64 * 64 + w % 64 ≡ w = omega in
+        ap s (sym at) ∙ one.2 (w % 64) omega ∙ ap one.0 at ∙ its.1.3 one.0 one.1 w lt in
+    let shown = its.4 in
+    let now_ = found_.7 in
+    let selected : Selector (disk_of v).now found_.2 found_.3 found_.4 = λ i lt. sym (kept (64 + i) omega) ∙ now_.0.1 i lt ∙ ap (λ c. sealed (selector_word c found_.2 found_.3 found_.4) i) (kept 1 omega) in
+    let gen : found_.3 ≡ v.seal.generation = one_gen (disk_of v).now found_.2 v.seal.area found_.3 v.seal.generation found_.4 v.seal.sum selected shown.0.1 in
+    ext_get_or 0 bank v.work.old.graph (found_.6 ∙ sym long) (λ i lt.
+      let small : bank_at v.seal.generation * 64 + i < 8454144 = grind only (lt, found_.6) in
+      now_.1 found_.5 i lt ∙ ap (λ g. s (bank_at g * 64 + i)) gen ∙ kept (bank_at v.seal.generation * 64 + i) small ∙ sym (shown.1 (omega (found_.5, gen)) i (omega (lt, found_.6, long))))
+
+pub unasked : (d e : Volumes Token Medium) (task : Task) → Sound d → e ≡ d → length d.work.old.graph ≡ 16384 → ImageAsked d e task
+unfolding ImageAsked
+unasked d e task sound same long on not_yet bank found_ now_ =
+    absurd (not_yet (subst (λ (g : List ℕ). SuspendedBy g (task.plan.slot % 64) task.image.id)
+      (its_own d bank sound on long (subst (λ (v : Volumes Token Medium). Finds v bank) same found_)) now_))
+
+-- ---- What is written into the header, by what the machine and the pending operation are.
+
+unfoldable Written : List ℕ → Volumes Token Medium → Task → Type 0
+Written h old task = let bank = old.work.old.graph in let m = 64 + task.plan.slot % 64 * 64 in
+  (at_word h 3 ≡ old.seal.area) × (at_word h 4 ≡ task.image.id) × (at_word h 5 + 1 ≡ at_word bank 24) × (at_word h 7 ≡ task.image.lo) × (at_word h 8 ≡ task.image.hi)
+  × (at_word h 9 ≡ at_word bank (m + 4)) × (at_word h 10 ≡ at_word bank (m + 5)) × (at_word h 11 ≡ task.plan.slot % 64) × (at_word h 12 ≡ at_word bank (m + 2))
+  × (at_word h 13 ≡ at_word bank (m + 3)) × (at_word bank 21 ≡ 2 → at_word bank 32 ≢ 0 → (at_word h 6 + 1 ≡ at_word bank 32) × (at_word h 14 ≡ at_word bank (m + 10)))
+  × (at_word bank 21 ≡ 1 → (at_word h 6 ≡ 128) × (at_word h 14 ≡ 0)) × (at_word bank 20 ≡ task.image.id)
+  × ((i : ℕ) → i < 4 → get_or h (23 + i) 0 ≡ get_or task.image.crcs i 0)
+
+-- The machine that the save is of is the one that this inventory has as suspended by the image, if it was not so before.
+its_place : (old : Volumes Token Medium) (mid bank : List ℕ) (task : Task) (m0 a : ℕ) → Copied old.work.old.graph mid → MachineRow m0 → ImageRow a → Beside mid bank m0 a
+    → (SuspendedBy old.work.old.graph (task.plan.slot % 64) task.image.id → ⊥) → SuspendedBy bank (task.plan.slot % 64) task.image.id → m0 ≡ 64 + task.plan.slot % 64 * 64
+unfolding Copied Beside
+its_place old mid bank task m0 a copied machine image beside not_yet now_ =
+    let m = 64 + task.plan.slot % 64 * 64 in
+    let which : (m0 ≡ m) ⊎ (m0 ≢ m) = omega in
+    elim which [
+    | inl same ↦ same
+    | inr other ↦
+        let at6 : at_word bank (m + 6) ≡ at_word mid (m + 6) =
+            beside (m + 6) omega (omega (other)) (omega (machine.0.1)) (inl (omega (image.0.1))) in
+        let at7 : at_word bank (m + 7) ≡ at_word mid (m + 7) =
+            beside (m + 7) omega (omega (machine.0.1)) (omega (other)) (inl (omega (image.0.1))) in
+        absurd (not_yet (sym (copied (m + 6) omega) ∙ sym at6 ∙ now_.0, sym (copied (m + 7) omega) ∙ sym at7 ∙ now_.1, now_.2)) ]
+
+-- **So the header is right in whatever inventory says that the save is over.**
+right : (h : List ℕ) (old : Volumes Token Medium) (mid bank : List ℕ) (task : Task) → HeadFits h → Written h old task → Copied old.work.old.graph mid
+    → Saved mid bank task.image.lo task.image.hi (crc_of (word_of h) 512)
+    → (SuspendedBy old.work.old.graph (task.plan.slot % 64) task.image.id → ⊥) → SuspendedBy bank (task.plan.slot % 64) task.image.id → HeadRight h old bank task
+unfolding HeadRight HeadOfRow HeadOfMachine Written Copied Saved Described
+right h old mid bank task fits w copied saved not_yet now_ =
+    let m = 64 + task.plan.slot % 64 * 64 in
+    let a = saved.1 in
+    let place : saved.0 ≡ m = its_place old mid bank task saved.0 saved.1 copied saved.2 saved.3 saved.7 not_yet now_ in
+    let of_ : (i : ℕ) → i ≢ 3 → at_word mid i ≡ at_word old.work.old.graph i = copied in
+    let d = saved.20 in
+    let at : (i : ℕ) → at_word mid (saved.0 + i) ≡ at_word old.work.old.graph (m + i) = λ i.
+        ap (λ x. at_word mid (x + i)) place ∙ of_ (m + i) omega in
+    let disk : (at_word old.work.old.graph (m + 8) ≡ 2) ⊎ (at_word old.work.old.graph (m + 8) ≢ 2) = omega in
+    let id : at_word bank a ≡ task.image.id = saved.11 ∙ of_ 20 omega ∙ w.12 in
+    let state : at_word h 5 ≡ at_word bank (a + 7) = omega (w.2, saved.12, of_ 24 omega) in
+    let with_ : at_word old.work.old.graph (m + 8) ≡ 2 → (at_word h 6 ≡ at_word bank (a + 8)) × (at_word bank (a + 8) < 128) × (at_word h 14 ≡ at_word old.work.old.graph (m + 10))
+          × (at_word h 14 ≡ at_word bank (a + 11)) = λ two.
+        let its = d.7 (at 8 ∙ two) in
+        let root : at_word bank (a + 8) + 1 ≡ at_word old.work.old.graph 32 = saved.14 (at 8 ∙ two) ∙ of_ 32 omega in
+        let put = w.10 (sym (of_ 21 omega) ∙ its.0) (omega (root)) in
+        (omega (root, put.0), its.2, put.1, put.1 ∙ sym (at 10) ∙ sym its.1) in
+    let none : at_word old.work.old.graph (m + 8) ≢ 2 → (at_word h 6 ≡ 128) × (at_word bank (a + 8) ≡ 128) × (at_word h 14 ≡ 0) = λ no.
+        let but : at_word mid (saved.0 + 8) ≢ 2 = omega (at 8, no) in
+        let put = w.11 (sym (of_ 21 omega) ∙ (d.8 but).0) in
+        (put.0, saved.15 but, put.1) in
+    let root : at_word h 6 ≡ at_word bank (a + 8) = elim disk [ | inl two ↦ (with_ two).0 | inr but ↦ (none but).0 ∙ sym (none but).1 ] in
+    ( fits, w.13, w.0,
+      (w.7, w.8, w.9, w.5, w.6, (λ two. (omega (root, (with_ two).1), (with_ two).2)), (λ but. ((none but).0, (none but).2))),
+      (a, (saved.3, now_.2, id),
+      (w.1 ∙ sym id, state, root, w.3 ∙ sym d.0, w.4 ∙ sym d.1, w.5 ∙ sym (at 4) ∙ sym d.2, w.6 ∙ sym (at 5) ∙ sym d.3, w.8 ∙ sym (at 2) ∙ sym d.5, w.9 ∙ sym (at 3) ∙ sym d.6,
+        (λ low. elim disk [ | inl two ↦ (with_ two).3 | inr but ↦ absurd (omega (low, (none but).1)) ]),
+        (λ high. elim disk [ | inl two ↦ absurd (omega (high, (with_ two).1)) | inr but ↦ (none but).2 ]),
+        -- The place that the image's row names is the one that the machine's row is in, and that is the header's.
+        omega (w.7, d.9, place)),
+      d.4 ∙ at 1, saved.16) )
+
+-- What the loop over the checksums leaves, sealed.
+written : (x h row : List ℕ) (old : Volumes Token Medium) (task : Task) (state root vm : ℕ) (with_ : Bool) → Sealed x h → vm ≡ task.plan.slot % 64
+    → ((i : ℕ) → i < 64 → get_or row i 0 ≡ get_or old.work.old.graph (64 + vm * 64 + i) 0) → state + 1 ≡ at_word old.work.old.graph 24 → at_word old.work.old.graph 20 ≡ task.image.id
+    → (at_word old.work.old.graph 21 ≡ 2 → at_word old.work.old.graph 32 ≢ 0 → (with_ ≡ true) × (root + 1 ≡ at_word old.work.old.graph 32))
+    → (at_word old.work.old.graph 21 ≡ 1 → (with_ ≡ false) × (root ≡ 128))
+    → ((j : ℕ) → j < 4 → get_or x (23 + j) 0 ≡ get_or task.image.crcs j 0)
+    → (get_or x 3 0 ≡ old.seal.area) × (get_or x 4 0 ≡ task.image.id) × (get_or x 5 0 ≡ state) × (get_or x 6 0 ≡ root)
+      × (get_or x 7 0 ≡ task.image.lo) × (get_or x 8 0 ≡ task.image.hi) × (get_or x 9 0 ≡ get_or row 4 0)
+      × (get_or x 10 0 ≡ get_or row 5 0) × (get_or x 11 0 ≡ vm) × (get_or x 12 0 ≡ get_or row 2 0) × (get_or x 13 0 ≡ get_or row 3 0)
+      × (with_ ≡ true → get_or x 14 0 ≡ get_or row 10 0) × (with_ ≡ false → get_or x 14 0 ≡ 0)
+    → Written h old task
+unfolding Sealed Written
+written x h row old task state root vm with_ sealed_ place rows one id some none crcs l =
+    let at : (i : ℕ) → i < 64 → get_or row i 0 ≡ get_or old.work.old.graph (64 + task.plan.slot % 64 * 64 + i) 0 = λ i lt. rows i lt ∙ ap (λ v. get_or old.work.old.graph (64 + v * 64 + i) 0) place in
+    let is : (i : ℕ) → 3 ≤ i → i < 20 → get_or h i 0 ≡ get_or x i 0 = sealed_.0 in
+    ( is 3 omega omega ∙ l.0, is 4 omega omega ∙ l.1, ap (λ v. v + 1) (is 5 omega omega ∙ l.2) ∙ one, is 7 omega omega ∙ l.4, is 8 omega omega ∙ l.5,
+      is 9 omega omega ∙ l.6 ∙ at 4 omega, is 10 omega omega ∙ l.7 ∙ at 5 omega, is 11 omega omega ∙ l.8 ∙ place, is 12 omega omega ∙ l.9 ∙ at 2 omega, is 13 omega omega ∙ l.10 ∙ at 3 omega,
+      (λ two root_. let its = some two root_ in (ap (λ v. v + 1) (is 6 omega omega ∙ l.3) ∙ its.1, is 14 omega omega ∙ l.11 its.0 ∙ at 10 omega)),
+      (λ first. let its = none first in (is 6 omega omega ∙ l.3 ∙ its.1, is 14 omega omega ∙ l.12 its.0)),
+      id, (λ i lt. sealed_.1 (23 + i) omega (omega (lt)) ∙ crcs i lt) )
+
+some_is : (xs : List ℕ) (i x : ℕ) → i < length xs → get_elem? xs i ≡ Some x → get_or xs i 0 ≡ x
+some_is xs i x lt is = grind only (is, get_elem?-eq-get_or xs 0 lt)
+
+-- ---- The end of a save.
+
+pub is_suspended-returns-clause-no {𝓁} : is_suspended-returns-clause-no-goal {𝓁}
+is_suspended-returns-clause-no known not_ is = grind (get_elem?-eq-get_or known.args.bank.now 0)
+
+pub save_end-returns-then-not-mounted-clause-ready {𝓁} : save_end-returns-then-not-mounted-clause-ready-goal {𝓁}
+unfolding ImageAsked
+save_end-returns-then-not-mounted-clause-ready known = ((λ zero_. absurd (omega (zero_))), (λ on. absurd (grind only (on, known.if-not-mounted.is))))
+
+pub save_end-returns-then-is_suspended-clause-ready {𝓁} : save_end-returns-then-is_suspended-clause-ready-goal {𝓁}
+unfolding SaveTaken
+save_end-returns-then-is_suspended-clause-ready known =
+    let its = known.is_suspended.ensures.value known.if-is_suspended.is in
+    ((λ _. inl (grind only (its, known.vm.is), grind only (its, known.vm.is), ap (λ (d : Disks Token Medium). d.volumes.work.old.graph) known.end-disks)),
+      unasked known.args.disks.old.volumes known.args.disks.new.volumes known.args.task.old known.requires.1.0 (ap (λ (d : Disks Token Medium). d.volumes) known.end-disks) (grind only (known.ranges)))
+
+pub save_end-returns-then-state-ne2-clause-ready {𝓁} : save_end-returns-then-state-ne2-clause-ready-goal {𝓁}
+save_end-returns-then-state-ne2-clause-ready known = ((λ zero_. absurd (omega (zero_))),
+    unasked known.args.disks.old.volumes known.args.disks.new.volumes known.args.task.old known.requires.1.0 (ap (λ (d : Disks Token Medium). d.volumes) known.end-disks) (grind only (known.ranges)))
+
+pub save_end-returns-then-bank-eq0-clause-ready {𝓁} : save_end-returns-then-bank-eq0-clause-ready-goal {𝓁}
+save_end-returns-then-bank-eq0-clause-ready known = ((λ zero_. absurd (omega (zero_))),
+    unasked known.args.disks.old.volumes known.args.disks.new.volumes known.args.task.old known.requires.1.0 (ap (λ (d : Disks Token Medium). d.volumes) known.end-disks) (grind only (known.ranges)))
+
+-- Only the working memory is another then.
+pub save_end-returns-then-not-head_check-clause-ready {𝓁} : save_end-returns-then-not-head_check-clause-ready-goal {𝓁}
+unfolding ImageAsked
+save_end-returns-then-not-head_check-clause-ready known = ((λ zero_. absurd (omega (zero_))), (λ on not_yet bank found_ now_.
+    let d = known.args.disks.old.volumes in
+    let same : disk_of known.args.disks.new.volumes ≡ disk_of d = ap (λ (x : Disks Token Medium). disk_of x.volumes) known.end-disks in
+    let there : Finds d bank = (found_.0, subst (λ (k : Disk). Left k.since found_.0) same found_.1, found_.2, found_.3, found_.4, found_.5, found_.6, found_.7) in
+    absurd (not_yet (subst (λ (g : List ℕ). SuspendedBy g (known.args.task.old.plan.slot % 64) known.args.task.old.image.id) (its_own d bank known.requires.1.0 on (grind only (known.ranges)) there) now_))))
+
+pub save_end-returns-clause-ready {𝓁} : save_end-returns-clause-ready-goal {𝓁}
+unfolding ImageAsked ImageReady SaveOver SaveTaken FoundBy
+save_end-returns-clause-ready known =
+    let v = known.args.disks.old.volumes in
+    let task = known.args.task.old in
+    let new = known.args.disks.new.volumes in
+    let mid = record v { work = record v.work { old = record v.work.old { words = known.borrow-chunk_at_mut.new } } } in
+    let h = known.borrow-head_seal.new in
+    let long : length h ≡ 512 = known.ranges-returned-h.h-length in
+    let whole = known.chunk_at_mut-h.ensures.after (ap length known.end-h ∙ long) in
+    let its : take 512 known.borrow-chunk_at_mut.new ≡ h =
+        ap (λ l. take 512 l) whole ∙ front known.chunk_at_mut-h.result.new (drop 512 v.work.old.words) (ap length known.end-h ∙ long) ∙ known.end-h in
+    let inv = known.loop-i.invariant in
+    let wide : length v.work.old.graph ≡ 16384 = grind only (known.ranges) in
+    let word : (i x : ℕ) → i < 16384 → get_elem? v.work.old.graph i ≡ Some x → get_or v.work.old.graph i 0 ≡ x = λ i x lt is. some_is v.work.old.graph i x (omega (lt, wide)) is in
+    let place = known.vm.is in
+    let w : Written h v task = written known.loop-i.h h known.row_at-row.result v task known.state.result known.if-with.root known.vm.result known.after-if-bank-eq2.with
+        known.head_seal.ensures.value place (λ i lt. known.row_at-row.ensures.value i lt)
+        (let r = word 24 known.element-bank-3.value omega known.element-bank-3.is in omega (r, known.state.is, known.if-bank-eq0.is))
+        (word 20 known.element-bank-2.value omega known.element-bank-2.is ∙ known.if-bank-id.is)
+        (λ two root_. elim known.after-if-bank-eq2.branch [
+          | inl w ↦ (w.with-is, elim known.if-with.branch [
+            | inl x ↦ (let r = word 32 x.element-bank-5.value omega x.element-bank-5.is in omega (x.root-is, x.root.is, r, root_))
+            | inr x ↦ absurd (grind only (w.with-is, x.if-with.is)) ])
+          | inr w ↦ absurd (elim w.not-then-bank-eq2.branch [
+            | inl x ↦ x.if-bank-eq2.is (sym (word 21 known.element-bank-4.value omega known.element-bank-4.is) ∙ two)
+            | inr x ↦ root_ (word 32 x.element-bank-5.value omega x.element-bank-5.is ∙ x.if-bank-ne0.is) ]) ])
+        (λ one. elim known.after-if-bank-eq2.branch [
+          | inl w ↦ absurd (omega (one, word 21 known.element-bank-4.value omega known.element-bank-4.is, w.if-bank-eq2.is))
+          | inr w ↦ (w.with-is, elim known.if-with.branch [ | inl x ↦ absurd (grind only (w.with-is, x.if-with.is)) | inr x ↦ x.root-is ]) ])
+        (λ j lt. inv.1 j (omega (lt, known.loop-i-test.is)))
+        (inv.2, inv.3, inv.4, inv.5, inv.6, inv.7, inv.8, inv.9, inv.10, inv.11, inv.12, inv.13, inv.14) in
+    let not_yet : SuspendedBy v.work.old.graph (task.plan.slot % 64) task.image.id → ⊥ = λ is.
+        known.is_suspended.ensures.no known.if-is_suspended.is (subst (λ k. SuspendedBy v.work.old.graph (k % 64) task.image.id) (sym place) (subst (λ k. SuspendedBy v.work.old.graph k task.image.id) (sym omega) is)) in
+    let fits : HeadFits h = known.head_check.ensures.value known.if-not-head_check.is in
+    let sum : crc_of (word_of (take 512 known.borrow-chunk_at_mut.new)) 512 ≡ crc_of (word_of h) 512 = ap (λ l. crc_of (word_of l) 512) its in
+    let same : new ≡ known.borrow-end_saving.new.volumes = ap (λ (d : Disks Token Medium). d.volumes) known.end-disks in
+    ( (λ zero_.
+        let ways : (known.end_saving.result ≡ Change.Made) × SuspendedBy known.borrow-end_saving.new.volumes.work.old.graph (task.plan.slot % 64) task.image.id = elim known.match-end_saving.branch [
+          | inl way ↦ (way.in-Made.is, elim way.if-is_suspended-in-Made.branch [
+              | inl w ↦ subst (λ k. SuspendedBy known.borrow-end_saving.new.volumes.work.old.graph k task.image.id) omega
+                  (subst (λ k. SuspendedBy known.borrow-end_saving.new.volumes.work.old.graph (k % 64) task.image.id) place (way.is_suspended-in-Made.ensures.value w.if-is_suspended-in-Made.is))
+              | inr w ↦ absurd (omega (zero_, way.value-is, w.value-is)) ])
+          | inr (inl way) ↦ absurd (elim way.or_lost.ensures.value [ | inl three ↦ omega (zero_, way.value-is, three) | inr one ↦ omega (zero_, way.value-is, one) ])
+          | inr (inr way) ↦ absurd (let is = way.why_not.ensures.value (sym way.value-is ∙ zero_) in grind only (is, way.in_default.is)) ] in
+        let made = known.end_saving.ensures.made ways.0 in
+        let over = made.1 in
+        let suspended : SuspendedBy known.borrow-end_saving.new.volumes.work.old.graph (task.plan.slot % 64) task.image.id = ways.1 in
+        let good : HeadRight h v known.borrow-end_saving.new.volumes.work.old.graph task =
+            right h v over.0 known.borrow-end_saving.new.volumes.work.old.graph task fits w over.1 (subst (λ n. Saved over.0 known.borrow-end_saving.new.volumes.work.old.graph task.image.lo task.image.hi n) sum over.2) not_yet suspended in
+        subst (λ (x : Volumes Token Medium). SaveTaken v x task) (sym same)
+          (inr (mid, refl, refl, subst (λ l. HeadRight l v known.borrow-end_saving.new.volumes.work.old.graph task) (sym its) good, over))),
+      (λ on _ bank found_ now_.
+        let there = subst (λ (x : Volumes Token Medium). Finds x bank) same found_ in
+        elim (known.end_saving.ensures.found on bank there) [
+        | inl still ↦ absurd (not_yet (subst (λ g. SuspendedBy g (task.plan.slot % 64) task.image.id) still now_))
+        | inr new_ ↦ (h, right h v new_.0 bank task fits w new_.1 (subst (λ n. Saved new_.0 bank task.image.lo task.image.hi n) sum new_.2) not_yet now_) ]) )
+
+-- ---- And read again.
+
+pub head_is-returns-clause-all {𝓁} : head_is-returns-clause-all-goal {𝓁}
+unfolding HeadOfRow
+head_is-returns-clause-all known sure = grind (get_elem?-eq-get_or known.args.h.now 0, get_elem?-eq-get_or known.args.row.now 0)
+
+pub read_header-returns-clause-agrees {𝓁} : read_header-returns-clause-agrees-goal {𝓁}
+unfolding HeadLoaded HeadOfRow
+read_header-returns-clause-agrees known _ =
+    let old = known.args.disks.old.volumes in
+    let got = known.borrow-get_header.new.volumes in
+    let h = known.chunk_at_mut-h.result.old in
+    let long : length known.chunk_at_mut-h.result.new ≡ 512 = ap length known.end-h ∙ ap length known.chunk_at_mut-h.ensures.before ∙
+        (grind (length-take, length-drop, known.ranges-returned-disks.disks-volumes-work-words-length)) in
+    let whole = known.chunk_at_mut-h.ensures.after long in
+    let its : take 512 known.args.disks.new.volumes.work.old.words ≡ h =
+        ap (λ (d : Disks Token Medium). take 512 d.volumes.work.old.words) known.end-disks ∙ ap (λ l. take 512 l) whole
+          ∙ front known.chunk_at_mut-h.result.new (drop 512 got.work.old.words) long ∙ known.end-h in
+    let sure : known.head_is.result ≡ true = grind only (known) in
+    let a = known.image_of-at.result in
+    let at = known.image_of-at.ensures.its (omega (known.if-at-ge15488.is)) in
+    let is = known.head_is.ensures.all sure in
+    let row : (i : ℕ) → i < 64 → get_or known.row_at-row.result i 0 ≡ get_or old.work.old.graph (a + i) 0 = λ i lt. known.row_at-row.ensures.value i lt in
+    let none : a + 0 ≡ a = omega in
+    subst (λ l. HeadLoaded l old known.args.task.old.image.id) (sym its)
+      (a, ((at.2, omega (known.if-at-ge15488.is, known.image_of-at.ensures.value)), at.0, at.1),
+        (is.0 ∙ row 0 omega ∙ ap (λ k. get_or old.work.old.graph k 0) none, is.1 ∙ row 7 omega, is.2 ∙ row 8 omega, is.3 ∙ row 1 omega, is.4 ∙ row 2 omega, is.5 ∙ row 4 omega, is.6 ∙ row 5 omega,
+          is.7 ∙ row 12 omega, is.8 ∙ row 13 omega, (λ low. is.9 (omega (low, row 8 omega)) ∙ row 11 omega), (λ high. is.10 (omega (high, row 8 omega))), is.11 ∙ row 6 omega),
+        (known.head_is.ensures.value sure).0 ∙ grind)
