@@ -2427,7 +2427,7 @@ def scenario_negative(shell, report, expect_disk=True):
         absent=("processors:", "vm memory:"),
     )
 
-    # The commands of 0.2.0: exact arity and words first, and then, as nothing can do them yet, an answer that claims nothing.
+    # The commands of 0.2.0: exact arity and words first, and then what they say where there is nothing for them to do. `vm-suspend.py` has what they do.
     for cmd, row in (
         ("vm clone 0 copy live", "vm clone VM NEW cold"),
         ("vm clone 0 copy cold now", "vm clone VM NEW cold"),
@@ -2459,25 +2459,17 @@ def scenario_negative(shell, report, expect_disk=True):
             expect=("unknown command, or not its arguments:", f"{row:<33} "),
             absent=("cannot do that yet", "not cloned"),
         )
-    for cmd in (
-        "vm suspend 0",
-        "vm suspend 0 image",
-        "vm resume",
-        "vm resume 0",
-        "vm restore image copy",
-        "vm restore image copy root",
-        "stor discard image",
-    ):
-        ask(
-            shell,
-            report,
-            cmd,
-            f"`{cmd}` claims nothing: this build cannot do it",
-            expect=("this build cannot do that yet, and nothing was changed",),
-            absent=("unknown command",),
-        )
-    # What only looks is there in every build.
     none = "there is no inventory that could have images: stor list says what there is"
+    for cmd, answer in (
+        ("vm suspend 0", "not suspended: VM not running" if sentinel_vm else "there is no virtual machine with that number"),
+        ("vm suspend 0 image", "not suspended: VM not running" if sentinel_vm else "there is no virtual machine with that number"),
+        ("vm resume", "no suspended machine"),
+        ("vm resume 0", "not resumed: VM not suspended" if sentinel_vm else "there is no virtual machine with that number"),
+        ("vm restore image copy", "no such image"),
+        ("vm restore image copy root", "no such image"),
+        ("stor discard image", "no such image"),
+    ):
+        ask(shell, report, cmd, f"`{cmd}` is refused, and says why", exact=answer if has_stor else none)
     ask(shell, report, "stor images", "no images at first", exact="no images" if has_stor else none)
     ask(shell, report, "stor image image", "no image of that name", exact="no such image" if has_stor else none)
     if sentinel_vm and sentinel_fwd:
