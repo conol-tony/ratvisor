@@ -156,13 +156,14 @@ Volumes survive a reset. With an inventory the machines' definitions do too, wit
 These are jobs, as a clone of a machine that runs is: `vm job` shows them, and `vm cancel` gives one up until the drive is told of the outcome.
 
 - **What a save needs.** An area with an inventory; a machine whose disk is a volume, or that has none, not a partition; at most 15 GiB of memory; processors all of the shell's kind (not P and E cores
-  mixed); two free volume numbers; and as much room on the drive as the machine has memory, and 1 MiB more. Zeros are written too. What is missing is said, and the machine runs on.
+  mixed); two free volume numbers, or one for a machine without a disk; and as much room on the drive as the machine has memory, and 1 MiB more. Zeros are written too. What is missing is said, and the machine runs on.
 - **While it is suspended** it does not run, its disk is sealed, its connections to the outside end, and no forwarded port leads to it. The ports lead to it again when it goes on.
 - **`vm resume` needs the same kind of processor**, a clock of the same rate, and the switches and VLANs that the machine was plugged into. Else it says `unsupported CPU or ABI` or `saved network unavailable`, and the image stays. Where the processor does not
   say its clock's rate, ratvisor measures it at the start; if the computer is very busy just then the measure is wrong and the answer is the same. Start ratvisor again.
-- **`vm restore` under the machine's own name** brings it back as itself. Its old disk stays as a volume that no machine has, so a new name for the disk has to be typed: `vm restore web web web-next`. **Under any other name** it is another
+- **`vm restore` under the machine's own name** brings it back as itself. If its old disk is still there it stays, as a volume that no machine has, and keeps its name; so a new name for the disk has to be typed then: `vm restore web web web-next`. Once the old disk was deleted `vm restore web web` is enough. **Under any other name** it is another
   machine, and gets an identity of its own by `ratvisor-clone-id`, as a clone does; what is said there of SSH host keys is so here too.
-- If the power goes during any of these, there is afterwards what was before or what was to be, whole; `stor recover` finishes or takes back what was begun.
+- If the power goes during any of these, the drive has afterwards what was before or what was to be, whole; `stor recover` finishes or takes back what was begun. What is only in memory is lost: once a resume was told to the drive its image is used up, and if the power
+  goes after that the machine is an ordinary one that is stopped, with its disk as it is, as after any loss of power.
 - `stor discard` of a suspended machine's image loses what was in its memory: the machine is an ordinary one that is stopped, as after a loss of power.
 - **An image holds all that was in the machine's memory, also keys and passwords, and it is not encrypted.** What was removed can still be on the drive until it is written over.
 

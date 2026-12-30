@@ -2386,7 +2386,7 @@ do not. The main gaps:
   identity. `tools/vm-clone.py` tests these, with both machines looked at from the inside and on the wire: in QEMU only, and `check-all.sh` does not run it.
 - **A machine that is saved and brought back.** The theorems over all the steps of a save, a resume and a restore (`saved_whole` in `crates/rv_shell/proofs/Saved.antt`, `entered_whole` in `Turns.antt`) take as given that nothing else changes the job between two steps, that the drive has
   what it was given, and that an image stays as it is while it is read. A discard is proved step by step only. That the saved registers are the processor's, and that a processor took them, is trusted as for a clone;
-  and the clock's words in an image are checked for their form only. `tools/vm-suspend.py` tests the rest, with QEMU started anew in between and killed in every phase; it runs in QEMU only, and not in `check-all.sh`.
+  and the clock's words in an image are checked for their form only. `tools/vm-suspend.py` tests the rest, with QEMU started anew in between, and killed in every phase of a job that can be hit (some are over in one step); it runs in QEMU only, and not in `check-all.sh`.
 - **INIT and SIPI.** That `waiting` and `started` are what INIT and a SIPI would do to a
   processor rests on reading the SDM and the model's `Regs-afterInit`. No theorem ties them to
   the model's delivery of INIT and SIPI. The model's checks of the guest's state at the

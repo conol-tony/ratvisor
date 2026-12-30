@@ -51,7 +51,7 @@ crates meet their contracts, which assume 169 primitives in assembly.
   the image, so that it can be used again. `stor images`, `stor image` and `stor discard` show and remove images; `vm job` and `vm cancel` are for these as for clones.
 - It needs an area with an inventory, a disk that is a volume or none, at most 15 GiB of memory and as much room on the drive, and processors of one kind. It goes on only on the same kind of processor. See [docs/VOLUMES.md](docs/VOLUMES.md#machines-that-are-saved-with-their-memory).
 - **An image holds what was in the machine's memory, and is not encrypted.**
-- Tested in QEMU only, with the power cut in every phase; not on a real computer yet.
+- Tested in QEMU only, with the power cut in every phase that can be hit; not on a real computer yet.
 
 ### Microcode
 
