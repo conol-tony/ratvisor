@@ -114,6 +114,11 @@ What the file system has beyond its label is not looked at, so one that is damag
 | `stor attach VOL VM` | the volume is that stopped machine's disk, in place of its partition if it has one |
 | `stor detach VM` | the machine has no volume any more; the volume stays |
 | `vm clone VM NEW [cold]` | a new machine named `NEW`, which runs on from where `VM` is if that runs (below), with as much memory and as many processors, and a clone of the volume also named `NEW`; of a machine without a disk, one without a disk. It has the other's port with its own card, and no forwards. The disk of a machine that is a partition is not copied |
+| `vm suspend VM [IMAGE]` | saves a machine that runs, with its memory, as an image (named `VM` if nothing is typed), and stops it; [below](#machines-that-are-saved-with-their-memory) |
+| `vm resume [VM]` | the suspended machine goes on from there, on its own disk, and the image is used up |
+| `vm restore IMAGE NEW [ROOT]` | a machine goes on from the image, on a new volume named `ROOT` (or `NEW`); the image stays |
+| `stor images`, `stor image IMAGE` | the images; and what one of them needs |
+| `stor discard IMAGE` | removes one for good |
 
 **A machine that is stopped** is copied as its settings and its disk, and the new one is stopped too. At its first start `ratvisor-clone-id` (below) gives it a host name
 and a machine ID of its own; without that program they are the first machine's. The SSH host keys are the same in both.
@@ -141,6 +146,26 @@ If `vm clone` says that it is not done, there is no new machine, but for the cop
 be lost then, as after any request that the drive failed.
 
 Volumes survive a reset. With an inventory the machines' definitions do too, with their disks and ports; all of them are stopped then, and what was in their memory is gone. Without one the machines are gone, and so is which volume a machine had: attach them again.
+
+### Machines that are saved with their memory
+
+    vm suspend web                saves machine web as image web, and stops it; its memory is free then
+    vm resume web                 also after a restart of the computer: web goes on where it was, and the image is gone
+    vm restore web web2           or: another machine goes on from there, on a disk of its own; the image stays, and can be used again
+
+These are jobs, as a clone of a machine that runs is: `vm job` shows them, and `vm cancel` gives one up until the drive is told of the outcome.
+
+- **What a save needs.** An area with an inventory; a machine whose disk is a volume, or that has none, not a partition; at most 15 GiB of memory; processors all of the shell's kind (not P and E cores
+  mixed); two free volume numbers, or one for a machine without a disk; and as much room on the drive as the machine has memory, and 1 MiB more. Zeros are written too. What is missing is said, and the machine runs on.
+- **While it is suspended** it does not run, its disk is sealed, its connections to the outside end, and no forwarded port leads to it. The ports lead to it again when it goes on.
+- **`vm resume` needs the same kind of processor**, a clock of the same rate, and the switches and VLANs that the machine was plugged into. Else it says `unsupported CPU or ABI` or `saved network unavailable`, and the image stays. Where the processor does not
+  say its clock's rate, ratvisor measures it at the start; if the computer is very busy just then the measure is wrong and the answer is the same. Start ratvisor again.
+- **`vm restore` under the machine's own name** brings it back as itself. If its old disk is still there it stays, as a volume that no machine has, and keeps its name; so a new name for the disk has to be typed then: `vm restore web web web-next`. Once the old disk was deleted `vm restore web web` is enough. **Under any other name** it is another
+  machine, and gets an identity of its own by `ratvisor-clone-id`, as a clone does; what is said there of SSH host keys is so here too.
+- If the power goes during any of these, the drive has afterwards what was before or what was to be, whole; `stor recover` finishes or takes back what was begun. What is only in memory is lost: once a resume was told to the drive its image is used up, and if the power
+  goes after that the machine is an ordinary one that is stopped, with its disk as it is, as after any loss of power.
+- `stor discard` of a suspended machine's image loses what was in its memory: the machine is an ordinary one that is stopped, as after a loss of power.
+- **An image holds all that was in the machine's memory, also keys and passwords, and it is not encrypted.** What was removed can still be on the drive until it is written over.
 
 From outside, `tools/volumes.py` makes a file with such a partition for QEMU, puts a raw image in it as a
 (optionally named) volume, checks it, looks up names (`name`, `find`), and reads volumes by number or name
@@ -237,7 +262,7 @@ and what an inventory would keep is told as `volatile, inventory not saved`.
 - **A saved machine** has a volume for its state and, if it has a disk, one more: the image's root, a clone of the machine's volume. Nobody reaches either by its number or
   its name. The state is written while its BUILD is pending (`put_state`, up to 128 KiB at a time), and gets its header last, when the drive keeps the rest (`end_saving`).
   While the machine is suspended it has no disk at all, whatever it asks for: not its volume, which must stay as it was when the memory was saved, nor the partition for its number.
-  `get_header` gives a header only if it is the very one that the inventory was published with. All this is done and proved in `rv_area`. The shell's jobs use it (docs/INTERFACES.md, "One job"), behind `LIVE_SAVE`, which is false in this build.
+  `get_header` gives a header only if it is the very one that the inventory was published with. All this is done and proved in `rv_area`. The shell's jobs use it (docs/INTERFACES.md, "One job"); `LIVE_SAVE` in `rv_shell` has them on.
 - **After the drive failed a request**, the area is closed until `select` read it again. It takes only the same generation of the same area, or,
   after a publication that failed, that one. Else the answer is that it is another disk, or an older state of this one.
 - **`recover`** gives up what is pending, when that is asked for. It can be cut off anywhere and asked for again.
@@ -265,7 +290,7 @@ What "a copy-on-write store for the machines' disks" takes, and where each part 
 | The store: create, clone, delete, read, write, crashes | done, proved (`rv_volumes`) |
 | A `Store` over a real drive | done for NVMe and USB (`rv_area`, over `rv_nvme` or `rv_usb`): proved, but for what the drive holds, which small foreign functions state on trust |
 | The inventory of 0.2 | done and proved in `rv_volumes` and `rv_area`, with tools to check and repair it from outside. The shell uses it |
-| Saved machines on it | the volumes, the windows and the publications are done and proved in `rv_volumes` and `rv_area`; the shell's commands for them are there, **switched off** (`LIVE_SAVE`) until they are reviewed |
+| Saved machines on it | the volumes, the windows and the publications are done and proved in `rv_volumes` and `rv_area`; the shell's commands for them are there (`LIVE_SAVE` in `rv_shell`; tested in QEMU only) |
 | The queue that it shares with the machines' partitions | done: a slot of its own, and what ends meanwhile is kept for its machine (`OVER`) |
 | Where the area is, and finding it again | done: the partition's GUID, the first sector's word, and `load`'s checks at the shell's start |
 | Bounds of the drive | done: `rv_nvme`'s proof that a command stays in its partition holds for this one too |

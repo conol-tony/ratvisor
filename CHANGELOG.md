@@ -2,7 +2,7 @@
 
 ## 0.2.0 (unreleased)
 
-Still a research preview: do not use it in production. This entry has the network, clones of running machines and the microcode updates so far.
+Still a research preview: do not use it in production. This entry has the network, clones of running machines, saved machines and the microcode updates so far.
 
 ### Switches, VLANs, routing and bridging
 
@@ -43,7 +43,15 @@ crates meet their contracts, which assume 169 primitives in assembly.
   machine ID and IP addresses of its own. In 0.1 only the disk was copied; that is `vm clone VM NEW cold` now, and `NEW` is stopped then.
 - It needs an area with an inventory (`stor upgrade` for one of 0.1), as much free memory as the machine has, processors of one kind, and `ratvisor-clone-id` in the machine. **An Ubuntu that an
   older ratvisor put on its drive does not have that program**, and such a machine is refused. SSH host keys are the same in both. See [docs/VOLUMES.md](docs/VOLUMES.md).
-- Tested in QEMU only, not on a real computer yet. Suspend, resume and restore are still switched off: `vm suspend` and the like say that this build cannot do that yet.
+- Tested in QEMU only, not on a real computer yet.
+
+### Machines that are saved with their memory
+
+- **`vm suspend VM` saves a machine that runs, with its memory, and `vm resume` has it go on from there**, also after a restart of the computer. `vm restore IMAGE NEW` makes a machine that goes on from an image and keeps
+  the image, so that it can be used again. `stor images`, `stor image` and `stor discard` show and remove images; `vm job` and `vm cancel` are for these as for clones.
+- It needs an area with an inventory, a disk that is a volume or none, at most 15 GiB of memory and as much room on the drive, and processors of one kind. It goes on only on the same kind of processor. See [docs/VOLUMES.md](docs/VOLUMES.md#machines-that-are-saved-with-their-memory).
+- **An image holds what was in the machine's memory, and is not encrypted.**
+- Tested in QEMU only, with the power cut in every phase that can be hit; not on a real computer yet.
 
 ### Microcode
 

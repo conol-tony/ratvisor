@@ -52,6 +52,7 @@ as the guest, not about the machines that the shell makes.
 - [virtual switches](#switches-vlans-routing-and-bridging) with VLANs, access and trunk ports, routing and NAT between and
   out of them, and, on one kind of card so far, a bridge to the network outside;
 - disks that are volumes on an NVMe drive or a USB disk, so that a machine is cloned at once, without copying its disk;
+- machines that are cloned as they run, or saved with their memory and brought back later, also after a restart;
 - a shell on the screen and the serial port, with a console for each machine;
 - its own drivers for NVMe drives, USB disks and keyboards, and Intel I220 to I226 network cards;
   the firmware's drivers serve for others;
@@ -77,6 +78,8 @@ without a disk came to its login 2.2 to 2.7 s after `vm start`. None of that cou
 - **A clone of a running machine.** For any number of its steps it is proved, on conditions that the theorem names, that a clone is told as done only if each
   processor's state was handed over to it, the drive had taken it as a copy, and its own guest said that it is another machine now. That the copy then goes on just as the first
   one would is tested, with `tools/vm-clone.py` in QEMU, and not proved ([more](#what-is-not-proved)).
+- **A machine that is saved and brought back.** On such conditions too it is proved that a machine is put down as suspended only by an image whose header has the checksums of all that was saved; and that
+  one that comes back runs only after all of that was read with these checksums. That it goes on as before is tested, with `tools/vm-suspend.py` in QEMU ([more](#what-is-not-proved)).
 - **Not proved:** among others, that it ever starts or goes on, that the devices do what the drivers
   mean, and the time that anything takes. [What is not proved](#what-is-not-proved) lists the gaps.
 
@@ -323,6 +326,10 @@ until another Ctrl-L does. The commands:
 | `vm delete VM` | removes a machine that is stopped, frees its memory and name |
 | `vm clone VM NEW` | a new machine named `NEW` like `VM`, whose disk is a clone of its volume also named `NEW` ([below](#volumes-that-can-be-cloned-at-once)). If `VM` runs, `NEW` gets a copy of its memory too and runs on from there; [what that needs](docs/VOLUMES.md) |
 | `vm clone VM NEW cold` | the same without the memory, also while `VM` runs: `NEW` is stopped |
+| `vm suspend VM [IMAGE]` | saves a machine that runs, with its memory, and stops it ([what that needs](docs/VOLUMES.md#machines-that-are-saved-with-their-memory)) |
+| `vm resume [VM]` | the suspended machine goes on from there, also after a restart; the image is used up |
+| `vm restore IMAGE NEW [ROOT]` | a machine goes on from the image on a new disk; the image stays |
+| `vm job`, `vm cancel` | how far the clone, save, resume or restore is, and gives it up |
 | `stor` ... | the volumes and their commands ([docs/VOLUMES.md](docs/VOLUMES.md)) |
 | `net status` | the network card, and how it does |
 | `net list` | lists the forwarded ports, and the address outside |
@@ -1289,6 +1296,7 @@ Commands:
     tools/shell.sh RUN_DIR [DISK]       # the shell under QEMU/KVM, on this terminal
     tools/shell-demo.py RUN_DIR         # serial-shell regression run in QEMU/KVM (writes RUN_DIR/shell-demo.txt)
     tools/vm-clone.py OUT               # clones of running machines in QEMU/KVM, with both looked at from inside and on the wire
+    tools/vm-suspend.py OUT             # machines that are saved, resumed and restored, with QEMU started anew in between, or killed
     tools/test-screen.py [RUN_DIR]      # framebuffer regression check in QEMU/KVM via QMP screendump
     tools/test-volumes.py               # host-side tests for tools/volumes.py (names, import, check, read)
     tools/test-regress.sh               # the compiled code as an ordinary program: a ring reset in the middle of a request,
@@ -2376,6 +2384,9 @@ do not. The main gaps:
   a processor really took the registers that it was handed is its own word in shared memory, which no contract covers. Nor is it proved that
   the copy's processors, devices and clock go on as the first machine's would, or what the program in the guest does that gives the copy its new
   identity. `tools/vm-clone.py` tests these, with both machines looked at from the inside and on the wire: in QEMU only, and `check-all.sh` does not run it.
+- **A machine that is saved and brought back.** The theorems over all the steps of a save, a resume and a restore (`saved_whole` in `crates/rv_shell/proofs/Saved.antt`, `entered_whole` in `Turns.antt`) take as given that nothing else changes the job between two steps, that the drive has
+  what it was given, and that an image stays as it is while it is read. A discard is proved step by step only. That the saved registers are the processor's, and that a processor took them, is trusted as for a clone;
+  and the clock's words in an image are checked for their form only. `tools/vm-suspend.py` tests the rest, with QEMU started anew in between, and killed in every phase of a job that can be hit (some are over in one step); it runs in QEMU only, and not in `check-all.sh`.
 - **INIT and SIPI.** That `waiting` and `started` are what INIT and a SIPI would do to a
   processor rests on reading the SDM and the model's `Regs-afterInit`. No theorem ties them to
   the model's delivery of INIT and SIPI. The model's checks of the guest's state at the

@@ -44,7 +44,7 @@ use rv_vm::{
 const LIVE_FORK: bool = true;
 
 /// Whether a machine can be saved with its memory, and go on from that. This is the one word that has it off or on.
-const LIVE_SAVE: bool = false;
+const LIVE_SAVE: bool = true;
 
 /// The most machines there can be.
 pub const MAX_VMS: usize = 64;
@@ -6017,6 +6017,7 @@ struct Image {
 }
 
 fn no_image() -> Image
+    ensures unread { result.at ≡ 0 }
 {
     Image {
         id: 0, lo: 0, hi: 0, root_lo: 0, root_hi: 0, own: false, mib: 0, cpus: 0, crcs: [0; 4], crc: 0, part: 0, at: 0, time: 0, khz: 0, guest_lo: 0, guest_hi: 0,
@@ -9498,6 +9499,8 @@ fn suspended_ones(bank: &Bank, last: &mut u64) -> u64
 fn may_suspend(hw: &mut Hw, vms: &Vms, disks: &Disks, bytes: &[u8; 96], start: usize, end: usize, vm: u64, plan: &mut Plan, image: &mut Image) -> u64
     requires { (start ≤ end) × (end ≤ 96) × specs.Orderly disks.now }
     ensures { hw.new ≡ hw.old }
+    // Nothing of its state is read or written by that.
+    ensures unread { image.new.at ≡ image.old.at }
 {
     if vm >= 64 {
         tell_bad_vm(hw, vm);
@@ -9562,6 +9565,7 @@ fn may_suspend(hw: &mut Hw, vms: &Vms, disks: &Disks, bytes: &[u8; 96], start: u
 
 /// Has `image` and `plan` say what the image in the row at `at` has.
 fn take_image(bank: &Bank, at: u64, plan: &mut Plan, image: &mut Image)
+    ensures unread { image.new.at ≡ image.old.at }
 {
     let row = row_at(bank, (at % 15488) as usize);
     image.id = row[0];
@@ -9579,6 +9583,7 @@ fn may_resume(hw: &mut Hw, vms: &Vms, disks: &Disks, bytes: &[u8; 96], start: us
     ensures { hw.new ≡ hw.old }
     // **The machine and the disk that go on are the ones that the inventory has in that place**, and it is not another machine.
     ensures its { result ≡ 0 → specs.Resumes disks.now.volumes.work.old.graph plan.new image.new }
+    ensures unread { image.new.at ≡ image.old.at }
 {
     let bank = &disks.volumes.work.graph;
     let mut vm: u64 = 64;
@@ -9630,6 +9635,7 @@ fn may_resume(hw: &mut Hw, vms: &Vms, disks: &Disks, bytes: &[u8; 96], start: us
 fn may_restore(hw: &mut Hw, vms: &Vms, disks: &mut Disks, bytes: &[u8; 96], start: usize, end: usize, start4: usize, end4: usize, row: u64, plan: &mut Plan, image: &mut Image) -> u64
     requires { specs.Orderly disks.old × (disks.old.volumes.mounted ≡ true) × (start ≤ end) × (end ≤ 96) × (start4 ≤ end4) × (end4 ≤ 96) }
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures unread { image.new.at ≡ image.old.at }
 {
     let ns = parse_new_name(bytes, start, end, &mut plan.lo, &mut plan.hi);
     if ns != NAME_OK {

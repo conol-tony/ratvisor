@@ -1138,8 +1138,8 @@ static void forks(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u
     static const char *const missing[] = {"vm suspend two", "vm resume two", "vm restore image four", "stor discard image"};
     for (u64 i = 0; i < sizeof missing / sizeof *missing; i++) {
         TYPE(missing[i]);
-        if (!heard("cannot do that yet")) { put("    "); put(missing[i]); put("\n"); }
-        is("it says so", said("this build cannot do that yet, and nothing was changed"), 1); is("and that is no success", t_job(shell, 6), 1);
+        if (!heard("no inventory that could have images")) { put("    "); put(missing[i]); put("\n"); }
+        is("it says what is missing", said("there is no inventory that could have images: stor list says what there is"), 1); is("and that is no success", t_job(shell, 6), 1);
     }
     static const char *const looks[] = {"stor images", "stor image image"};
     for (u64 i = 0; i < sizeof looks / sizeof *looks; i++) {
