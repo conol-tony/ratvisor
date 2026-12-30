@@ -40,9 +40,10 @@ crates meet their contracts, which assume 169 primitives in assembly.
 ### Microcode
 
 - **Microcode updates at boot, on Intel's processors.** If `\EFI\ratvisor\microcode.bin` is there, each processor loads the newest update of it that is meant
-  for it, before any guest runs, and ratvisor says which revision runs then. Which one is chosen is proved; the load itself is assembly, and trusted. Without the
-  file, or with a damaged one or one that has nothing newer, ratvisor goes on with the firmware's microcode and says so. No microcode comes with ratvisor, and
-  AMD's processors, on which it does not run, are only recognized. Not tried on real hardware yet. See [docs/MICROCODE.md](docs/MICROCODE.md).
+  for it, before any guest runs, and ratvisor says which revision runs then. Which one is chosen is proved; the load itself is assembly, and trusted. If there is no
+  usable newer update, ratvisor goes on with the firmware's microcode and says so. It says if the file is damaged, and still loads a whole and valid update that
+  it found before the damage. No microcode comes with ratvisor, and AMD's processors, on which it does not run, are only recognized. Not tried on real hardware
+  yet. See [docs/MICROCODE.md](docs/MICROCODE.md).
 
 ## 0.1.0 (unreleased)
 
