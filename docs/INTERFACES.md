@@ -437,7 +437,7 @@ An IPv4 address has its first byte in the highest bits. IPv6 comes from the rout
 
 | Status | Meaning |
 |---|---|
-| 0 | unavailable: the rest says nothing, and no answer is taken |
+| 0 | unavailable: the rest says nothing, and no answer is taken. It is so for a moment while ratvisor writes what is new: a helper reads again, and takes it for no turn |
 | 1 | settled: this is who you are, and nothing is asked |
 | 2 | asked: is there a helper? |
 | 3 | new: you are another machine now; take on what subleaves 1–15 say |
@@ -458,6 +458,11 @@ The answer to an answer is EAX 1 if it was taken and 0 if not, and zeros in the 
 * Taking an answer opens no network. It says what the guest claims, and any program in the guest can claim it. What a
   machine may send is decided from the graph alone.
 * The shell asks with status 2 before a machine is cut for a copy, and with status 3 the copy. A challenge is not the one before.
+* **An address that another machine has.** ratvisor's DHCP server gives each place its address, whoever has it, and gives it again after it was declined. So the
+  helper asks on the link who has it (ARP), three times and then once a second, on each VLAN by itself, and takes it only if nobody answered within 7 s from when the first question went out. Until then the address is on no link and is told to nobody.
+  One that was found to be another's is not taken again until nobody answered for it for 60 s, however often it is offered. Each answer counts from when it came, also one to a later try: such a try asks three times, and listens for 7 s after the last. An owner that is silent for longer than that is not found.
+  In a private network nobody else can have it: there it asks three times, and does not wait the 7 s.
+  Where systemd-networkd gets the addresses (the cloud image) it puts them on the link first; the helper then looks for the same 7 s before it says that it is done.
 
 ## Commands
 
