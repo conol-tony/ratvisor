@@ -314,9 +314,13 @@ def told(run, macs):
 
 
 def heard_in(run, name, macs):
-    """The same as a machine at the same switch saw it."""
-    said = run.g.at(name, "cat /run/heard")
-    return {m.hex(): [int(n) for a, n in re.findall(r"^(\w{12}) (\d+)$", said, re.M) if a == m.hex()] for m in macs}
+    """The same as a machine at the same switch saw it, in the order in which it came. The list is told as runs of numbers one after the other: all of it can be
+    more than the 32 KiB that ratvisor keeps of a console, and a machine that writes faster than the console is shown then has lines lost, or shown twice."""
+    said = run.g.at(name, r"""perl -ne 'my ($a, $n) = split; if (defined $l{$a} && $n == $l{$a} + 1) { $l{$a} = $n } else { print "$a $f{$a}-$l{$a}\n" if defined $l{$a}; $f{$a} = $l{$a} = $n } END { print "$_ $f{$_}-$l{$_}\n" for keys %l; print "$. all\n" }' /run/heard""")
+    got = {m.hex(): [n for a, i, k in re.findall(r"^(\w{12}) (\d+)-(\d+)\s*$", said, re.M) if a == m.hex() for n in range(int(i), int(k) + 1)] for m in macs}
+    whole = sum(int(k) - int(i) + 1 for i, k in re.findall(r"^\w{12} (\d+)-(\d+)\s*$", said, re.M)); every = re.search(r"^(\d+) all\s*$", said, re.M)
+    if len(said) > 30000 or not every or whole != int(every[1]): raise Exception(f"what {name} heard was not told whole: {whole} of {every and every[1]}, {len(said)} bytes")
+    return got
 
 
 # Notes the numbered frames that come: from whom, and which.

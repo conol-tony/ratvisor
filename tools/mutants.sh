@@ -5180,6 +5180,10 @@ rv_shell ¦ w3f-tab-last-image ¦     while idx < IMAGES {⏎        let c = ima
 rv_shell ¦ w3f-tab-not-images ¦     if at > LINE {⏎        complete(hw, vms, typed); ¦     if at <= LINE {⏎        complete(hw, vms, typed);
 # Equivalent: `LIVE_SAVE` is true. In a build where it is false, `vm suspend` begins a job that the build is not to do, and the proof refuses that.
 ~rv_shell ¦ w3f-begins-off ¦     if !LIVE_SAVE {⏎ ¦     if false {⏎
+# A job begins with a part of its image counted as read or written already.
+rv_shell ¦ ls-image-begun ¦     image.id = row[0];⏎    image.lo = row[1]; ¦     image.id = row[0];⏎    image.at = row[12];⏎    image.lo = row[1];
+# So does every job, as an image that is none yet has that.
+rv_shell ¦ ls-no-image-begun ¦ part: 0, at: 0, time: 0, khz: 0, ¦ part: 0, at: 1, time: 0, khz: 0,
 # Equivalent: `LIVE_FORK` is true. In a build where it is false, one without clones of machines that run begins one, and the proof refuses that.
 ~rv_shell ¦ w3f-clones-off ¦             let forks = LIVE_FORK && start4 >= len && runs(&shell.vms, source); ¦             let forks = start4 >= len && runs(&shell.vms, source);
 # Outside the proofs: a save is asked for without room for it, and only the job finds that out (`vm-suspend.py --part limits`).
