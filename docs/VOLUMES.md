@@ -118,7 +118,7 @@ What the file system has beyond its label is not looked at, so one that is damag
 **A machine that is stopped** is copied as its settings and its disk, and the new one is stopped too. At its first start `ratvisor-clone-id` (below) gives it a host name
 and a machine ID of its own; without that program they are the first machine's. The SSH host keys are the same in both.
 
-**A machine that runs** is forked: the new one gets a copy of its memory too, and goes on from the same moment, as a machine of its own. It is a job (`vm job` shows it, `vm cancel` gives it up);
+**A machine that runs** is forked: the new one gets a copy of its memory too, and goes on from the same moment, as a machine of its own. It is a job, which `vm job` shows;
 the first machine stands still while its memory is copied, and then goes on. What that needs, and what comes of it:
 
 - The volumes' area has an inventory. `stor format` of 0.2 makes one, and `stor upgrade` gives one to an area of 0.1 (there is no way back: make a backup first). Without one the clone is refused.
@@ -127,16 +127,20 @@ the first machine stands still while its memory is copied, and then goes on. Wha
   does not have it**, and the answer is `not cloned: network identity handoff unavailable`. So it is for a few seconds more after a machine's network comes up.
 - That program gives the copy its own card address, host name, machine ID, random numbers and IP addresses, and only then may the copy use the network. If it cannot within 25 s, the copy is stopped, and stays with its disk. On a VLAN
   it listens for 7 s whether anybody has the new address. **SSH host keys, and what else programs keep in memory or on the disk, are the same in both.**
+- `vm cancel` gives it up only until the drive is told of the new machine, which comes after the memory is copied. Until then what was made is taken back, and the first machine goes on. After that the answer is
+  `too late to cancel`, and the clone is finished; `vm stop NEW`, `vm delete NEW` and `stor delete NEW` remove it then.
+- **If the drive goes away meanwhile the job is blocked** until that very drive is back: the copy does not run, and the first machine may stand still so long. If the drive was not yet being told of the new machine, the clone is taken back then; else what the drive
+  has decides, and the clone may be finished and run. `vm stop VM` ends the wait, but cuts the first machine's power. **So look at `vm job` and, once the drive is back, at `vm list` and `stor list` before you take the new name or its volume for free.**
 - Forwarded ports still lead to the first machine alone. Connections that were open at that moment go on in the first machine only.
 
 `vm clone VM NEW cold` copies the settings and the disk only, also while the machine runs. The new one is stopped, and starts from what the disk held at that
 moment, as after a loss of power: the memory is not copied, and what Linux had not written yet is missing. Its names and keys are as those of a copy of a stopped machine.
 
-If `vm clone` is not done, there is no new machine, but for the copy of one that runs which was stopped as above. If the drive failed just then, a new volume may be there all the same:
-`vm clone` says so, `stor list` shows it, and `stor delete` removes it. What was written to the volumes and not flushed can
+If `vm clone` says that it is not done, there is no new machine, but for the copy of one that runs which was stopped as above. If the drive failed or the power went during it, that is known only once the area was read again: with an inventory
+`stor recover` finishes or takes back what was begun, and `vm list` and `stor list` show what there is. Without an inventory a new volume may be left: `vm clone` says so, `stor list` shows it, and `stor delete` removes it. What was written to the volumes and not flushed can
 be lost then, as after any request that the drive failed.
 
-Volumes survive a reset. Machines do not, and neither does which volume a machine had: attach them again.
+Volumes survive a reset. With an inventory the machines' definitions do too, with their disks and ports; all of them are stopped then, and what was in their memory is gone. Without one the machines are gone, and so is which volume a machine had: attach them again.
 
 From outside, `tools/volumes.py` makes a file with such a partition for QEMU, puts a raw image in it as a
 (optionally named) volume, checks it, looks up names (`name`, `find`), and reads volumes by number or name
@@ -270,7 +274,7 @@ What "a copy-on-write store for the machines' disks" takes, and where each part 
 | Shell commands, and a machine's disk on a volume | done. Proved from the typed line to what is told: `vm create`, `vm clone`, `vm delete` (`delete_keeps`), `vm start` (`Probed`), and `stor format`, `stor list`, `stor info`, `stor create`, `stor clone`, `stor delete`, `stor attach`, `stor detach`, `stor write`, `stor read` (`VolumeCommands`), plus refusal and drive-failure preservation (`refused_state`, `UnchangedOrFailed`). Not proved: what text is printed to the screen (including `stor list` and `stor info` output formatting and owner text) or that a command that could succeed does not fail |
 | A root drive for each new machine | done: `vm create` makes it, and the small Ubuntu puts itself there at the first start. That `vm start` reads the first sector of that machine's volume, and does not go on if it cannot, is proved (`Probed`); what it makes of that, and what the guest does, is not |
 | More than one disk for a machine; the cloud image on a drive that `vm create` makes | not done: `stor attach` replaces the machine's disk, and `tools/volumes.py import` puts the cloud image in a volume from outside |
-| The clone of a machine | done: `vm clone VM NEW`, stopped or as it runs (`LIVE_FORK` in `rv_shell`; tested in QEMU only). If the drive fails in it there is no new machine, but a new volume may be left, which no machine has; and what was written to any volume and not flushed may be lost, as after any failure |
+| The clone of a machine | done: `vm clone VM NEW`, stopped or as it runs (`LIVE_FORK` in `rv_shell`; tested in QEMU only). If the drive fails in it, `stor recover` finishes it or takes it back; without an inventory there is no new machine, but a new volume may be left, which no machine has; and what was written to any volume and not flushed may be lost, as after any failure |
 | A drive that writes less than a command whole when its power goes | done: writes to the area are at most what the drive states for that (NAWUPF), or one sector if it states nothing, and never more than it takes at once (MDTS). USB disks state nothing, and get up to 64 KiB in one command: each sector alone is trusted to be old or new |
 | Flushes: the machines' own, and before `system boot` and `system reboot` | done |
 | After the drive failed a request | done: the volumes are loaded again before the next one |
@@ -278,7 +282,7 @@ What "a copy-on-write store for the machines' disks" takes, and where each part 
 | Reading and writing the format from outside | done (`tools/volumes.py`), and thirty scripted runs in QEMU |
 | USB disks | done for the bulk-only kind with 512-byte sectors: one command at a time, of up to 64 KiB, and no waiting for a disk that is not there. Proved like NVMe, but for how the disk is found and what else uses it (see the README) |
 | Disks that the firmware drives (SATA) | not done: such a request is an answer to the firmware's side, so ratvisor cannot wait for it within a command |
-| Which volume a machine has, after a reset | not done: machines are not kept over a reset either |
+| Which volume a machine has, after a reset | done with an inventory, which keeps the machines' definitions too; without one neither is kept |
 | Speed | not done: each request reads the record and a sector of the map again; one request at a time, for all machines, while the shell's processor waits; and where an NVMe drive does not state its power-fail unit each write is one command per 512 bytes, which gave 4.7 MB/s for one `dd` in QEMU |
 | Giving room back (TRIM), growing a volume, areas over 1 TiB, more than one area | not done |
 | Another host name for a clone | not done: that is the guest's own data |
