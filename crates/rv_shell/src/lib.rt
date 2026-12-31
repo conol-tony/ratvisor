@@ -13,7 +13,7 @@ use rv_area::{BAD_GRAPH, BAD_VOLUMES, DAMAGED, Disks, LATE, NO_AREA, OLD_AREA, O
 use rv_area::{build, draft, finish, is_hidden, look_away, look_in, publish_draft, put_word, put_zeros, tally, upgrade};
 use rv_area::{attach as give_volume, detach as take_volume, fetch as fetch_sectors, store as store_sectors};
 use core::slice::chunk_at_mut;
-use rv_hw::{Config, Hw, Layout, bit, hw_cpuid, hw_vm_window, hw_word_get, hw_tsc, hw_tsc_khz, hw_word_put, hw_cards, hw_cpus, hw_disk_at, hw_disk_sectors, hw_net_mac, hw_nic_there, hw_vm_long};
+use rv_hw::{Config, Hw, Layout, bit, hw_cpuid, hw_vm_window, hw_word_get, hw_tsc, hw_tsc_khz, hw_word_put, hw_cards, hw_cpus, hw_disk_at, hw_disk_sectors, hw_file_size, hw_net_mac, hw_nic_there, hw_vm_long};
 use rv_area::{draft_branch, draft_branched, draft_discard, draft_resume, draft_save, draft_unrooted, end_saving, get_header, get_state, put_state, sealed_by, state_chunks};
 use rv_nvme::AREA_DISK;
 use rv_state::{CRC_START, HEAD_AREA, HEAD_CPUS, HEAD_CRCS, HEAD_CRYSTAL, HEAD_IMAGE, HEAD_KHZ, HEAD_MIB, HEAD_NAME, HEAD_RATE, HEAD_RATIO, HEAD_ROOT, HEAD_SECTORS, HEAD_SLOT,
@@ -1684,7 +1684,7 @@ fn start_vm(hw: &mut Hw, layout: &Layout, wires: &mut Wires, vms: &mut Vms, disk
         put_text(hw, WORN);
         return FAILED;
     }
-    // A partition of its own has the cloud image (tools/make-disk.sh).
+    // A partition of its own has the cloud image (tools/make-disk.sh). Without the firmware's file a disk with another table starts the small Ubuntu, from memory.
     let mut kind = if has_partition(disks, hw, number) { START_CLOUD } else { START_SMALL };
     if disks.of[slot] != 0 {
         if !volumes_ready(hw, disks) {
@@ -1700,7 +1700,7 @@ fn start_vm(hw: &mut Hw, layout: &Layout, wires: &mut Wires, vms: &mut Vms, disk
             }
             return FAILED;
         }
-        kind = if what == CLOUD { START_CLOUD } else if what == PARTED { START_UEFI } else { START_SMALL };
+        kind = if what == CLOUD { START_CLOUD } else if what == PARTED && hw_file_size(hw, 3) != 0 { START_UEFI } else { START_SMALL };
     }
     if disks.cd[slot] != 0 {
         // The firmware starts what its disk has, and if that is nothing, what the CD has.
@@ -10042,6 +10042,10 @@ fn change_cd(hw: &mut Hw, vms: &Vms, disks: &mut Disks, bytes: &[u8; 96], len: u
         set_cd(hw, vm, 0);
         put_text(hw, b"detached\r\n");
         return DONE;
+    }
+    if hw_file_size(hw, 3) == 0 {
+        put_text(hw, b"not attached: the firmware found no disk with EFI/ratvisor/uefi, which a machine needs to start from a CD\r\n");
+        return NOT_SO;
     }
     let vol = kept_vol(hw, disks, bytes, start2, end2);
     if vol >= VOLUMES {

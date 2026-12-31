@@ -16,6 +16,7 @@ what it does wrong stays there, and nothing that is proved of ratvisor rests on 
 | `RatvisorPkg/Library/ParseLib` | what the payload asks of whoever started it: the memory map from Linux's boot parameters, the serial port, SMBIOS, and ACPI's tables (`Acpi.c`, `Dsdt.asl`) |
 | `RatvisorPkg/TimerDxe`, `Library/TimerLib` | the time-stamp counter and its deadline, as a machine has no other timer |
 | `RatvisorPkg/Library/ClockLib` | the date, from the one that ratvisor writes on Linux's command line |
+| `RatvisorPkg/ConsoleDxe` | adds ` console=ttyS4,115200` to what a boot loader hands to Linux, unless a console is named there: Linux finds no serial port at 0x3f8, and would say nothing |
 | `RatvisorPkg/Library/ResetLib` | a reset, by port 0xcf9 |
 | `edk2.patch` | uses these, leaves out what a machine has not, and has the virtio disk's driver ask for no more than 128 KiB at once |
 
