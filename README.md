@@ -430,6 +430,8 @@ E cores only once each P core processor has 16. Hyper-threading counts: an i5-13
 so machines have 7 processors with 112 places, and its 4 E cores do nothing until these are taken. **Machines with more than 7 virtual processors
 between them therefore share P cores, though E cores are idle**, and two that are busy on one processor get half of it each. Which kind a processor is of
 it says itself (`tell_kind`), when `vm start` calls it. Where all processors are alike, nothing of this shows.
+Only the i5-13420H's cores were looked at: there the P cores differ from each other in nothing that counts. On another hybrid processor they may
+differ in some other field of CPUID, and then a machine on P cores alone can still be refused, with `its processors are not all of one kind`.
 
 A machine's EPT maps its own memory and nothing else. Its local APIC, in x2APIC mode, is one that
 ratvisor keeps for it, so an interrupt reaches only the machine's own virtual processors. What

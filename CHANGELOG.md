@@ -45,6 +45,8 @@ crates meet their contracts, which assume 169 primitives in assembly.
   older ratvisor put on its drive does not have that program**, and such a machine is refused. SSH host keys are the same in both. See [docs/VOLUMES.md](docs/VOLUMES.md).
 - **On P and E cores** (Intel's 12th generation and later) `vm start` now uses the P cores first, so that a machine can be cloned and saved. The E cores are idle until each P core processor has 16 virtual ones, so
   machines share P cores sooner than before. Before this almost any machine could be refused there (`its processors are not all of one kind`), also one on P cores alone.
+- **An image that was saved before this** goes on if the core that had the shell then has row 0 in the hardware feedback table (CPUID leaf 6, EDX from bit 16 on), as the first core of an i5-13420H has. One that was saved
+  with another row there is refused with `unsupported CPU or ABI`, and is kept.
 - Tested in QEMU, which has one kind of processor, and P and E cores in a compiled test; not on a real computer yet.
 
 ### Machines that are saved with their memory
