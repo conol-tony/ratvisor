@@ -51,7 +51,7 @@ the devices are then as `rv_vm::start` leaves them, since nobody can change them
 What the processors offer, as the machine's guest sees it. It has to be the same, to the last word, on every processor that the
 machine is given to, and each of those processors compares it with what it says itself. On a hybrid processor the P and the E cores
 say different things (leaves 4, 0x14, 0x16, 0x18, 0x1c and 0x8000_0006 on the one that was tried), so a machine that has both cannot be saved. What differs from one processor to the next (APIC IDs, which core) is written as for the
-machine's first processor.
+machine's first processor, and the core's row in the hardware feedback table (leaf 6, EDX from bit 16 on), which no machine sees, as 0.
 
 | Word | What |
 |---|---|

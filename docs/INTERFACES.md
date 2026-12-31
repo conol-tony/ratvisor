@@ -168,7 +168,7 @@ the `.fill` are one number, changed together.
 | Words | Of | What |
 |---|---|---|
 | 0–511, 512–1023, 1024–1535 | `rv_vm` | each processor's order, where it is, its APIC ID |
-| 1536–2047 | `rv_vm` | of what kind each processor is, as a number from its CPUID (`kind_of`): 0 until it was here |
+| 1536–2047 | `rv_vm` | of what kind each processor is, as a number from its CPUID (`kind_of`): the shell's says it before the shell runs, any other when it serves machines first, and is 0 until then |
 | 2048–3199 | `rv_vm` | 18 for each machine: its CD drive, which are words 64 to 81 of the machine to `at`. The last is how many sectors the CD has, 0 for no drive (`CD_SECTORS`) |
 | 3200–3999 | | free |
 | 4000, 4002 | `rv_screen` | hidden, dark |
@@ -287,8 +287,10 @@ A record (1024 words) goes through words 16–255 in parts, each with a call of 
   mailbox and the words of the call belong to the processor that was called, however late it is.
 * **Each processor compares the job's profile with its own**, to the last word, before it gives or takes anything. Processors of different
   kinds (the P and E cores of a hybrid one) say different things in CPUID, so a machine on both is refused.
-  **That stays so in 0.2.0**: no word of the profile is left out or made alike, since a guest may have read it. A machine that is to be saved or cloned while it runs has to be on cores of one kind.
-  `rv_vm::start` takes processors in their order and knows no kinds; such a machine gets the refusal before anything stands still (`alike`), and goes on running. `reserve` takes places on processors of
+  **That stays so in 0.2.0**: nothing of the profile that a guest may have read is left out or made alike. (Leaf 6 is the exception that is none: from bit 16 of EDX on it has the core's own row in the
+  hardware feedback table, which differs from core to core of one kind. No machine is shown it, and the profile has 0 there, which is what the first core says.) A machine that is to be saved or cloned while it runs has to be on cores of one kind.
+  `rv_vm::start` gives a machine places on processors of the shell's kind, evenly, and on others only when all 16 places of each of these are taken (`choose_cpu`). One that is still with the firmware is called
+  first, as only then it says of what kind it is. A machine that came to be on both gets the refusal before anything stands still (`alike`), and goes on running. `reserve` takes places on processors of
   the shell's kind only, and says `MIXED` if there would be enough but for that. Cold copies are not concerned.
 * A part is taken only for the job, slot, virtual processor and place that the first part of the job named. Any other, or one out of its turn, is refused,
   and then the job has to begin again with part 32. What was staged is wiped.

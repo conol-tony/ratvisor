@@ -4149,6 +4149,10 @@ pub fn profile(hw: &Hw, config: &Config, p: &mut Profile)
         hw_cpuid(hw, leaf, subleaf, &mut id);
         if leaf == 1 {
             id[1] = id[1] % 0x100_0000;
+        } else if leaf == 6 {
+            // From bit 16 of EDX on it is which row of the hardware feedback table is this processor's: another one for each core, also
+            // of one kind. No machine sees it (`exit_vm_cpuid`).
+            id[3] = id[3] % 0x1_0000;
         }
         let topology = leaf == 0xb || leaf == 0x1f;
         let seen = guest_cpuid(leaf, subleaf, id[0], id[1], id[2], if topology { 0 } else { id[3] }, config.secondary, 0);
@@ -4169,8 +4173,8 @@ fn kind_of(p: &Profile) -> u64
     crc_more(CRC_START, p) % 0x1_0000_0000 + 1
 }
 
-/// Has this processor say of what kind it is, before it says that it is there.
-fn tell_kind(hw: &Hw, config: &Config, cpu: u64)
+/// Has this processor say of what kind it is: one that serves machines before it says that it is there, and the shell's before the shell runs.
+pub fn tell_kind(hw: &Hw, config: &Config, cpu: u64)
     requires { cpu < 512 }
 {
     let mut p: Profile = [0; 512];
@@ -5289,7 +5293,63 @@ fn load_of(hw: &Hw, cpu: u64) -> u64
     count
 }
 
-/// Gives a virtual processor of a machine with `count` to the processor that has the fewest, but not to this one.
+/// The processor for the next virtual one, or 512 if all places are taken: not this one, and the one with the fewest among those of `kind` and
+/// those that did not say yet of what kind they are. Only if all of these are full is it one of another kind.
+fn preferred(hw: &Hw, kind: u64) -> u64
+    requires { specs.Shells hw.now }
+    ensures { result ≤ 512 }
+    ensures there { result < 512 → (result < hw.now.cpus) × (result ≢ hw.now.index) × (specs.Full hw.now result → 1 ≤ 0) }
+    ensures none { result ≡ 512 → (cpu : ℕ) → cpu < 512 → cpu < hw.now.cpus → cpu ≢ hw.now.index → specs.Full hw.now cpu }
+{
+    let me = hw_index(hw);
+    let mut cpus = hw_cpus(hw);
+    if cpus > 512 {
+        cpus = 512;
+    }
+    let mut best: u64 = 512;
+    // One of another kind counts as if it had `SLOTS` more than it has, so it comes after each of this kind that has room.
+    let mut fewest: u64 = 2 * SLOTS;
+    let mut cpu: u64 = 0;
+    while cpu < cpus {
+        if cpu != me {
+            let count = load_of(hw, cpu);
+            let its = hw_word_get(hw, CPU_KIND + cpu);
+            let rank = count + if its == 0 || its == kind { 0 } else { SLOTS };
+            if count < SLOTS && rank < fewest {
+                fewest = rank;
+                best = cpu;
+            }
+        }
+        cpu += 1;
+    }
+    best
+}
+
+/// The same for the shell's kind, and the processor has said of what kind it is: one that is still with the firmware is called first, and
+/// then it is looked at again which one it is to be. One that does not answer is taken as it is; `start` finds that out.
+fn choose_cpu(hw: &mut Hw) -> u64
+    requires { specs.Shells hw.old }
+    ensures { hw.new ≡ hw.old }
+    ensures most { result ≤ 512 }
+    ensures there { result < 512 → (result < hw.old.cpus) × (result ≢ hw.old.index) × (specs.Full hw.old result → 1 ≤ 0) }
+    ensures none { result ≡ 512 → (cpu : ℕ) → cpu < 512 → cpu < hw.old.cpus → cpu ≢ hw.old.index → specs.Full hw.old cpu }
+{
+    let kind = hw_word_get(hw, CPU_KIND + hw_index(hw) % 512);
+    let mut best = preferred(hw, kind);
+    // Each round has one more processor that said it.
+    let mut tries: u64 = 0;
+    while tries < 512 && best < 512 && hw_word_get(hw, CPU_KIND + best) == 0 && hw_word_get(hw, CPU_AT + best) == AT_FIRMWARE {
+        hw_word_put(hw, CPU_ORDER + best, 1);
+        if !call(hw, best) {
+            return best;
+        }
+        best = preferred(hw, kind);
+        tries += 1;
+    }
+    best
+}
+
+/// Gives a virtual processor of a machine with `count` to the processor that `choose_cpu` says.
 fn place(hw: &mut Hw, vm: u64, k: u64, count: u64) -> bool
     requires { (vm < 64) × (k < count) × (count ≤ 64) × specs.Shells hw.old }
     ensures orders { specs.Ordered hw.old hw.new vm count }
@@ -5298,24 +5358,7 @@ fn place(hw: &mut Hw, vm: u64, k: u64, count: u64) -> bool
     ensures none { result ≡ false → specs.open_places hw.old ≡ 0 }
     ensures one { result ≡ true → specs.open_places hw.new + 1 ≡ specs.open_places hw.old }
 {
-    let me = hw_index(hw);
-    let mut cpus = hw_cpus(hw);
-    if cpus > 512 {
-        cpus = 512;
-    }
-    let mut best: u64 = 512;
-    let mut fewest: u64 = SLOTS;
-    let mut cpu: u64 = 0;
-    while cpu < cpus {
-        if cpu != me {
-            let count = load_of(hw, cpu);
-            if count < fewest {
-                fewest = count;
-                best = cpu;
-            }
-        }
-        cpu += 1;
-    }
+    let best = choose_cpu(hw);
     if best >= 512 {
         return false;
     }
@@ -5332,7 +5375,8 @@ fn place(hw: &mut Hw, vm: u64, k: u64, count: u64) -> bool
 }
 
 /// Starts a machine with `count` virtual processors, which are given to the processors but this
-/// one, as evenly as can be, so that some may have several. `cloud` says whether its disk, if it has one, has
+/// one, as evenly as can be, so that some may have several: to those of this one's kind while they have places, as a machine can be
+/// cloned or saved as it runs only there (`alike`), and only then to others. `cloud` says whether its disk, if it has one, has
 /// Ubuntu's cloud image.
 pub fn start(hw: &mut Hw, layout: &Layout, vm: u64, base: u64, size: u64, count: u64, what: u64) -> u64
     requires {
