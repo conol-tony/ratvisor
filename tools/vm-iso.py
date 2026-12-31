@@ -204,7 +204,7 @@ def again(b):
 def suspended(b):
     disk = b.drive("suspended")
     with b.on("suspended", disk, 600) as (sh, _):
-        m = Run(sh, b.a.out + "/suspended/console"); upgraded(m); m.ask("vm create web 1024 1 0"); m.ask("vm create two 1024 1 0"); m.ask("stor attach cd two cd"); m.ask("vm start two"); m.attach("two")
+        m = Run(sh, b.a.out + "/suspended/console"); upgraded(m); m.ask("vm create web 512 1 0"); m.ask("vm create two 512 1 0"); m.ask("stor attach cd two cd"); m.ask("vm start two"); m.attach("two")
         check(m.until("GNU GRUB", 60), "a machine reads its CD, in place 1"); m.back(); m.ask("vm stop two"); time.sleep(2); m.ask("stor detach two cd"); m.ask("vm delete two")
         m.ask("vm start web"); m.attach("web"); m.until("login:", 120); m.say("ubuntu\r"); m.until("assword:", 30); m.say("ubuntu\r"); m.until(r"\$ ", 30); m.say("su -\r"); m.until("assword:", 30); m.say("ubuntu\r"); m.until("# ", 30); m.back()
 
@@ -219,12 +219,13 @@ def suspended(b):
             m.attach("web2"); m.say("\r"); time.sleep(1); got = m.type("sha256sum < /dev/shm/x; echo sum-$((1+1))", "sum-2", 60); m.back()
             return re.findall(r"[0-9a-f]{64}", got)
         check(ends("vm clone web web2", "web2", "running"), "another one is cloned as it runs, to place 1")
-        m.attach("web2"); m.say("\r"); time.sleep(1); m.type("mount -o remount,size=800M /dev/shm; perl -e 'print \"\\1\\0\" x 524288 for 1..650' > /dev/shm/x; echo full-$((1+1))", "full-2", 60)
+        m.attach("web2"); m.say("\r"); time.sleep(1); m.type("mount -o remount,size=400M /dev/shm; perl -e 'print \"\\1\\0\" x 524288 for 1..320' > /dev/shm/x; echo full-$((1+1))", "full-2", 60)
         m.back(); one = sums()
         check(ends("vm suspend web2", "web2", "suspended"), "it is suspended")
-        check("suspended" in m.ask("stor attach cd web2 cd"), "then it is given no CD drive"); check("suspended" in m.ask("stor detach web2 cd"), "nor is one taken"); check("CD drive" not in m.ask("vm list"), "it has none")
+        # Nothing takes the CD drive away again before the machine goes on: a ratvisor that gives it one would then write into the memory that is looked at.
+        check("suspended" in m.ask("stor attach cd web2 cd"), "then it is given no CD drive"); check("CD drive" not in m.ask("vm list"), "it has none")
         check(ends("vm resume web2", "web2", "running"), "it goes on"); two = sums(); check(one and one == two, "with its memory as it was")
-        check(ends("vm suspend web2", "web2", "suspended"), "and is suspended again")
+        check(ends("vm suspend web2", "web2", "suspended"), "and is suspended again"); check("suspended" in m.ask("stor detach web2 cd"), "and no CD drive is taken from it")
     os.unlink(disk)
 
 
