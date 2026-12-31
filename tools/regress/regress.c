@@ -43,6 +43,7 @@ u64 t_virtio_read(void *hw, u64 vm, u64 dev, u64 place);
 u64 t_disk_of(void *hw, void *disks, u64 vm, u64 which);
 void t_disk_set(void *hw, void *disks, u64 vm, u64 what);
 u64 t_job(void *shell, u64 which);
+void t_again(void *hw, u64 *layout, void *shell, void *disks);
 u64 t_admit(void *shell, u64 kind, u64 source, u64 target, u64 all);
 u64 t_report(void *shell, u64 generation, u64 what, u64 bytes);
 u64 t_job_step(void *hw, u64 *config, u64 *layout, void *shell, void *disks, void *turns, u64 *fours, u64 *sixes);
@@ -1114,6 +1115,25 @@ static void histories(void *hw, u64 *layout, void *shell, void *disks, u64 *four
     t_key(hw, layout, shell, disks, fours, sixes, 0); is("but its own", said("OWNWORDS"), 1);
     t_key(hw, layout, shell, disks, fours, sixes, 29);
 }
+/* A machine that ended says why in its words. One that asked for a reset is started again, before the shell could only say that it ended; no other is. There is no
+   Linux here, so what comes of a start is that it says so. */
+static void asks_reset(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u64 *sixes) {
+    u64 *own = &shared_words[24576 + 1 * 64], was = t_vm(shell, 1, 0), state = own[3], why = own[18];
+    #define ENDS(w) (t_vm_set(shell, 1, 2), own[3] = 2, own[18] = (w), lasts = 0, t_again(hw, layout, shell, disks))
+    put("machines that end by themselves, and one that asks for a reset\n");
+    ENDS(1); is("one that halted is left alone", lasts, 0); is("until the next key", t_vm(shell, 1, 0), 2); t_key(hw, layout, shell, disks, fours, sixes, 0);
+    is("then that is said", said("has halted"), 1); is("it is stopped", t_vm(shell, 1, 0), 1);
+    ENDS(4); is("one that crashed is left alone", lasts, 0); t_key(hw, layout, shell, disks, fours, sixes, 0); is("then that is said", said("has reset itself, and is stopped"), 1); is("it is stopped", t_vm(shell, 1, 0), 1);
+    u64 owner = t_vm(shell, 1, 3); ENDS(6); is("one that asked is started", said("not started: the firmware found no disk with EFI/ratvisor/vmlinuz"), 1);
+    is("it was stopped before that", t_vm(shell, 1, 0), 1); is("so it is another owner's", t_vm(shell, 1, 3) != owner, 1);
+    lasts = 0; t_again(hw, layout, shell, disks); is("only once", lasts, 0); t_key(hw, layout, shell, disks, fours, sixes, 0); is("and nothing more is said of it", said("has reset"), 0);
+    t_vm_set(shell, 1, 2); own[3] = 1; own[18] = 6; lasts = 0; t_again(hw, layout, shell, disks); is("one that runs is left alone, whatever the one before it asked", lasts, 0); is("and runs on", t_vm(shell, 1, 0), 2);
+    is("while there is a job", t_admit(shell, COLD, 1, 0, 0), 1); ENDS(6); is("one that asked waits", lasts, 0); is("and nothing touches it", t_vm(shell, 1, 0), 2);
+    t_key(hw, layout, shell, disks, fours, sixes, 0); is("nor does a key", t_vm(shell, 1, 0), 2); is("which says nothing", said("has reset"), 0);
+    t_report(shell, t_job(shell, 0), DONE_IT, 0); TYPE("vm cancel"); is("the job is given up", t_report(shell, t_job(shell, 0), ALL_UNDONE, 0), 1); is("and over", t_job(shell, 1), 0);
+    lasts = 0; t_again(hw, layout, shell, disks); is("then it is started", said("not started: the firmware found no disk"), 1);
+    own[3] = state; own[18] = why; t_vm_set(shell, 1, was); lasts = 0;
+}
 /* A machine that runs is to be forked, with its memory. Without an inventory that cannot be. */
 static void forks(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u64 *sixes) {
     put("what cannot be done without an inventory\n");
@@ -1532,6 +1552,7 @@ void script(void *hw, u64 *layout, void *turns, void *disks, void *shell, u64 *f
     placed(hw, layout, shell, disks, fours, sixes);
     histories(hw, layout, shell, disks, fours, sixes);
     forks(hw, layout, shell, disks, fours, sixes);
+    asks_reset(hw, layout, shell, disks, fours, sixes);
     starts(hw, layout, shell, disks, fours, sixes);
     keeps(hw, layout, shell, disks, fours, sixes);
     clones(hw, layout, shell, disks, fours, sixes);

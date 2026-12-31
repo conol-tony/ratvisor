@@ -5182,6 +5182,18 @@ rv_shell ¦ w3f-tab-not-images ¦     if at > LINE {⏎        complete(hw, vms,
 ~rv_shell ¦ w3f-begins-off ¦     if !LIVE_SAVE {⏎ ¦     if false {⏎
 # A job begins with a part of its image counted as read or written already.
 rv_shell ¦ ls-image-begun ¦     image.id = row[0];⏎    image.lo = row[1]; ¦     image.id = row[0];⏎    image.at = row[12];⏎    image.lo = row[1];
+# **A machine is started again though there is a job.**
+rv_shell ¦ again-in-a-job ¦     if !shell.begun || shell.job.kind != 0 {⏎        return;⏎    }⏎    let slot = asks_again( ¦     if !shell.begun {⏎        return;⏎    }⏎    let slot = asks_again(
+# One that does not run is taken for one that asks.
+rv_shell ¦ again-stopped ¦         if vms.state[i] == RUNNING && ended(hw, i as u64) && why(hw, i as u64) == WHY_AGAIN { ¦         if ended(hw, i as u64) && why(hw, i as u64) == WHY_AGAIN {
+# It is started again though a processor still has it.
+rv_shell ¦ again-not-down ¦     if !rv_vm::stop(hw, slot as u64) {⏎        return false;⏎    }⏎    mark( ¦     let _ = rv_vm::stop(hw, slot as u64);⏎    mark(
+# The next machine is started in its place.
+rv_shell ¦ again-next ¦ disks, slot as u64, forgotten) && shown { ¦ disks, slot as u64 + 1, forgotten) && shown {
+# Outside the proofs: one that crashed is started again, too (test-regress.sh and `vm-reboot.py --part crash` see it).
+~rv_shell ¦ again-after-crash ¦ && why(hw, i as u64) == WHY_AGAIN { ¦ && why(hw, i as u64) >= WHY_RESET {
+# Outside the proofs: one that is to wait for a job is said to be stopped, and is (test-regress.sh sees it).
+~rv_shell ¦ again-not-waited ¦  && !(reason == WHY_AGAIN && shell.job.kind != 0) { ¦  {
 # So does every job, as an image that is none yet has that.
 rv_shell ¦ ls-no-image-begun ¦ part: 0, at: 0, time: 0, khz: 0, ¦ part: 0, at: 1, time: 0, khz: 0,
 # Equivalent: `LIVE_FORK` is true. In a build where it is false, one without clones of machines that run begins one, and the proof refuses that.
@@ -5384,6 +5396,10 @@ rv_vm ¦ w7-hand-failed-more ¦         if !hand_over(hw, fork, heard, record) {
 rv_vm ¦ w7-import-counts-refused ¦         if !exchange(hw, k, PART_IN + part) {⏎            clear_sent(hw, k); ¦         if !exchange(hw, k, PART_IN + part) {⏎            fork.at += 1;⏎            clear_sent(hw, k);
 # It says yes without having counted.
 rv_vm ¦ w7-import-not-counted ¦     clear_values(hw, k);⏎    fork.at += 1;⏎    true ¦     clear_values(hw, k);⏎    true
+# Outside the proofs: a byte at the reset's port without its bit ends the machine (`vm-reboot.py --part bare` sees it).
+~rv_vm ¦ reset-any-byte ¦ port == RESET_PORT && size == 1 && bit(regs.rax, RESET_BIT) { ¦ port == RESET_PORT && size == 1 {
+# Outside the proofs: a machine that asks for a reset counts as one that crashed, and is not started again (`vm-reboot.py --part root` sees it).
+~rv_vm ¦ reset-as-crash ¦         return WHY_AGAIN; ¦         return WHY_RESET;
 # Outside the proofs: what the processor answered is a shared word, of which nothing is assumed. The import goes on after a part that was refused. The compiled test of a copy's processors catches this.
 ~rv_vm ¦ w7-import-part-refused ¦         if !exchange(hw, k, PART_IN + part) { ¦         if !exchange(hw, k, PART_IN + part) && done > 8 {
 # Outside the proofs: whose registers they are is in shared words. The copy's own processor is asked for the record. The compiled test catches this.

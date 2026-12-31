@@ -167,6 +167,18 @@ These are jobs, as a clone of a machine that runs is: `vm job` shows them, and `
 - `stor discard` of a suspended machine's image loses what was in its memory: the machine is an ordinary one that is stopped, as after a loss of power.
 - **An image holds all that was in the machine's memory, also keys and passwords, and it is not encrypted.** What was removed can still be on the drive until it is written over.
 
+### New commands for a machine from before
+
+The small Ubuntu is copied to a machine's drive at its first start, and stays as it was then. One that was made before `shutdown` was there, and before `reboot` started a machine again, gets both
+like this, typed at its console as root:
+
+    cat > /usr/sbin/reboot << 'END'
+    #!/bin/sh
+    sync; printf '\006' | dd of=/dev/port bs=1 seek=3321 2> /dev/null; sleep 5; exec /usr/sbin/halt
+    END
+    printf '#!/bin/sh\ncase " $* " in *" -r "*) exec /usr/sbin/reboot;; esac\nexec /usr/sbin/poweroff\n' > /usr/sbin/shutdown
+    chmod 755 /usr/sbin/reboot /usr/sbin/shutdown
+
 From outside, `tools/volumes.py` makes a file with such a partition for QEMU, puts a raw image in it as a
 (optionally named) volume, checks it, looks up names (`name`, `find`), and reads volumes by number or name
 (covered by host-side regression tests in `tools/test-volumes.py`). Thirty runs in QEMU, each on scratch files, with what they said in `tools/observed/`:
