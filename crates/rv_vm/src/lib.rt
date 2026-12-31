@@ -445,6 +445,7 @@ pub fn on_firmware(hw: &Hw, vm: u64) -> bool
 
 /// The device that a ring is of.
 fn dev_of(ring: u64) -> u64
+    ensures { result ≤ 44 }
 {
     if ring == CD { CD } else if ring < NET { DISK } else { NET }
 }
@@ -876,7 +877,7 @@ fn pci_word(hw: &Hw, vm: u64, offset: u64) -> u64
 /// The word of the configuration space that the address register names, or 0x100 for one that is
 /// no card's.
 fn pci_selected(hw: &Hw, vm: u64) -> u64
-    ensures { result < 1024 }
+    ensures { result < 1280 }
 {
     let address = get(hw, vm, VM_PCI);
     let place = address / 0x100 % 0x80_0000;
@@ -1109,7 +1110,7 @@ fn virtio_register(hw: &Hw, vm: u64, dev: u64, port: u64) -> u64
 /// The words of the ring that the driver selected, or 64 for none.
 fn selected(hw: &Hw, vm: u64, dev: u64) -> u64
     requires { dev ≤ 44 }
-    ensures { (result ≤ 25) ⊎ (result ≡ 64) }
+    ensures { (result ≤ 44) ⊎ (result ≡ 64) }
 {
     let select = get(hw, vm, dev + SELECT);
     if select == 0 {
@@ -1198,7 +1199,7 @@ fn let_go(hw: &Hw, vm: u64)
 /// other. That processor waits for no other between `hold` and `let_go`. So what it leaves for the driver of the ring that was,
 /// which is that an interrupt came or waits, is cleared after the wait.
 fn ring_reset(hw: &mut Hw, vm: u64, ring: u64)
-    requires { ring ≤ 25 }
+    requires { ring ≤ 44 }
     ensures { specs.Told hw.old hw.new (specs.anew_at vm ring) 1 }
 {
     put(hw, vm, ring + RINGS, 0);
@@ -1212,7 +1213,7 @@ fn ring_reset(hw: &mut Hw, vm: u64, ring: u64)
 }
 
 fn virtio_write(hw: &mut Hw, vm: u64, dev: u64, place: u64, value: u64)
-    requires { (dev ≡ 0) ⊎ (dev ≡ 20) }
+    requires { (dev ≡ 0) ⊎ ((dev ≡ 20) ⊎ (dev ≡ 44)) }
     ensures { specs.PostsIn hw.old hw.new vm }
     ensures reset { place ≡ 18 → value % 256 ≡ 0 → specs.RingsAnew hw.old hw.new vm dev }
 {
@@ -1264,7 +1265,7 @@ fn fetch(hw: &Hw, layout: &Layout, base: u64, size: u64, at: u64, count: u64) ->
 /// Sends the interrupt for a ring, as the MSI-X table in the machine's memory says. While it is
 /// masked there, it waits.
 fn ring_interrupt(hw: &mut Hw, layout: &Layout, base: u64, size: u64, vm: u64, ring: u64)
-    requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.OfVm hw.old vm base size × (ring ≤ 25) }
+    requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.OfVm hw.old vm base size × (ring ≤ 44) }
     ensures { specs.PostsIn hw.old hw.new vm }
 {
     let dev: u64 = dev_of(ring);
@@ -1321,7 +1322,7 @@ pub fn net_link(hw: &mut Hw, layout: &Layout, vm: u64) -> bool
 /// Where a ring is, or 0 if its driver is not ready (4) or not all of it is in the machine's
 /// memory.
 fn ring_at(hw: &Hw, vm: u64, size: u64, ring: u64) -> u64
-    requires { ring ≤ 25 }
+    requires { ring ≤ 44 }
     ensures { (result ≡ 0) ⊎ (result + 8192 ≤ size) }
     ensures low { result < 2 ^ 44 }
 {
@@ -1352,7 +1353,7 @@ pub fn new_turns() -> Turns
 
 /// Which of them a ring is.
 fn turn(vm: u64, ring: u64) -> u64
-    ensures { (result ≡ specs.turn_of vm ring) × (result < 192) }
+    ensures { (result ≡ specs.turn_of vm ring) × (result < 256) }
 {
     if ring == CD { 192 + vm % 64 } else { vm % 64 * 3 + if ring == DISK { 0 } else if ring == NET { 1 } else { 2 } }
 }
@@ -1398,7 +1399,7 @@ fn ring_live(hw: &mut Hw, turns: &mut Turns, vm: u64, ring: u64, anew: u64) -> b
 /// ring began anew, `rings` may be where it was before: so nothing is taken then, but the next time.
 fn ring_next(hw: &mut Hw, layout: &Layout, turns: &mut Turns, base: u64, size: u64, vm: u64, ring: u64, rings: u64) -> u64
     requires {
-        specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.OfVm hw.old vm base size × (ring ≤ 25)
+        specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.OfVm hw.old vm base size × (ring ≤ 44)
           × (rings + 8192 ≤ size)
     }
     ensures { specs.AsksOnly hw.old hw.new }
@@ -1436,7 +1437,7 @@ fn ring_next(hw: &mut Hw, layout: &Layout, turns: &mut Turns, base: u64, size: u
 /// just been looked at (`ring_live`).
 fn ring_done(hw: &mut Hw, layout: &Layout, turns: &mut Turns, base: u64, size: u64, vm: u64, ring: u64, rings: u64, head: u64, anew: u64, bytes: u64)
     requires {
-        specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.OfVm hw.old vm base size × (ring ≤ 25)
+        specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.OfVm hw.old vm base size × (ring ≤ 44)
           × (rings + 8192 ≤ size) × (specs.get_or turns.old.anew (specs.turn_of vm ring) 0 ≡ anew)
     }
     ensures { specs.EndsIn hw.old hw.new vm }
@@ -2124,6 +2125,12 @@ fn volume_take(hw: &mut Hw, layout: &Layout, turns: &mut Turns, disks: &mut Disk
 
 /// Ends a request of the CD drive: its status, `bytes` as what the machine got, and the interrupt.
 fn cd_end(hw: &mut Hw, layout: &Layout, turns: &mut Turns, base: u64, size: u64, vm: u64, rings: u64, head: u64, anew: u64, last: u64, status: u64, bytes: u64)
+    requires {
+        specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.OfVm hw.old vm base size × (status < 256) × (rings + 8192 ≤ size)
+          × (specs.get_or turns.old.anew (specs.turn_of vm 44) 0 ≡ anew)
+    }
+    ensures { specs.EndsIn hw.old hw.new vm }
+    ensures only { specs.OnlyTurn turns.old turns.new (specs.turn_of vm 44) }
 {
     if last < size {
         hw_vm_say(hw, layout, base, size, last, status as u8);
@@ -2131,14 +2138,48 @@ fn cd_end(hw: &mut Hw, layout: &Layout, turns: &mut Turns, base: u64, size: u64,
     ring_done(hw, layout, turns, base, size, vm, CD, rings, head, anew, bytes);
 }
 
+/// Gives a machine the `bytes` bytes that it asked of its CD drive, which are in the buffer, if all went `good`, or says that they could not be read.
+/// Nothing at all goes to it, if it stopped or its driver reset the ring while the drive was waited for.
+fn cd_give(hw: &mut Hw, layout: &Layout, turns: &mut Turns, base: u64, size: u64, vm: u64, head: u64, anew: u64, good: bool, bytes: u64)
+    requires {
+        specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.OfVm hw.old vm base size × (bytes ≤ 131072)
+    }
+    ensures { specs.CopiesOnlyIn hw.old hw.new }
+    ensures copies { specs.Between hw.old.share hw.new.share base size (specs.data_of 30) bytes 1 }
+{
+    let rings = ring_at(hw, vm, size, CD);
+    if rings == 0 || get(hw, vm, VM_STATE) != RUNS || !ring_live(hw, turns, vm, CD, anew) {
+        return;
+    }
+    let mut last: u64 = 0xffff_ffff_ffff_ffff;
+    if !good {
+        parts(hw, layout, base, size, rings, head, COUNT, 0, MOST_BYTES, &mut last);
+        cd_end(hw, layout, turns, base, size, vm, rings, head, anew, last, 1, 1);
+        return;
+    }
+    let got = parts(hw, layout, base, size, rings, head, FROM_BUFFER, data_of(VOLUME_SLOT), bytes, &mut last);
+    cd_end(hw, layout, turns, base, size, vm, rings, head, anew, last, 0, if got <= MOST_BYTES { got + 1 } else { 1 });
+}
+
 /// Does the next request of a machine's CD drive, which is only read. The drive has done it when this returns. It says whether there was one.
 /// The machine may reset the ring or stop while the drive is waited for: then nothing of it is written any more.
 fn cd_take(hw: &mut Hw, layout: &Layout, turns: &mut Turns, disks: &mut Disks, base: u64, size: u64, vm: u64) -> bool
+    requires {
+        specs.LayoutFits (specs.layout_of layout.now)
+          × specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.OfVm hw.old vm base size × (vm < 64)
+          × specs.Orderly disks.old
+    }
+    ensures { specs.CopiesOnlyIn hw.old hw.new × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
+    ensures bare { disks.new.bare ≡ disks.old.bare }
 {
     let buffer = slot_buffer(VOLUME_SLOT);
     hold(hw, vm);
     let rings = ring_at(hw, vm, size, CD);
-    let head = if rings == 0 { PLACES } else { ring_next(hw, layout, turns, base, size, vm, CD, rings) };
+    if rings == 0 {
+        let_go(hw, vm);
+        return false;
+    }
+    let head = ring_next(hw, layout, turns, base, size, vm, CD, rings);
     if head >= PLACES {
         let_go(hw, vm);
         return false;
@@ -2164,14 +2205,7 @@ fn cd_take(hw: &mut Hw, layout: &Layout, turns: &mut Turns, disks: &mut Disks, b
     let_go(hw, vm);
     let good = serve_cd(disks, hw, vm, asked.sector, bytes, buffer);
     hold(hw, vm);
-    if get(hw, vm, VM_STATE) == RUNS && ring_at(hw, vm, size, CD) == rings && ring_live(hw, turns, vm, CD, anew) {
-        last = 0xffff_ffff_ffff_ffff;
-        let got = if good { parts(hw, layout, base, size, rings, head, FROM_BUFFER, buffer, bytes, &mut last) } else { MOST_BYTES + 1 };
-        if !good {
-            parts(hw, layout, base, size, rings, head, COUNT, 0, MOST_BYTES, &mut last);
-        }
-        cd_end(hw, layout, turns, base, size, vm, rings, head, anew, last, if good { 0 } else { 1 }, if got <= MOST_BYTES { got + 1 } else { 1 });
-    }
+    cd_give(hw, layout, turns, base, size, vm, head, anew, good, bytes);
     let_go(hw, vm);
     true
 }
@@ -5308,7 +5342,8 @@ pub fn start(hw: &mut Hw, layout: &Layout, vm: u64, base: u64, size: u64, count:
     // posted. And while a job has a parked machine, its places look free, as nothing is given there, and must not be given to another.
     let clean = forgo(hw, vm) && !job_busy(hw);
     let mut word: u64 = 0;
-    while word < 64 {
+    // Those of its CD drive too, but not how much is in it.
+    while word < CD_SECTORS {
         put(hw, vm, word, 0);
         word += 1;
     }
@@ -5333,11 +5368,6 @@ pub fn start(hw: &mut Hw, layout: &Layout, vm: u64, base: u64, size: u64, count:
     put(hw, vm, NET + CONFIG_VECTOR, 0xffff);
     put(hw, vm, NET + VECTOR, 0xffff);
     put(hw, vm, SENT + VECTOR, 0xffff);
-    word = CD + FEATURES;
-    while word < CD_SECTORS {
-        put(hw, vm, word, 0);
-        word += 1;
-    }
     put(hw, vm, CD + BAR, 0xc180);
     put(hw, vm, CD + TABLE, devices_at(size) + 0x2000);
     put(hw, vm, CD + CONFIG_VECTOR, 0xffff);
