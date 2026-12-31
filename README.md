@@ -868,7 +868,7 @@ For a machine that is to be installed so, `vm create web 4096 2` makes the disk:
 
     stor create ubuntu 4096       as large as the ISO, or larger
     stor write ubuntu 0 mine      no longer only zeros
-    vm create get 1024 2 0
+    vm create get 2048 2 0
     stor attach ubuntu get
     vm start get                  then, at its console as root: apt-get update; apt-get install -y curl
                                   curl -L URL | dd of=/dev/vda bs=1M iflag=fullblock conv=notrunc; sync

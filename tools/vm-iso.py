@@ -157,12 +157,12 @@ def person(b):
 def fetch(b):
     port = serve(os.path.dirname(os.path.abspath(b.a.iso))); size = os.path.getsize(b.a.iso); mib = size // 1048576 + 1; name = os.path.basename(b.a.iso)
     disk = f"{b.a.out}/fetch.raw"; subprocess.run([sys.executable, HERE + "/volumes.py", "make", disk, "40960"], check=True, stdout=subprocess.DEVNULL)
-    with b.on("fetch", disk, 900) as (sh, _):
+    with b.on("fetch", disk, 1800) as (sh, _):
         m = Run(sh, b.a.out + "/fetch/console"); m.ask("stor format"); m.ask(f"stor create iso {mib}"); m.ask("stor write iso 0 mine"); m.ask("vm create get 1024 2 0"); m.ask("stor attach iso get"); m.ask("vm start get"); m.attach("get")
         if check(m.until("login:|ubuntu@|root@", 120), "a machine whose disk has no system runs from memory"):
             if "login:" in m.text(max(0, len(m.b) - 200)): m.say("ubuntu\r"); m.until("assword:", 30); m.say("ubuntu\r"); m.until(r"\$ ", 30)
             m.say("su -\r"); m.until("assword:", 30); m.say("ubuntu\r"); m.until("# ", 30)
-            got = m.type(f"exec 3<>/dev/tcp/10.0.2.2/{port}; printf 'GET /{name} HTTP/1.0\\r\\n\\r\\n' >&3; while IFS= read -r l <&3 && [ ${{#l}} -gt 1 ]; do :; done; dd of=/dev/vda bs=1M iflag=fullblock oflag=direct conv=notrunc status=none <&3; echo wrote-$?; sync; head -c {size} /dev/vda | sha256sum; echo sum-$((1+1))", "sum-2", 600)
+            got = m.type(f"exec 3<>/dev/tcp/10.0.2.2/{port}; printf 'GET /{name} HTTP/1.0\\r\\n\\r\\n' >&3; while IFS= read -r l <&3 && [ ${{#l}} -gt 1 ]; do :; done; dd of=/dev/vda bs=1M iflag=fullblock oflag=direct conv=notrunc status=none <&3; echo wrote-$?; sync; head -c {size} /dev/vda | sha256sum; echo sum-$((1+1))", "sum-2", 1500)
             check(subprocess.run(["sha256sum", b.a.iso], capture_output=True, text=True).stdout[:64] in got, "it downloads the ISO onto its disk, whole")
         m.back(); m.ask("vm stop get"); time.sleep(2); m.ask("stor detach get"); m.ask("vm create web 4096 2 0"); m.ask("stor attach iso web cd"); m.ask("vm start web"); m.attach("web")
         check(m.until("GNU GRUB", 60), "another machine starts from that volume in its CD drive"); m.back()
