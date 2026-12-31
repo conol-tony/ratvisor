@@ -1132,6 +1132,15 @@ static void asks_reset(void *hw, u64 *layout, void *shell, void *disks, u64 *fou
     t_key(hw, layout, shell, disks, fours, sixes, 0); is("nor does a key", t_vm(shell, 1, 0), 2); is("which says nothing", said("has reset"), 0);
     t_report(shell, t_job(shell, 0), DONE_IT, 0); TYPE("vm cancel"); is("the job is given up", t_report(shell, t_job(shell, 0), ALL_UNDONE, 0), 1); is("and over", t_job(shell, 1), 0);
     lasts = 0; t_again(hw, layout, shell, disks); is("then it is started", said("not started: the firmware found no disk"), 1);
+    put("two that ask at the same time, and one that asks when the others were looked for already\n");
+    u64 *other = &shared_words[24576], owas = t_vm(shell, 0, 0), ostate = other[3], owhy = other[18];
+    t_vm_set(shell, 0, 2); other[3] = 2; other[18] = 6; ENDS(6); is("one of them is started with this turn", said("not started: the firmware found no disk"), 1);
+    is("the first", t_vm(shell, 0, 0), 1); t_key(hw, layout, shell, disks, fours, sixes, 0);
+    is("the key takes nothing from the second", t_vm(shell, 1, 0), 2); is("and says nothing of it", lasts, 0); is("what it asked is there still", own[18], 6);
+    t_again(hw, layout, shell, disks); is("it is started with the next", said("not started: the firmware found no disk"), 1); is("and not left ended", t_vm(shell, 1, 0), 1);
+    lasts = 0; t_again(hw, layout, shell, disks); t_vm_set(shell, 1, 2); own[3] = 2; own[18] = 6; t_key(hw, layout, shell, disks, fours, sixes, 0);
+    is("one that asks between the look and the key waits too", t_vm(shell, 1, 0), 2); is("without a word", lasts, 0); t_again(hw, layout, shell, disks); is("and is started", said("not started: the firmware found no disk"), 1);
+    other[3] = ostate; other[18] = owhy; t_vm_set(shell, 0, owas);
     own[3] = state; own[18] = why; t_vm_set(shell, 1, was); lasts = 0;
 }
 /* A machine that runs is to be forked, with its memory. Without an inventory that cannot be. */

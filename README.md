@@ -375,7 +375,7 @@ root, end the machine, and the shell says so. **`reboot` and `shutdown -r now` s
 shown. There is no `sudo` there; `su -c reboot` asks for root's password.
 
 A machine asks for that with a byte at port `0xcf9` that has the reset's bit (`0x04`), as a PC is reset; ratvisor then does what `vm start` does. While there is a job, such
-as a clone, it waits until that is over. A machine that crashes, or that only halts, is not started again. Linux itself does not use that port here: it knows ratvisor as
+as a clone, it waits until that is over, and so do others that asked meanwhile: one after the other they start again. A machine that crashes, or that only halts, is not started again. Linux itself does not use that port here: it knows ratvisor as
 Jailhouse, for which it has no restart, and halts instead. So in the cloud image `reboot` still ends in a halt, and `vm start` starts it.
 
 **Ubuntu that is on a drive already keeps the commands that it was installed with.** To get the new ones into a machine from before, see

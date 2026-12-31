@@ -2327,8 +2327,8 @@ fn watch(hw: &mut Hw, shell: &mut Shell) -> bool
     while i < MAX_VMS {
         let number = i as u64;
         let reason = why(hw, number);
-        // One that is to start again waits for that until the job is over (`start_again`).
-        if shell.vms.state[i] == RUNNING && ended(hw, number) && !(reason == WHY_AGAIN && shell.job.kind != 0) {
+        // One that is to start again is `start_again`'s alone, in this turn or a later one: what it asked would be forgotten here.
+        if shell.vms.state[i] == RUNNING && ended(hw, number) && reason != WHY_AGAIN {
             if rv_vm::stop(hw, number) {
                 mark(&mut shell.vms, i, STOPPED);
                 if shell.attached == number {
@@ -2343,7 +2343,7 @@ fn watch(hw: &mut Hw, shell: &mut Shell) -> bool
                 add_name(&mut line, shell.vms.name_lo[i], shell.vms.name_hi[i]);
                 if reason == WHY_HALTED {
                     add_text(&mut line, b" has halted");
-                } else if reason == WHY_RESET || reason == WHY_AGAIN {
+                } else if reason == WHY_RESET {
                     add_text(&mut line, b" has reset itself, and is stopped");
                 } else if reason == WHY_NO_ROOM {
                     add_text(&mut line, b": linux and its files do not fit in its memory");
@@ -2423,7 +2423,8 @@ fn bring_up(hw: &mut Hw, layout: &Layout, wires: &mut Wires, vms: &mut Vms, disk
 }
 
 /// Starts a machine again that asked for a reset itself, one with each turn: it is stopped as one that has ended, and then what `vm start` does is done.
-/// If its console is shown, it is shown again from the new start on. While there is a job nothing is done, and the machine waits. One that cannot be started
+/// If its console is shown, it is shown again from the new start on. While there is a job nothing is done, and the machine waits, as it does while others that asked
+/// come first, or a processor does not let go of it yet: nobody else takes a machine that waits so (`watch`). One that cannot be started
 /// stays stopped, and that is said as `vm start` says it.
 pub fn start_again(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks)
     requires {

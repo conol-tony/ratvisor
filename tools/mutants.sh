@@ -5190,10 +5190,10 @@ rv_shell ¦ again-stopped ¦         if vms.state[i] == RUNNING && ended(hw, i a
 rv_shell ¦ again-not-down ¦     if !rv_vm::stop(hw, slot as u64) {⏎        return false;⏎    }⏎    mark( ¦     let _ = rv_vm::stop(hw, slot as u64);⏎    mark(
 # The next machine is started in its place.
 rv_shell ¦ again-next ¦ disks, slot as u64, forgotten) && shown { ¦ disks, slot as u64 + 1, forgotten) && shown {
-# Outside the proofs: one that crashed is started again, too (test-regress.sh and `vm-reboot.py --part crash` see it).
+# Outside the proofs: one that crashed is started again, too (test-regress.sh and `vm-reboot.py --part fault` see it).
 ~rv_shell ¦ again-after-crash ¦ && why(hw, i as u64) == WHY_AGAIN { ¦ && why(hw, i as u64) >= WHY_RESET {
-# Outside the proofs: one that is to wait for a job is said to be stopped, and is (test-regress.sh sees it).
-~rv_shell ¦ again-not-waited ¦  && !(reason == WHY_AGAIN && shell.job.kind != 0) { ¦  {
+# Outside the proofs: one that is to wait is said to be stopped, and is, and what it asked is forgotten (test-regress.sh and `vm-reboot.py --part many` see it).
+~rv_shell ¦ again-not-waited ¦  && reason != WHY_AGAIN { ¦  {
 # So does every job, as an image that is none yet has that.
 rv_shell ¦ ls-no-image-begun ¦ part: 0, at: 0, time: 0, khz: 0, ¦ part: 0, at: 1, time: 0, khz: 0,
 # Equivalent: `LIVE_FORK` is true. In a build where it is false, one without clones of machines that run begins one, and the proof refuses that.

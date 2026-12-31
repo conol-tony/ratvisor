@@ -9,10 +9,12 @@ image of this version (tools/make-guest.sh). Drives are scratch files, which are
   root      `reboot` three times, and each spelling of `shutdown`: a new start with the same disk, on the same console; and a machine that is to stop stays stopped
   user      an ordinary user is told that only root can do that, and the machine runs on; other words are refused
   bare      a machine without a disk, whose console is not shown, starts again too, and the prompt is there after it
-  crash     a machine that crashes into a reset, or halts, is not started again
+  crash     Linux's own restart, and a kernel that crashed, both of which end in a halt here: the machine is not started again
+  fault     a machine whose processor resets by a triple fault, as a crash without any handler does, is not started again
+  many      three machines that ask again and again, each a few ms after it began, for 20 s: none is ever left stopped
   copies    a machine that was cloned as it ran, the clone, and one that was suspended and resumed
-  job       a machine that asks for it while another one is cloned starts again when that is over"""
-import argparse, importlib.util, os, re, struct, sys, time, traceback
+  job       two machines that ask for it while another one is cloned both start again when that is over"""
+import argparse, importlib.util, os, re, struct, subprocess, sys, time, traceback
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.dont_write_bytecode = True
@@ -26,6 +28,98 @@ def module(name):
 
 vs = module("vm-suspend")
 RESET = r"printf '\006' | dd of=/dev/port bs=1 seek=3321 2> /dev/null"
+
+
+# In place of Linux: a file as Linux's boot protocol has it, whose 32-bit code is all that the machine runs. Machine 0 has no handler for a trap, nor for that; any
+# other one waits 10 ms and some more for its number, and asks for a reset. It has its number from the command line, "... ratvisor.vm=NN".
+TINY = """
+    .code32
+    .section .setup, "a"
+    .org 0x1f1
+    .byte 1
+    .org 0x1fe
+    .word 0xaa55
+    .byte 0xeb, 0x66
+    .ascii "HdrS"
+    .word 0x20c
+    .org 0x211
+    .byte 1
+    .org 0x260
+    .long 0x10000
+    .org 1024
+    .text
+    .globl start
+start:
+    mov $0x80000, %esp
+    movzbl 0x20050, %ebx
+    sub $48, %ebx
+    jz 3f
+    imul $4000000, %ebx, %ecx
+    add $12000000, %ecx
+    rdtsc
+    mov %eax, %esi
+1:  pause
+    rdtsc
+    sub %esi, %eax
+    cmp %ecx, %eax
+    jb 1b
+    mov $0xcf9, %dx
+    mov $6, %al
+    out %al, %dx
+2:  hlt
+    jmp 2b
+3:  push $0
+    push $0
+    lidt (%esp)
+    int3
+    jmp 2b
+"""
+
+
+def tiny(b, name):
+    """A tree like the one that is tested, whose machines run that in place of Linux."""
+    top = f"{b.out}/{name}-tree"; shell = f"{top}/images/shell"; os.makedirs(shell); its = f"{b.tree}/images/shell"
+    for d in ("build", "tools", "guest"): os.symlink(f"{b.tree}/{d}", f"{top}/{d}")
+    for f in ("initrd", "initrd-disk"): os.symlink(os.path.realpath(f"{its}/{f}"), f"{shell}/{f}")
+    open(f"{top}/tiny.S", "w").write(TINY); run = lambda *a: subprocess.run(a, check=True, cwd=top)
+    run("gcc", "-c", "-m32", "-o", "tiny.o", "tiny.S"); run("ld", "-m", "elf_i386", "-Ttext", "0x100000", "-e", "start", "-o", "tiny", "tiny.o")
+    run("objcopy", "-O", "binary", "-j", ".setup", "tiny.o", "setup"); run("objcopy", "-O", "binary", "-j", ".text", "tiny", "text")
+    open(f"{shell}/vmlinuz", "wb").write(open(f"{top}/setup", "rb").read() + open(f"{top}/text", "rb").read().ljust(4096, b"\0"))
+    return top
+
+
+def bare_machines(b, name, names, seconds):
+    """Starts such machines, waits, and gives what `vm list` says then, and all that the shell said."""
+    was = b.demo.REPO; b.demo.REPO = tiny(b, name)
+    try:
+        disk = b.drive(name)
+        with b.on(name, disk, seconds + 60) as run:
+            for n in names: run.ask(f"vm create {n} 256 1 0")
+            for n in names: run.ask(f"vm start {n}", timeout=30)
+            end = time.monotonic() + seconds; said = ""
+            while time.monotonic() < end: run.sh.drain_nowait(); time.sleep(0.05)
+            run.answers(); listed = [run.ask("vm list") for _ in range(4)]
+            for root_, _, files in os.walk(f"{b.out}/{name}"):
+                for f in files:
+                    if f == "serial.log": said = open(f"{root_}/{f}", "rb").read().decode(errors="replace")
+        b.gone(disk)
+        return listed, said
+    finally:
+        b.demo.REPO = was
+
+
+def fault(b):
+    listed, said = bare_machines(b, "fault", ["none"], 6)
+    b.ok("a machine that ends by a triple fault is stopped, and that is said", "vm none has reset itself, and is stopped" in said and "none: stopped" in listed[-1], listed[-1])
+    b.ok("it was started once", said.count("started vm none") == 1, said.count("started vm none"))
+
+
+def many(b):
+    names = ["none", "one", "two", "three"]; listed, said = bare_machines(b, "many", names, 20)
+    times = {n: said.count(f"started vm {n}:") for n in names[1:]}
+    b.ok("three that ask all the time start again all the time", min(times.values()) > 20, times)
+    b.ok("none of them is ever left stopped", all(f"{n}: running" in l for n in names[1:] for l in listed) and not any(f"vm {n} has" in said for n in names[1:]), listed[-1])
+    b.ok("and the shell takes commands meanwhile", "none: stopped" in listed[-1])
 
 
 def web(run, mib=512):
@@ -138,24 +232,28 @@ def job(b):
     disk = b.drive("job")
     with b.on("job", disk, 600) as run:
         web(run, 1024)
-        run.makes("other", mib=512, vcpus=1, disk=0); run.ask("vm job"); run.job()
-        run.g.at("other", f"(sleep 2.5; {RESET}) > /dev/null 2>&1 &"); run.begins("vm clone web web2")
-        # What ratvisor has of the job, and of how the other machine, which is number 1, does: read from QEMU's memory, which touches no processor.
-        waits = early = begun = 0; end = time.monotonic() + 60
+        run.makes("other", mib=256, vcpus=1, disk=0); run.makes("third", mib=256, vcpus=1, disk=0); run.ask("vm job"); run.job()
+        for n, wait in (("other", 3.5), ("third", 2.5)): run.g.at(n, f"(sleep {wait}; {RESET}) > /dev/null 2>&1 &")
+        run.begins("vm clone web web2")
+        # What ratvisor has of the job, and of how the other two machines, which are numbers 1 and 2, do: read from QEMU's memory, which touches no processor.
+        waits, early, begun = [0, 0], [0, 0], 0; end = time.monotonic() + 60
         while time.monotonic() < end:
-            run.sh.drain_nowait(); (before, kind, _), (state, why), (after, still, _) = run.job(), ended(run, 1), run.job()
+            run.sh.drain_nowait(); (before, kind, _), do, (after, still, _) = run.job(), [ended(run, 1), ended(run, 2)], run.job()
             if before and kind: begun = before
-            if before == after and kind and still and begun: waits += state == 2 and why == 6; early += waits > 0 and state != 2
+            if before == after and kind and still and begun:
+                for i, (state, why) in enumerate(do): waits[i] += state == 2 and why == 6; early[i] += waits[i] > 0 and state != 2
             elif begun and before and not kind: break
         run.answers(); listed = run.ask("vm list")
-        b.ok("the other machine asked while the clone was made, and waited", waits > 0 and early == 0, (waits, early))
+        b.ok("both others asked while the clone was made, and waited", min(waits) > 0 and max(early) == 0, (waits, early))
         b.ok("the clone is there, and runs", " web2: running" in listed, listed)
-        time.sleep(3); run.g.login("other"); up = uptime(run, "other"); b.ok("then the other one started again", " other: running" in run.ask("vm list") and up < 40, up)
+        time.sleep(3); listed = run.ask("vm list"); b.ok("then both started again", " other: running" in listed and " third: running" in listed, listed)
+        for n in ("other", "third"):
+            if f" {n}: running" in listed: run.g.login(n); up = uptime(run, n); b.ok(f"{n}: it is a new start", up < 40, up)
         b.ok("and the clone still runs", " web2: running" in run.ask("vm list"))
     b.gone(disk)
 
 
-PARTS = {"root": root, "user": user, "bare": bare, "crash": crash, "copies": copies, "job": job}
+PARTS = {"root": root, "user": user, "bare": bare, "crash": crash, "fault": fault, "many": many, "copies": copies, "job": job}
 
 
 def main():
