@@ -1,4 +1,27 @@
 #!/bin/sh
-# Halts the virtual machine: the reboot system call, with LINUX_REBOOT_CMD_HALT.
+# halt, poweroff, shutdown and reboot of the small Ubuntu, which has no systemd: it does what the name says that it is called by. A machine that halts ends, and
+# ratvisor's shell says so. One that is to start again asks for that at port 0xcf9, as a PC is reset: Linux itself can't here, as it runs as Jailhouse's guest.
+does=${0##*/}
+if [ "$does" = shutdown ]; then
+  does=poweroff
+  for word; do
+    case $word in
+      -r | --reboot) does=reboot ;;
+      -h | -P | -H | --poweroff | --halt | now | +0) ;;
+      *) echo "usage: shutdown [-h | -P | -H | -r] [now]    it is always at once" >&2; exit 1 ;;
+    esac
+  done
+fi
+if [ "$(id -u)" != 0 ]; then
+  echo "$does: only root can do that. Type: su -c $does    (root's password is ubuntu, unless it was changed)" >&2
+  exit 1
+fi
 sync
+if [ "$does" = reboot ]; then
+  printf '\006' | dd of=/dev/port bs=1 seek=3321 2> /dev/null
+  # A ratvisor that knows this has ended the machine by now. If it has a job, the machine starts when that is over.
+  sleep 5
+  echo "reboot: this ratvisor does not start a machine again. It halts now: vm start in ratvisor's shell starts it" >&2
+  sleep 1
+fi
 exec perl -e 'syscall(169, 0xfee1dead, 672274793, 0xcdef0123, 0) == 0 or die "halt: $!\n"'
