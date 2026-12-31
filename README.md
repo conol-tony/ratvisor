@@ -420,9 +420,16 @@ forgotten when ratvisor ends if not; a machine's are forgotten when it is delete
 **How it runs.** The firmware's bootstrap processor keeps the shell. The other processors run the
 machines (`crates/rv_vm`), up to 16 virtual processors on each, so there may be more virtual
 processors than real ones: they take turns of 4 ms, by the VMX preemption timer. A machine starts
-on the processors with the fewest. `vm start` takes a processor from the firmware, by an INIT and a
+on the processors with the fewest, of those of the shell's kind ([below](#how-it-runs-on-p-and-e-cores)). `vm start` takes a processor from the firmware, by an INIT and a
 SIPI that bring its guest to the host; `system boot` gives it back, where it halts until the system that
 boots starts it.
+
+<a id="how-it-runs-on-p-and-e-cores"></a>**On P and E cores.** A machine can be cloned as it runs, or saved, only if all of its processors are
+of the same kind as the shell's, which is a P core on the computers known so far. So `vm start` uses the P cores first, and the
+E cores only once each P core processor has 16. Hyper-threading counts: an i5-13420H has 8 processors on 4 P cores, of which the shell has one,
+so machines have 7 processors with 112 places, and its 4 E cores do nothing until these are taken. **Machines with more than 7 virtual processors
+between them therefore share P cores, though E cores are idle**, and two that are busy on one processor get half of it each. Which kind a processor is of
+it says itself (`tell_kind`), when `vm start` calls it. Where all processors are alike, nothing of this shows.
 
 A machine's EPT maps its own memory and nothing else. Its local APIC, in x2APIC mode, is one that
 ratvisor keeps for it, so an interrupt reaches only the machine's own virtual processors. What

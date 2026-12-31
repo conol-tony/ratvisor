@@ -129,7 +129,8 @@ and a machine ID of its own; without that program they are the first machine's. 
 the first machine stands still while its memory is copied, and then goes on. What that needs, and what comes of it:
 
 - The volumes' area has an inventory. `stor format` of 0.2 makes one, and `stor upgrade` gives one to an area of 0.1 (there is no way back: make a backup first). Without one the clone is refused.
-- As much memory in one piece as the machine has, and places for its processors, are free. All of its processors are of the shell's kind: on a computer with P and E cores a machine that is on both is refused.
+- As much memory in one piece as the machine has, and places for its processors, are free. All of its processors are of the shell's kind. On a computer with P and E cores `vm start` sees to that
+  while the P cores have places ([which processors a machine gets](../README.md#how-it-runs-on-p-and-e-cores)); a machine that is on both is refused.
 - `ratvisor-clone-id` runs in the machine. The small Ubuntu of `tools/make-guest.sh` has it, and so has the cloud image with the `user-data` of this version. **An Ubuntu that was put on its drive by an older ratvisor
   does not have it**, and the answer is `not cloned: network identity handoff unavailable`. So it is for a few seconds more after a machine's network comes up.
 - That program gives the copy its own card address, host name, machine ID, random numbers and IP addresses, and only then may the copy use the network. If it cannot within 25 s, the copy is stopped, and stays with its disk. On a VLAN
@@ -158,7 +159,7 @@ Volumes survive a reset. With an inventory the machines' definitions do too, wit
 These are jobs, as a clone of a machine that runs is: `vm job` shows them, and `vm cancel` gives one up until the drive is told of the outcome.
 
 - **What a save needs.** An area with an inventory; a machine whose disk is a volume, or that has none, not a partition; at most 15 GiB of memory; processors all of the shell's kind (not P and E cores
-  mixed); two free volume numbers, or one for a machine without a disk; and as much room on the drive as the machine has memory, and 1 MiB more. Zeros are written too. What is missing is said, and the machine runs on.
+  mixed; `vm start` sees to that while there is room); two free volume numbers, or one for a machine without a disk; and as much room on the drive as the machine has memory, and 1 MiB more. Zeros are written too. What is missing is said, and the machine runs on.
 - **While it is suspended** it does not run, its disk is sealed, its connections to the outside end, and no forwarded port leads to it. The ports lead to it again when it goes on.
 - **`vm resume` needs the same kind of processor**, a clock of the same rate, and the switches and VLANs that the machine was plugged into. Else it says `unsupported CPU or ABI` or `saved network unavailable`, and the image stays. Where the processor does not
   say its clock's rate, ratvisor measures it at the start; if the computer is very busy just then the measure is wrong and the answer is the same. Start ratvisor again.
