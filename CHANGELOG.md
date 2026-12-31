@@ -59,6 +59,17 @@ crates meet their contracts, which assume 169 primitives in assembly.
 - A machine asks for it at port `0xcf9`, as a PC is reset, and ratvisor starts it then. One that crashes or halts stays stopped. In the cloud image `reboot` still ends in a halt.
 - An Ubuntu that is on a drive already keeps its old commands: [docs/VOLUMES.md](docs/VOLUMES.md#new-commands-for-a-machine-from-before) says how to add the new ones.
 
+### Systems from an ISO image
+
+New, and described in the [README](README.md#a-system-from-an-iso-image):
+
+- **A machine has a CD drive.** `stor attach VOL VM cd` puts a volume with an ISO image in it, and `stor detach VM cd` takes it out. It needs an area with an inventory.
+- **A machine can start by UEFI firmware**, which is EDK2 with a few drivers for ratvisor: with a CD in the drive, or if its disk has a system of its own. Ubuntu's server installer
+  runs from its ISO on the machine's console, and the installed system starts from its volume. The file `uefi` has to be made (`tools/make-firmware.sh`) and be beside `vmlinuz`.
+- **What changes:** a volume with a GPT that is not the cloud image's started the small Ubuntu from memory before. It starts by the firmware now, if `uefi` is there.
+- A disk image for a USB stick has to be made anew, with an `initrd` that `tools/make-guest.sh` made from this version: an older one lacks the `reboot` and `shutdown` below.
+- Such a machine cannot be suspended or cloned as it runs yet. Tested in QEMU only.
+
 ### Microcode
 
 - **Microcode updates at boot, on Intel's processors.** If `\EFI\ratvisor\microcode.bin` is there, each processor loads the newest update of it that is meant

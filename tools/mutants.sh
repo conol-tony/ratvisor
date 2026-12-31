@@ -1812,9 +1812,9 @@ rv_vm ¦ told-one-too-many ¦ let next = (used + 1) % 0x1_0000; ¦ let next = (u
 # The machine sees that a request ended before it can read which.
 rv_vm ¦ told-index-first ¦     hw_vm_put64(hw, layout, base, size, entry, head % 0x1_0000_0000 + bytes % 0x1_0000_0000 * 0x1_0000_0000);⏎    let next = (used + 1) % 0x1_0000;⏎    turns.used[i as usize] = next;⏎    hw_vm_put16(hw, layout, base, size, rings + 4098, next); ¦     let next = (used + 1) % 0x1_0000;⏎    turns.used[i as usize] = next;⏎    hw_vm_put16(hw, layout, base, size, rings + 4098, next);⏎    hw_vm_put64(hw, layout, base, size, entry, head % 0x1_0000_0000 + bytes % 0x1_0000_0000 * 0x1_0000_0000);
 # The machine is told that a request that failed went well.
-rv_vm ¦ told-status-good ¦ hw_vm_say(hw, layout, base, size, last, status as u8); ¦ hw_vm_say(hw, layout, base, size, last, 0);
+rv_vm ¦ told-status-good ¦ hw_vm_say(hw, layout, base, size, last, status as u8);⏎    }⏎    ring_done(hw, layout, turns, base, size, vm, DISK, ¦ hw_vm_say(hw, layout, base, size, last, 0);⏎    }⏎    ring_done(hw, layout, turns, base, size, vm, DISK,
 # The status is not written.
-rv_vm ¦ told-no-status ¦     if last < size {⏎        hw_vm_say( ¦     if last < size && size == 0 {⏎        hw_vm_say(
+rv_vm ¦ told-no-status ¦     if last < size {⏎        hw_vm_say(hw, layout, base, size, last, status as u8);⏎    }⏎    ring_done(hw, layout, turns, base, size, vm, DISK, ¦     if last < size && size == 0 {⏎        hw_vm_say(hw, layout, base, size, last, status as u8);⏎    }⏎    ring_done(hw, layout, turns, base, size, vm, DISK,
 # A request that was taken ends twice.
 rv_vm ¦ told-twice ¦     ring_done(hw, layout, turns, base, size, vm, DISK, rings, head, anew, bytes); ¦     ring_done(hw, layout, turns, base, size, vm, DISK, rings, head, anew, bytes);⏎    ring_done(hw, layout, turns, base, size, vm, DISK, rings, head, anew, bytes);
 # An interrupt that is due is held back while the guest blocks NMIs.
@@ -1834,9 +1834,9 @@ rv_vm ¦ next-other-entry ¦ rings + (2052 + seen % PLACES * 2)) ¦ rings + (205
 # A request is taken where the driver has put none.
 rv_vm ¦ next-none-there ¦ size, rings + 2050) == seen { ¦ size, rings + 2050) == seen + 1 {
 # The header is taken to be where the request's second descriptor says.
-rv_vm ¦ next-other-descriptor ¦ let low = ask_four(hw, layout, base, size, rings + head * 16); ¦ let low = ask_four(hw, layout, base, size, rings + (head + 1) * 16);
+rv_vm ¦ next-other-descriptor ¦ let anew = ring_age(turns, vm, DISK);⏎    let low = ask_four(hw, layout, base, size, rings + head * 16); ¦ let anew = ring_age(turns, vm, DISK);⏎    let low = ask_four(hw, layout, base, size, rings + (head + 1) * 16);
 # The upper half of the header's address is taken from the descriptor's length.
-rv_vm ¦ next-header-half ¦ let high = ask_four(hw, layout, base, size, rings + head * 16 + 4); ¦ let high = ask_four(hw, layout, base, size, rings + head * 16 + 8);
+rv_vm ¦ next-header-half ¦ let anew = ring_age(turns, vm, DISK);⏎    let low = ask_four(hw, layout, base, size, rings + head * 16);⏎    let high = ask_four(hw, layout, base, size, rings + head * 16 + 4); ¦ let anew = ring_age(turns, vm, DISK);⏎    let low = ask_four(hw, layout, base, size, rings + head * 16);⏎    let high = ask_four(hw, layout, base, size, rings + head * 16 + 8);
 # The end of a frame that a machine sent names another descriptor.
 rv_vm ¦ next-sent-other ¦ SENT, rings, head, anew, 0); ¦ SENT, rings, head + 1, anew, 0);
 # The end of a frame that a machine got names another descriptor.
@@ -1897,7 +1897,7 @@ rv_vm ¦ anew-from-disk ¦     let came = hw_word_take(hw, vcpu(vm, ring, RING_A
 # The rings of the disk and of what a machine receives share a place.
 rv_vm ¦ turn-shared ¦ if ring == DISK { 0 } else if ring == NET { 1 } else { 2 } ¦ if ring == DISK { 0 } else if ring == NET { 0 } else { 2 }
 # A machine shares its rings' places with the next.
-rv_vm ¦ turn-next-machine ¦     vm % 64 * 3 + if ring == DISK ¦     vm % 63 * 3 + if ring == DISK
+rv_vm ¦ turn-next-machine ¦ { vm % 64 * 3 + if ring == DISK ¦ { vm % 63 * 3 + if ring == DISK
 # A request is passed over.
 rv_vm ¦ turn-skips ¦     turns.seen[i as usize] = (seen + 1) % 0x1_0000; ¦     turns.seen[i as usize] = (seen + 2) % 0x1_0000;
 # A request is taken again and again.
@@ -2556,9 +2556,9 @@ rv_area ¦ area-serve-write-same-place ¦ store(volumes, hw, slots, vol, sector 
 # The second piece of a read is put over the first.
 rv_area ¦ area-serve-read-same-place ¦ fetch(volumes, hw, slots, vol, sector + done, piece, done); ¦ fetch(volumes, hw, slots, vol, sector + done, piece, 0);
 # A request that is no whole number of sectors is done but for its end.
-rv_area ¦ area-serve-part-sector ¦ bytes > 131072 || bytes % 512 != 0 || sector ¦ bytes > 131072 || sector
+rv_area ¦ area-serve-part-sector ¦ bytes > 131072 || bytes % 512 != 0 || sector > 0x200_0000 ¦ bytes > 131072 || sector > 0x200_0000
 # After a failure the volumes are used without a new look.
-rv_area ¦ area-serve-not-reopened ¦     if !disks.volumes.usable && !matches!( ¦     if false && !matches!(
+rv_area ¦ area-serve-not-reopened ¦     let vol = mark - 1;⏎    if !disks.volumes.usable && !matches!(open( ¦     let vol = mark - 1;⏎    if false && !matches!(open(
 # Outside the proofs: a request across two chunks is given to the store in one piece, which refuses it (that a
 # machine's request is done is not part of a contract).
 ~rv_area ¦ area-serve-one-piece ¦     if left > room { room } else { left } ¦     if left > room + 256 { room } else { left }
@@ -2604,9 +2604,9 @@ rv_volumes ¦ vol-free-counts-used ¦         if refs[i as usize] == 0 {⏎     
 # Or leaves out the first.
 rv_volumes ¦ vol-free-from-one ¦     let mut free: u64 = 0;⏎    let mut i: u64 = 0; ¦     let mut free: u64 = 0;⏎    let mut i: u64 = 1;
 # A machine's request is served from another machine's memory.
-rv_vm ¦ vm-volume-other-memory ¦         let base = hw_vm_at(hw, vm % 64);⏎        let size = hw_vm_long(hw, vm % 64);⏎        if disks.of[vm as usize] != 0 ¦         let base = hw_vm_at(hw, 0);⏎        let size = hw_vm_long(hw, 0);⏎        if disks.of[vm as usize] != 0
+rv_vm ¦ vm-volume-other-memory ¦         let base = hw_vm_at(hw, vm % 64);⏎        let size = hw_vm_long(hw, vm % 64);⏎        if takes(hw, vm) && vm_fits(layout, base, size) {⏎            let its ¦         let base = hw_vm_at(hw, 0);⏎        let size = hw_vm_long(hw, 0);⏎        if takes(hw, vm) && vm_fits(layout, base, size) {⏎            let its
 # A machine that does not fit its place has its rings read all the same.
-rv_vm ¦ vm-volume-unfit ¦ if disks.of[vm as usize] != 0 && takes(hw, vm) && vm_fits(layout, base, size) { ¦ if disks.of[vm as usize] != 0 && takes(hw, vm) {
+rv_vm ¦ vm-volume-unfit ¦ if takes(hw, vm) && vm_fits(layout, base, size) {⏎            let its ¦ if takes(hw, vm) {⏎            let its
 # A machine is told that its volume was flushed though that failed.
 rv_vm ¦ vm-volume-failure-hidden ¦ VOLUME_SLOT, if good { VOLUME_SLOT } else { 64 }); ¦ VOLUME_SLOT, if good { VOLUME_SLOT } else { request.slot });
 # A machine's request gets a slot of the volumes' area.
@@ -2992,7 +2992,7 @@ rv_shell ¦ root-too-large ¦         if argc == 4 && fourth > 16384 { ¦       
 # `vm start` looks at another volume than the machine's, one that can be there (the review's).
 rv_shell ¦ start-looks-elsewhere ¦         let vol = disks.of[slot] - 1;⏎        let what ¦         let vol = disks.of[slot] % 128;⏎        let what
 # `vm start` goes on though the drive did not say what the volume has.
-rv_shell ¦ start-unsaid-goes-on ¦         if what >= UNSAID { ¦         if what == EMPTY {
+rv_shell ¦ start-unsaid-goes-on ¦         if what == UNSAID || what == EMPTY { ¦         if what == EMPTY {
 # That the drive did not say it is told as a volume that has something else.
 rv_shell ¦ start-unsaid-hidden ¦     let outcome = fetch_sectors(&mut disks.volumes, hw, &mut disks.slots, vol, 0, 1, 0);⏎    if !matches!(outcome, Outcome::Done) {⏎        return UNSAID; ¦     let outcome = fetch_sectors(&mut disks.volumes, hw, &mut disks.slots, vol, 0, 1, 0);⏎    if !matches!(outcome, Outcome::Done) {⏎        return ANOTHER;
 # The table takes the first sector's place in the words, so that what was read of the volume's start is gone.
@@ -3335,7 +3335,7 @@ rv_usb ¦ hand-usb-next ¦     let good = went_well(command(hw, board, next, MOV
 ~rv_shell ¦ x-start-no-cloud ¦     if has_label(&disks.volumes.work.words, to - from + 1) { CLOUD } ¦     if has_label(&disks.volumes.work.words, to - from + 1) { ANOTHER }
 # Outside the proofs: the label of the file system is not looked at, so that Linux waits for a root device that is not there (the same;
 # tools/volumes-root.py --other sees it).
-~rv_shell ¦ x-start-any-label ¦     if has_label(&disks.volumes.work.words, to - from + 1) { CLOUD } else { ANOTHER } ¦     CLOUD
+~rv_shell ¦ x-start-any-label ¦     if has_label(&disks.volumes.work.words, to - from + 1) { CLOUD } else { other } ¦     CLOUD
 # Outside the proofs: a table's first entry counts though it is not in use (the same; the review's).
 ~rv_shell ¦ x-start-unused-entry ¦     (words[128] != 0 || words[129] != 0) && from >= ¦     from >=
 # Outside the proofs: a file system counts though it is longer than its partition (the same).
@@ -3348,9 +3348,9 @@ rv_usb ¦ hand-usb-next ¦     let good = went_well(command(hw, board, next, MOV
 # tools/volumes-usb.py sees it).
 ~rv_shell ¦ x-root-lookup-hidden ¦     let to = unused(&mut disks.volumes, hw, &mut disks.slots);⏎    if !disks.volumes.usable {⏎        put_text(hw, b"not created: the drive did not say which volumes there are\r\n"); ¦     let to = unused(&mut disks.volumes, hw, &mut disks.slots);⏎    if !disks.volumes.usable {⏎        put_text(hw, b"not created: every volume's number is taken\r\n");
 # `start` starts a machine with one processor, whatever `create` was given.
-rv_shell ¦ count-start-one ¦ size * 0x10_0000, vms.vcpus[slot], cloud); ¦ size * 0x10_0000, 1, cloud);
+rv_shell ¦ count-start-one ¦ size * 0x10_0000, vms.vcpus[slot], kind); ¦ size * 0x10_0000, 1, kind);
 # It starts it with as many as machine 0 has.
-rv_shell ¦ count-start-other ¦ size * 0x10_0000, vms.vcpus[slot], cloud); ¦ size * 0x10_0000, vms.vcpus[0], cloud);
+rv_shell ¦ count-start-other ¦ size * 0x10_0000, vms.vcpus[slot], kind); ¦ size * 0x10_0000, vms.vcpus[0], kind);
 # The ports that led to a deleted machine still do, to the next one with its number, and another machine's are closed.
 rv_shell ¦ way-stays-after-delete ¦             close(&mut shell.ways, target); ¦             close(&mut shell.ways, (target + 1) % 64);
 # `net unforward` opens a port to a machine.
@@ -3376,11 +3376,11 @@ rv_shell ¦ fits-create-odd ¦ add(hw, &mut shell.vms, second + second % 2, thir
 # A machine of 4 GiB is put where no page of 1 GiB begins.
 rv_shell ¦ fits-create-between ¦ if size > 3072 { (place ¦ if size > 4096 { (place
 # A machine is started with one processor more than it has, so perhaps with 65.
-rv_shell ¦ fits-start-one-more ¦ vms.vcpus[slot], cloud); ¦ vms.vcpus[slot] + 1, cloud);
+rv_shell ¦ fits-start-one-more ¦ vms.vcpus[slot], kind); ¦ vms.vcpus[slot] + 1, kind);
 # The pool begins 1 MiB later, where no page of 2 MiB begins.
 rv_shell ¦ fits-pool-odd ¦ no_vms(pool * 1024, ¦ no_vms(pool * 1024 + 1,
 # A machine is not started at all, and that is said to have failed.
-rv_shell ¦ hand-start-fails ¦ let status = rv_vm::start(hw, layout, number, base * 0x10_0000, size * 0x10_0000, vms.vcpus[slot], cloud); ¦ let status = STARTED + 1;
+rv_shell ¦ hand-start-fails ¦ let status = rv_vm::start(hw, layout, number, base * 0x10_0000, size * 0x10_0000, vms.vcpus[slot], kind); ¦ let status = STARTED + 1;
 # A key goes to machine 0, whichever is shown; or another key goes; or none.
 rv_shell ¦ hand-key-to-0 ¦ send_key(hw, &mut shell.sent, shell.attached, key); ¦ send_key(hw, &mut shell.sent, 0, key);
 # The same again, as said above the one before: key other.
@@ -3393,7 +3393,7 @@ rv_shell ¦ hand-key-arrow ¦ = [65, 66, 67, 68, 72, 70, 50, 51, 53, 54]; ¦ = [
 rv_shell ¦ pool-with-machines ¦ a virtual machine does not stop: system reboot instead\r\n");⏎            return NEXT_KEY; ¦ a virtual machine does not stop: system reboot instead\r\n");
 # Outside the proofs: every disk is started as the cloud image, as it was before a machine had a root drive: Linux waits for a root device that is
 # not there (the same; tools/volumes-root.py sees it).
-~rv_vm ¦ x-vm-always-cloud ¦     let disk = disk_sectors(hw, vm % 64) != 0 && get(hw, vm, VM_CLOUD) != 0 && ¦     let disk = disk_sectors(hw, vm % 64) != 0 &&
+~rv_vm ¦ x-vm-always-cloud ¦     let disk = disk_sectors(hw, vm % 64) != 0 && get(hw, vm, VM_CLOUD) == START_CLOUD && ¦     let disk = disk_sectors(hw, vm % 64) != 0 &&
 
 # ---- Codex's fourth round: from the helper that is asked rightly to what it does
 
@@ -3497,7 +3497,7 @@ rv_vm ¦ hand-parsed-machine ¦ Request { kind: asked.kind + 1, slot, vm, ¦ Req
 # A flush is told as if another place asked for it.
 rv_vm ¦ hand-parsed-flush ¦ return Request { kind: 3, slot, vm, ¦ return Request { kind: 3, slot: 0, vm,
 # A request past the disk's end is let through.
-rv_vm ¦ hand-past-end ¦ || bytes / 512 > sectors - asked.sector { ¦ {
+rv_vm ¦ hand-past-end ¦ || bytes / 512 > sectors - asked.sector {⏎        refuse( ¦ {⏎        refuse(
 # The firmware's answer ends the request in slot 0.
 rv_vm ¦ hand-firmware-caller ¦ slot_end(hw, layout, turns, slots, FIRMWARE, if answer ¦ slot_end(hw, layout, turns, slots, 0, if answer
 # An answer of the firmware is taken though nothing waits for one.
@@ -4321,7 +4321,7 @@ rv_net ¦ n2-hang-up-not-all ¦     while n < COUNT {⏎        fours[n as usize
 # The link's interrupt goes to the next machine.
 rv_vm ¦ n2-link-told-to-another ¦     deliver(hw, vm, to, data);⏎    let_go(hw, vm);⏎    true ¦     deliver(hw, vm + 1, to, data);⏎    let_go(hw, vm);⏎    true
 # Outside the proofs: what virtio shows is in no contract. A machine has a card only if ratvisor has one; the compiled test sees it.
-~rv_vm ¦ n2-card-of-the-real-one ¦ if dev == DISK { disk_sectors(hw, vm % 64) != 0 } else { true } ¦ if dev == DISK { disk_sectors(hw, vm % 64) != 0 } else { hw_net_mac(hw) != 0 }
+~rv_vm ¦ n2-card-of-the-real-one ¦ if dev == NET { true } else { sectors_in ¦ if dev == NET { hw_net_mac(hw) != 0 } else { sectors_in
 # Outside the proofs: the card has the address of the machine's place, not the assigned one.
 ~rv_vm ¦ n2-card-of-the-place ¦     if own != 0 { own % 0x1_0000_0000_0000 } else { card_mac(vm) } ¦     if own == 0 { own % 0x1_0000_0000_0000 } else { card_mac(vm) }
 # Outside the proofs: the link is up at a port that is not plugged in.
@@ -5588,6 +5588,45 @@ rv_microcode ¦ mc-rest-drops-all ¦     offset⏎} ¦     if bytes % 4 != 0 { 0
 ~rv_microcode ¦ mc-say-no-file ¦ if bytes % 4 == 0 { bytes / 4 } else { bytes / 4 + 1 } ¦ if bytes % 4 == 0 { bytes / 4 } else { bytes / 4 }
 # Outside the proofs: what is said goes to the serial port. Loads that were not taken are not mentioned if there was only one. The compiled test catches this.
 ~rv_microcode ¦ mc-say-refused ¦     if refused != 0 { ¦     if refused > 1 {
+# ---- The CD drive and the firmware (rv-021) ----
+# **What is read of the CD is of the volume after the one in the drive.**
+rv_area ¦ cd-next-volume ¦         return read_cd(disks, hw, mark - 1, sector, ¦         return read_cd(disks, hw, mark % 128, sector,
+# The same where the inventory is there.
+rv_area ¦ cd-next-volume-lent ¦     let did = read_cd(disks, hw, mark - 1, sector, ¦     let did = read_cd(disks, hw, mark % 128, sector,
+# Another machine's CD drive is read.
+rv_area ¦ cd-of-another ¦     let mark = disks.cd[vm as usize]; ¦     let mark = disks.cd[(vm as usize + 1) % 64];
+# A read that failed is said to have gone well.
+rv_area ¦ cd-failure-hidden ¦     let count = bytes / 512;⏎    if !fetch_all(&mut disks.volumes, hw, &mut disks.slots, vol, sector, count) {⏎        return false; ¦     let count = bytes / 512;⏎    if !fetch_all(&mut disks.volumes, hw, &mut disks.slots, vol, sector, count) {⏎        return true;
+# The sector after the one that was asked for is read.
+rv_area ¦ cd-next-sector ¦     let count = bytes / 512;⏎    if !fetch_all(&mut disks.volumes, hw, &mut disks.slots, vol, sector, count) {⏎        return false; ¦     let count = bytes / 512;⏎    if !fetch_all(&mut disks.volumes, hw, &mut disks.slots, vol, sector + 1, count) {⏎        return false;
+# The rings of machine N's CD drive have the same place as those of machine N + 32.
+rv_vm ¦ cd-turns-shared ¦ if ring == CD { 192 + vm % 64 } ¦ if ring == CD { 192 + vm % 32 }
+# **What was read goes to a machine that stopped, or whose driver began anew, meanwhile.**
+rv_vm ¦ cd-give-after-reset ¦ || !ring_live(hw, turns, vm, CD, anew) { ¦ {
+# A request whose header lies past the machine's memory is read.
+rv_vm ¦ cd-header-outside ¦     if size < 16 || header > size - 16 {⏎        cd_end( ¦     if size < 16 {⏎        cd_end(
+# More bytes than the buffer's place has are asked for.
+rv_vm ¦ cd-too-long ¦ if asked.kind != 0 || bytes > MOST_BYTES || ¦ if asked.kind != 0 ||
+# Outside the proofs: what the drive says of a request is in no contract. A write is answered as a read, so what the machine meant to write is written over in its memory, and nothing on the drive.
+~rv_vm ¦ cd-write-as-read ¦ if asked.kind != 0 || bytes > MOST_BYTES || ¦ if asked.kind > 1 || bytes > MOST_BYTES ||
+# Outside the proofs: how large the CD is said to be is in no contract. A read past the volume's end is asked of the volumes, which refuse it (`read_cd`).
+~rv_vm ¦ cd-past-end ¦ || bytes / 512 > sectors - asked.sector {⏎        cd_end( ¦ {⏎        cd_end(
+# Outside the proofs: which device answers is in no contract. The drive does not say that it is only read.
+~rv_vm ¦ cd-not-read-only ¦ else if dev == CD { 0x26 } ¦ else if dev == CD { 0x6 }
+# **`stor attach VOL VM` with a third word attaches the volume as a disk where there is no inventory.**
+rv_shell ¦ cd-word-ignored ¦     cmd == CMD_STOR_ATTACH && argc > 2 || ¦     cmd == CMD_STOR_ATTACH && argc > 3 ||
+# **A machine that is suspended gets a CD drive, and goes on with a card that it was not saved with.**
+rv_shell ¦ cd-to-suspended ¦     if sealed(disks, vm) {⏎        // It goes on with ¦     if false {⏎        // It goes on with
+# One that is for branches only is not looked for in its own row.
+rv_shell ¦ sealed-other-row ¦     vm < 64 && disks.volumes.mounted && disks.volumes.work.graph[(64 + vm * 64) as usize + 6] != 0 ¦     vm < 64 && disks.volumes.mounted && disks.volumes.work.graph[(64 + vm * 64) as usize + 7] != 0
+# Outside the proofs: what is in the shared words is in no contract. A clone has the CD drive's rings of the machine that had its place before (test-regress.sh sees it).
+~rv_vm ¦ cd-words-stay ¦     while word <= CD_SECTORS { ¦     while word < 64 {
+# Outside the proofs: what a processor says is in no contract. A system on the firmware is told no rate where the processor's leaves end early.
+~rv_vm ¦ uefi-no-rate ¦         if regs.rax < 0x15 { ¦         if regs.rax < 0xd {
+# Outside the proofs: who holds a volume by its CD drive is in no contract. A volume in a CD drive can be deleted or written.
+~rv_shell ¦ cd-not-held ¦ if vol < VOLUMES && cd_with(disks, vol) < 64 { ¦ if vol < VOLUMES && cd_with(disks, vol) < 1 {
+# Outside the proofs: the same. The CD of a machine that runs is changed.
+~rv_shell ¦ cd-while-running ¦     if vms.state[vm as usize] != STOPPED {⏎        tell_not_stopped(hw);⏎        return NOT_SO;⏎    }⏎    if sealed(disks, vm) { ¦     if sealed(disks, vm) {
 MUTANTS
 }
 

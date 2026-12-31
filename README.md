@@ -66,7 +66,7 @@ without a disk came to its login 2.2 to 2.7 s after `vm start`. None of that cou
 <a id="what-verified-means"></a>
 **What "verified" means here**
 
-- **Proved code.** The Rattle code (nineteen crates, about 41,300 lines) is proved to meet its
+- **Proved code.** The Rattle code (nineteen crates, about 41,800 lines) is proved to meet its
   contracts, as partial correctness. The proofs assume the contracts of 169 primitives written in
   assembly. The assembly layer (about 6,000 lines with the UEFI stub) is trusted, and no step
   checks the linked binary against the proofs.
@@ -353,8 +353,10 @@ For example, `vm create web 1024 2`, `vm create db 1024 2`, `vm start web`, `vm 
 | a volume of zeros, as `vm create` and `stor create` make them | a small Ubuntu (Ubuntu Base), which puts itself on the disk at the first start, and runs from there then and at each later start |
 | a volume that this was done to, or a clone of one | that Ubuntu, with all that was written to it |
 | the machine's own partition (below), whatever it has, or a volume with the cloud image: a sound GPT whose first partition has the file system labelled `cloudimg-rootfs` | the Ubuntu cloud image that is on it |
+| a volume with another GPT, such as a system that was [installed from an ISO image](#a-system-from-an-iso-image) | what UEFI firmware finds on it. Without the file `uefi` (below), the small Ubuntu from memory |
 | a volume with anything else | the small Ubuntu, from memory; it says so, and does not write to the disk |
 | none | the small Ubuntu, from memory: what it writes is gone when it stops |
+| any, and there is a volume in its CD drive | what UEFI firmware finds on the disk, or else on the CD |
 
 Before the first start writes to a disk, it reads all of it to see that it has only zeros. If the machine is stopped while
 Ubuntu is being put there, the next start leaves the disk as it is, runs from memory, and says what to type to put Ubuntu there after all:
@@ -369,6 +371,7 @@ disk that ratvisor came from, or else on the first disk where the firmware finds
 | `vmlinuz` | Ubuntu's own kernel, as it is |
 | `initrd` | the small Ubuntu: `tools/make-guest.sh ubuntu-base-24.04.5-base-amd64.tar.gz initrd` makes it from Ubuntu Base |
 | `initrd-disk` | for a disk with the cloud image: Ubuntu's own `initrd.img` of the same version as the kernel |
+| `uefi` | the UEFI firmware for machines, only needed for those that start by it: `tools/make-firmware.sh EDK2 uefi` makes it ([firmware/README.md](firmware/README.md)). `vmlinuz` has to be there too, as the shell needs it for any machine |
 
 In both, the user is `ubuntu`, with the password `ubuntu`; root has the same. In the small Ubuntu `poweroff`, `halt` and `shutdown [-h] now`, as
 root, end the machine, and the shell says so. **`reboot` and `shutdown -r now` start it again**: with the same disk, and on the same console if that is
@@ -846,6 +849,42 @@ To try it, with `vmlinuz` and `initrd` in `RUN_DIR/esp/EFI/ratvisor/`:
 `EFI=ratvisor-shell.efi MEM=8192 SMP=4 tools/run-qemu.sh RUN_DIR --socket`, and connect a terminal
 to `RUN_DIR/serial.sock`.
 
+### A system from an ISO image
+
+A machine has a CD drive, for a volume that holds an ISO image. With one in it, the machine starts by UEFI firmware, as a PC does: from its disk if that has a system, or
+else from the CD. Tested is Ubuntu's server installer, `ubuntu-24.04.5-live-server-amd64.iso`, in QEMU only (`tools/vm-iso.py`).
+
+    stor attach ubuntu web cd     volume ubuntu, with the ISO, is in the CD drive of machine web, which is stopped
+    vm start web
+    vm console web                the ISO's menu; Enter starts the installer, on this console
+    stor detach web cd            when it is done and the machine is stopped
+    vm start web                  the installed system, from its disk
+
+At its end the installer asks for the CD to be taken out, and for a restart. The restart alone is enough, as the disk comes first; the CD can stay.
+
+For a machine that is to be installed so, `vm create web 4096 2` makes the disk: 4 GiB of memory, as the installer wants more than the small Ubuntu, and a volume of zeros.
+
+**To have the ISO on a volume**, a machine can download it, as a volume that has neither zeros nor a system is not written by the small Ubuntu, which then runs from memory:
+
+    stor create ubuntu 4096       as large as the ISO, or larger
+    stor write ubuntu 0 mine      no longer only zeros
+    vm create get 2048 2 0
+    stor attach ubuntu get
+    vm start get                  then, at its console as root: apt-get update; apt-get install -y curl
+                                  curl -L URL | dd of=/dev/vda bs=1M iflag=fullblock conv=notrunc; sync
+    vm stop get
+    stor detach get
+
+For QEMU, `tools/volumes.py import FILE 0 ISO ubuntu` does it from outside, on an area that `stor upgrade` is still to change.
+
+`vm list` says which volume is in a machine's CD drive, and `stor list` the machine. A machine that is suspended cannot be given a CD drive, nor lose one: it goes on with the devices that it was saved with.
+
+What there is not: the CD drive is empty again after ratvisor restarts, and can only be changed while the machine is stopped. A machine that runs by the firmware can be neither suspended nor
+cloned as it runs, and that is said; `vm clone VM NEW cold` works. The firmware keeps no variables, so a system has to be where firmware looks without any, as Ubuntu is. There is
+no Secure Boot, no TPM and no screen: only the serial console, which the firmware names to Linux (`console=ttyS4`) if nothing else does. Other systems were not tried. Windows
+is not expected to work. The system has the rate of the time-stamp counter from CPUID leaf 0x15, which ratvisor fills in on every processor, up to 42 GHz; one that does not
+read it there has no other clock to compare with.
+
 ### Switches, VLANs, routing and bridging
 
 **A machine's port.** Each machine has one network card, and what that is plugged into is its port:
@@ -1266,6 +1305,7 @@ in [docs/VOLUMES.md](docs/VOLUMES.md#what-belongs-to-this) has all of it, with t
 | `crates/*/specs`, `crates/*/proofs` | each crate's spec definitions; the tactic that proves its goals, with its loop invariants and hand-written proofs where it needs them |
 | `logic/rv` | `Rv`: what the contracts say, in plain arithmetic (machine state, VMCS fields, EPT) |
 | `logic/model` | `RvModel`: what that means in the x86 model |
+| `firmware/` | the UEFI firmware that machines can start with: what is added to EDK2, and how it is made. It runs in the machine, as a guest does |
 | `guest/` | the first program, what puts the system on a root drive, and settings of the system that virtual machines run (`tools/make-guest.sh`) |
 | `tools/` | build, prove, check, mutate, run, demo and observe scripts, and those of "Get started" |
 | `docs/` | the pictures above |
@@ -1306,6 +1346,7 @@ Commands:
     tools/vm-clone.py OUT               # clones of running machines in QEMU/KVM, with both looked at from inside and on the wire
     tools/vm-suspend.py OUT             # machines that are saved, resumed and restored, with QEMU started anew in between, or killed
     tools/vm-reboot.py OUT              # reboot, shutdown and poweroff typed in machines, and which of them start again
+    tools/vm-iso.py OUT ISO             # Ubuntu's installer from its ISO image, and the system that it installs (needs images/shell/uefi)
     tools/test-screen.py [RUN_DIR]      # framebuffer regression check in QEMU/KVM via QMP screendump
     tools/test-volumes.py               # host-side tests for tools/volumes.py (names, import, check, read)
     tools/test-regress.sh               # the compiled code as an ordinary program: a ring reset in the middle of a request,
@@ -2398,6 +2439,10 @@ do not. The main gaps:
   and the clock's words in an image are checked for their form only. `tools/vm-suspend.py` tests the rest, with QEMU started anew in between, and killed in every phase of a job that can be hit (some are over in one step); it runs in QEMU only, and not in `check-all.sh`.
 - **A machine that starts again as it asked.** It is proved that this makes no machine run that did not, and nothing while there is a job (`start_again`). That only
   the reset's byte asks for it, and that the machine comes up again, is tested (`tools/vm-reboot.py`, `tools/test-regress.sh`).
+- **The CD drive and the firmware.** Proved is that what `serve_cd` puts in the drives' buffer for a machine is what the volume in its CD drive holds, at the sectors that were given,
+  that nothing of the area is changed by that, and that no more than the buffer's place goes to the machine and to nobody else. Not proved, but tested (`tools/vm-iso.py`): that
+  these are the sectors that the machine asked for, what the device says of itself, that a machine starts with the firmware when it should, and that a volume in
+  a CD drive is not written, deleted or attached meanwhile. That the CD drive of a suspended machine stays as it is, is proved (`change_cd`). Nothing is said of the firmware itself: it is a guest.
 - **INIT and SIPI.** That `waiting` and `started` are what INIT and a SIPI would do to a
   processor rests on reading the SDM and the model's `Regs-afterInit`. No theorem ties them to
   the model's delivery of INIT and SIPI. The model's checks of the guest's state at the

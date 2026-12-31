@@ -13,7 +13,7 @@ use rv_area::{BAD_GRAPH, BAD_VOLUMES, DAMAGED, Disks, LATE, NO_AREA, OLD_AREA, O
 use rv_area::{build, draft, finish, is_hidden, look_away, look_in, publish_draft, put_word, put_zeros, tally, upgrade};
 use rv_area::{attach as give_volume, detach as take_volume, fetch as fetch_sectors, store as store_sectors};
 use core::slice::chunk_at_mut;
-use rv_hw::{Config, Hw, Layout, bit, hw_cpuid, hw_vm_window, hw_word_get, hw_tsc, hw_tsc_khz, hw_word_put, hw_cards, hw_cpus, hw_disk_at, hw_disk_sectors, hw_net_mac, hw_nic_there, hw_vm_long};
+use rv_hw::{Config, Hw, Layout, bit, hw_cpuid, hw_vm_window, hw_word_get, hw_tsc, hw_tsc_khz, hw_word_put, hw_cards, hw_cpus, hw_disk_at, hw_disk_sectors, hw_file_size, hw_net_mac, hw_nic_there, hw_vm_long};
 use rv_area::{draft_branch, draft_branched, draft_discard, draft_resume, draft_save, draft_unrooted, end_saving, get_header, get_state, put_state, sealed_by, state_chunks};
 use rv_nvme::AREA_DISK;
 use rv_state::{CRC_START, HEAD_AREA, HEAD_CPUS, HEAD_CRCS, HEAD_CRYSTAL, HEAD_IMAGE, HEAD_KHZ, HEAD_MIB, HEAD_NAME, HEAD_RATE, HEAD_RATIO, HEAD_ROOT, HEAD_SECTORS, HEAD_SLOT,
@@ -36,7 +36,7 @@ use rv_switch::{edit_gateway, edit_inherit, edit_port, edit_switch, edit_ungatew
 use rv_term::{Term, attach, detach, follow, no_term};
 use rv_vm::{
     FORK_COPIED, FORK_DONE, FORK_ENDED, FORK_STATE, FORK_MORE, FORK_WAITS, Fork, MIXED, Turns, drained, fork_back, fork_copy, fork_fill, fork_go, fork_hold, fork_reserve, fork_wipe, identity_said, said_to, nothing_said, Said, send_from_here, no_fork,
-    adopt, alike, cut_time, device_in, device_out, export, import, parked, profile, reserve, set_cut,
+    START_CLOUD, START_SMALL, START_UEFI, on_firmware, set_cd, adopt, alike, cut_time, device_in, device_out, export, import, parked, profile, reserve, set_cut,
     card_mac, NO_ANSWER, NO_LINUX, STARTED, STUCK, TOO_FEW, WHY_AGAIN, WHY_BAD_LINUX, WHY_HALTED, WHY_NO_ROOM, WHY_REFUSED, WHY_RESET, ended, forget, give_back, identity_ask, job_at, owner_at, type_byte, why, wipe,
 };
 
@@ -876,6 +876,7 @@ fn resolve_vol(disks: &mut Disks, hw: &Hw, bytes: &[u8; 96], start: usize, end: 
     requires { specs.Orderly disks.old × (disks.old.volumes.usable ≡ true) × (start ≤ end) × (end ≤ 96) }
     ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
     ensures bare { disks.new.bare ≡ disks.old.bare }
+    ensures cd { disks.new.cd ≡ disks.old.cd }
     ensures resolved {
         (result ≢ 131 → (disks.new.volumes.usable ≡ true) × specs.Untouched disks.old.volumes disks.new.volumes
             × (result ≡ specs.resolve_vol_spec (specs.disk_of disks.old.volumes).now bytes.now start end))
@@ -1378,6 +1379,11 @@ fn list(hw: &mut Hw, vms: &Vms, disks: &Disks, graph: &Graph, job: &Job)
                 }
                 end_line(hw, &mut line);
             }
+            if disks.cd[i] != 0 {
+                add_text(&mut line, b"  in its CD drive is volume ");
+                add_number(&mut line, disks.cd[i] - 1);
+                end_line(hw, &mut line);
+            }
         }
         i += 1;
     }
@@ -1466,6 +1472,8 @@ const ANOTHER: u64 = 0;
 const CLOUD: u64 = 1;
 const UNSAID: u64 = 2;
 const EMPTY: u64 = 3;
+/// A disk with another table of partitions: the firmware starts what is there.
+const PARTED: u64 = 4;
 
 /// Whether a volume has Ubuntu's cloud image: a GPT whose first partition is in use and has the file system that the
 /// image's own start waits for, by its label. `UNSAID` if the drive did not say, and `EMPTY` if the volume has no sector
@@ -1475,7 +1483,7 @@ fn cloud_image(hw: &mut Hw, disks: &mut Disks, vol: u64) -> u64
     requires { specs.Orderly disks.old }
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
     ensures bare { disks.new.bare ≡ disks.old.bare }
-    ensures probed { result < 2 → specs.Probed disks.old.volumes disks.new.volumes vol }
+    ensures probed { result ≢ 2 → result ≢ 3 → specs.Probed disks.old.volumes disks.new.volumes vol }
     ensures same_vol { disks.new.volumes.usable ≡ true → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
     ensures unchanged_or_failed { specs.UnchangedOrFailed disks.old.volumes disks.new.volumes }
     ensures failed_mono { (specs.disk_of disks.old.volumes).failed ≤ (specs.disk_of disks.new.volumes).failed }
@@ -1500,19 +1508,21 @@ fn cloud_image(hw: &mut Hw, disks: &mut Disks, vol: u64) -> u64
     if !matches!(table, Outcome::Done) {
         return UNSAID;
     }
+    let parted = disks.volumes.work.words[63] >> 48 == 0xaa55 && disks.volumes.work.words[64] == 0x5452_4150_2049_4645;
+    let other = if parted { PARTED } else { ANOTHER };
     if !has_table(&disks.volumes.work.words, size) || !has_first(&disks.volumes.work.words) {
-        return ANOTHER;
+        return other;
     }
     let from = disks.volumes.work.words[132];
     let to = disks.volumes.work.words[133];
     if to >= size || from >= to {
-        return ANOTHER;
+        return other;
     }
     let label = fetch_sectors(&mut disks.volumes, hw, &mut disks.slots, vol, from + 2, 1, 34);
     if !matches!(label, Outcome::Done) {
         return UNSAID;
     }
-    if has_label(&disks.volumes.work.words, to - from + 1) { CLOUD } else { ANOTHER }
+    if has_label(&disks.volumes.work.words, to - from + 1) { CLOUD } else { other }
 }
 
 /// Words of a machine's place (docs/INTERFACES.md, "Owners").
@@ -1680,15 +1690,15 @@ fn start_vm(hw: &mut Hw, layout: &Layout, wires: &mut Wires, vms: &mut Vms, disk
         put_text(hw, WORN);
         return FAILED;
     }
-    // A partition of its own has the cloud image (tools/make-disk.sh).
-    let mut cloud = has_partition(disks, hw, number);
+    // A partition of its own has the cloud image (tools/make-disk.sh). Without the firmware's file a disk with another table starts the small Ubuntu, from memory.
+    let mut kind = if has_partition(disks, hw, number) { START_CLOUD } else { START_SMALL };
     if disks.of[slot] != 0 {
         if !volumes_ready(hw, disks) {
             return FAILED;
         }
         let vol = disks.of[slot] - 1;
         let what = cloud_image(hw, disks, vol);
-        if what >= UNSAID {
+        if what == UNSAID || what == EMPTY {
             if what == EMPTY {
                 put_text(hw, b"not started: its volume has no sectors\r\n");
             } else {
@@ -1696,7 +1706,11 @@ fn start_vm(hw: &mut Hw, layout: &Layout, wires: &mut Wires, vms: &mut Vms, disk
             }
             return FAILED;
         }
-        cloud = what == CLOUD;
+        kind = if what == CLOUD { START_CLOUD } else if what == PARTED && hw_file_size(hw, 3) != 0 { START_UEFI } else { START_SMALL };
+    }
+    if disks.cd[slot] != 0 {
+        // The firmware starts what its disk has, and if that is nothing, what the CD has.
+        kind = START_UEFI;
     }
     if !place_vm(hw, vms, slot) {
         put_text(hw, b"not started: no free range of its size is left in the memory for machines\r\n");
@@ -1708,7 +1722,7 @@ fn start_vm(hw: &mut Hw, layout: &Layout, wires: &mut Wires, vms: &mut Vms, disk
     put_place(hw, &wires.graph, vms, disks, number, next_owner(vms.owner[slot]));
     identity_ask(hw, number, 1, 0);
     let_through(wires, number, next_owner(vms.owner[slot]), forgotten, OPEN);
-    let status = rv_vm::start(hw, layout, number, base * 0x10_0000, size * 0x10_0000, vms.vcpus[slot], cloud);
+    let status = rv_vm::start(hw, layout, number, base * 0x10_0000, size * 0x10_0000, vms.vcpus[slot], kind);
     if status == STARTED {
         mark(vms, slot, RUNNING);
         let mut line = new_line();
@@ -2329,6 +2343,7 @@ fn watch(hw: &mut Hw, shell: &mut Shell) -> bool
         let reason = why(hw, number);
         // One that is to start again is `start_again`'s alone, in this turn or a later one: what it asked would be forgotten here.
         if shell.vms.state[i] == RUNNING && ended(hw, number) && reason != WHY_AGAIN {
+            let uefi = on_firmware(hw, number);
             if rv_vm::stop(hw, number) {
                 mark(&mut shell.vms, i, STOPPED);
                 if shell.attached == number {
@@ -2346,9 +2361,9 @@ fn watch(hw: &mut Hw, shell: &mut Shell) -> bool
                 } else if reason == WHY_RESET {
                     add_text(&mut line, b" has reset itself, and is stopped");
                 } else if reason == WHY_NO_ROOM {
-                    add_text(&mut line, b": linux and its files do not fit in its memory");
+                    add_text(&mut line, if uefi { b": the file uefi does not fit in its memory" } else { b": linux and its files do not fit in its memory" });
                 } else if reason == WHY_BAD_LINUX {
-                    add_text(&mut line, b": the file vmlinuz is not a linux that ratvisor can start");
+                    add_text(&mut line, if uefi { b": the file uefi is not a firmware that ratvisor can start" } else { b": the file vmlinuz is not a linux that ratvisor can start" });
                 } else if reason == WHY_REFUSED {
                     add_text(&mut line, b": the processor cannot run it");
                 } else {
@@ -3011,6 +3026,11 @@ fn say_volume(hw: &mut Hw, vms: &Vms, disks: &Disks, vol: u64, lo: u64, hi: u64,
             add_number(&mut line, vm);
         }
     }
+    let drive = cd_with(disks, vol);
+    if drive < 64 {
+        add_text(&mut line, b", in the CD drive of vm ");
+        add_name(&mut line, vms.name_lo[drive as usize], vms.name_hi[drive as usize]);
+    }
     end_line(hw, &mut line);
 }
 
@@ -3403,7 +3423,7 @@ pub fn cmd_max_args(id: usize) -> usize
     ensures { result ≡ specs.cmd_max_of id }
 {
     if id == CMD_HELP || id == CMD_VM_DELETE || id == CMD_VM_START || id == CMD_VM_CONSOLE || id == CMD_VM_STOP
-        || id == CMD_STOR_DELETE || id == CMD_STOR_INFO || id == CMD_STOR_DETACH || id == CMD_STOR_FORMAT
+        || id == CMD_STOR_DELETE || id == CMD_STOR_INFO || id == CMD_STOR_FORMAT
         || id == CMD_NET_UNFORWARD || id == CMD_VM_RESUME || id == CMD_STOR_IMAGE || id == CMD_STOR_DISCARD
         || id == CMD_NET_SWITCH || id == CMD_NET_UNSWITCH || id == CMD_NET_UNPLUG || id == CMD_NET_PRIVATE { 1 }
     else if id == CMD_VM_LIST || id == CMD_STOR_LIST || id == CMD_NET_STATUS || id == CMD_NET_LIST
@@ -3411,9 +3431,9 @@ pub fn cmd_max_args(id: usize) -> usize
         || id == CMD_VM_JOB || id == CMD_VM_CANCEL || id == CMD_STOR_UPGRADE || id == CMD_STOR_IMAGES
         || id == CMD_STOR_RECOVER || id == CMD_NET_SWITCHES || id == CMD_NET_PORTS || id == CMD_NET_UNUPLINK { 0 }
     else if id == CMD_VM_CREATE || id == CMD_NET_GATEWAY { 4 }
-    else if id == CMD_VM_CLONE || id == CMD_NET_FORWARD || id == CMD_VM_RESTORE || id == CMD_NET_PLUG
+    else if id == CMD_VM_CLONE || id == CMD_STOR_ATTACH || id == CMD_NET_FORWARD || id == CMD_VM_RESTORE || id == CMD_NET_PLUG
         || id == CMD_NET_TRUNK || id == CMD_NET_UPLINK { 3 }
-    else if id == CMD_STOR_CREATE || id == CMD_STOR_CLONE || id == CMD_STOR_READ || id == CMD_STOR_ATTACH
+    else if id == CMD_STOR_CREATE || id == CMD_STOR_CLONE || id == CMD_STOR_READ || id == CMD_STOR_DETACH
         || id == CMD_VM_SUSPEND || id == CMD_NET_UNGATEWAY { 2 }
     else if id == CMD_STOR_WRITE { 96 }
     else { 0 }
@@ -3427,14 +3447,15 @@ pub fn cmd_args(id: usize) -> &'static [u8]
     if id == CMD_HELP { b"[GROUP]" }
     else if id == CMD_VM_CREATE { b"NAME MIB VCPUS" }
     else if id == CMD_VM_DELETE || id == CMD_VM_START || id == CMD_VM_CONSOLE || id == CMD_VM_STOP
-        || id == CMD_STOR_DETACH || id == CMD_NET_UNPLUG || id == CMD_NET_PRIVATE { b"VM" }
+        || id == CMD_NET_UNPLUG || id == CMD_NET_PRIVATE { b"VM" }
     else if id == CMD_VM_CLONE { b"VM NEW" }
     else if id == CMD_STOR_CREATE { b"NAME MIB" }
     else if id == CMD_STOR_CLONE { b"VOL NEW" }
     else if id == CMD_STOR_DELETE || id == CMD_STOR_INFO { b"VOL" }
     else if id == CMD_STOR_READ { b"VOL SECTOR" }
     else if id == CMD_STOR_WRITE { b"VOL SECTOR TEXT" }
-    else if id == CMD_STOR_ATTACH { b"VOL VM" }
+    else if id == CMD_STOR_ATTACH { b"VOL VM [cd]" }
+    else if id == CMD_STOR_DETACH { b"VM [cd]" }
     else if id == CMD_NET_FORWARD { b"PORT VM VMPORT" }
     else if id == CMD_NET_UNFORWARD { b"PORT" }
     else if id == CMD_VM_SUSPEND { b"VM [IMAGE]" }
@@ -3884,6 +3905,10 @@ fn volume_command(hw: &mut Hw, vms: &Vms, disks: &mut Disks, info: &mut Info, by
     }
     if argc < cmd_min_args(cmd) || argc > cmd_max_args(cmd) {
         show_usage(hw, cmd);
+        return NOT_SO;
+    }
+    if has_cd_word(cmd, argc) {
+        put_text(hw, b"not done: a CD drive needs an area with an inventory (stor format, or stor upgrade)\r\n");
         return NOT_SO;
     }
     if cmd >= CMD_STOR_UPGRADE || cmd == CMD_STOR_FORMAT {
@@ -4610,6 +4635,7 @@ fn place_for(hw: &mut Hw, disks: &mut Disks, lo: u64, hi: u64, clone: bool, size
 fn kept_vol(hw: &Hw, disks: &mut Disks, bytes: &[u8; 96], start: usize, end: usize) -> u64
     requires { specs.Orderly disks.old × (disks.old.volumes.mounted ≡ true) × (start ≤ end) × (end ≤ 96) }
     ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures cd { disks.new.cd ≡ disks.old.cd }
     ensures found { result < 128 → disks.new.volumes.mounted ≡ true }
     ensures seen { result < 128 → specs.InSight disks.new.volumes.work.old.graph result }
 {
@@ -8732,6 +8758,11 @@ fn use_kept(hw: &mut Hw, vms: &Vms, disks: &mut Disks, info: &mut Info, bytes: &
         add_text(&mut line, b", the disk of vm ");
         add_name(&mut line, vms.name_lo[vm as usize], vms.name_hi[vm as usize]);
     }
+    let drive = cd_with(disks, vol);
+    if drive < 64 {
+        add_text(&mut line, b", in the CD drive of vm ");
+        add_name(&mut line, vms.name_lo[drive as usize], vms.name_hi[drive as usize]);
+    }
     end_line(hw, &mut line);
     DONE
 }
@@ -9085,6 +9116,10 @@ fn busy_ones(vms: &Vms, disks: &Disks) -> u64
 /// Whether the inventory has the machine in place `vm` as suspended or for branches only. Its port, its disk and the ways that lead to it
 /// belong to what is saved of it, and stay as they are.
 fn sealed(disks: &Disks, vm: u64) -> bool
+    ensures {
+        result ≡ false → vm < 64 → disks.now.volumes.mounted ≡ true
+          → specs.get_or disks.now.volumes.work.old.graph (64 + vm * 64 + 6) 0 ≡ 0
+    }
 {
     vm < 64 && disks.volumes.mounted && disks.volumes.work.graph[(64 + vm * 64) as usize + 6] != 0
 }
@@ -9959,6 +9994,144 @@ fn deletes_sealed(hw: &Hw, disks: &mut Disks, bytes: &[u8; 96], len: usize, cmd:
     sealed_by(&disks.volumes.work.graph, its)
 }
 
+/// Whether a command of `argc` words after its own is one about a CD drive.
+fn has_cd_word(cmd: usize, argc: usize) -> bool
+    ensures { result ≡ false → (cmd ≡ 16 → argc ≤ 2) × (cmd ≡ 17 → argc ≤ 1) }
+{
+    cmd == CMD_STOR_ATTACH && argc > 2 || cmd == CMD_STOR_DETACH && argc > 1
+}
+
+/// Which machine has volume `vol` in its CD drive, or 64 for none.
+fn cd_with(disks: &Disks, vol: u64) -> u64
+    requires { vol < 128 }
+    ensures { result ≤ 64 }
+{
+    let mut vm: u64 = 0;
+    while vm < 64 {
+        if disks.cd[vm as usize] == vol + 1 {
+            return vm;
+        }
+        vm += 1;
+    }
+    64
+}
+
+/// Whether `stor attach` or `stor detach` has a word more than the machine's disk needs: then it is about its CD drive.
+fn about_cd(bytes: &[u8; 96], len: usize, cmd: usize) -> bool
+    requires { len ≤ 96 }
+{
+    let end = word_end(bytes, len, word_start(bytes, len, 0));
+    let end1 = word_end(bytes, len, word_start(bytes, len, end));
+    let end2 = word_end(bytes, len, word_start(bytes, len, end1));
+    let start3 = word_start(bytes, len, end2);
+    let start4 = word_start(bytes, len, word_end(bytes, len, start3));
+    cmd == CMD_STOR_ATTACH && start4 < len || cmd == CMD_STOR_DETACH && start3 < len
+}
+
+/// Puts a volume in a stopped machine's CD drive (`stor attach VOL VM cd`), or takes the drive away (`stor detach VM cd`). No inventory has that, so
+/// it is over when ratvisor ends.
+fn change_cd(hw: &mut Hw, vms: &Vms, disks: &mut Disks, bytes: &[u8; 96], len: usize, cmd: usize) -> u64
+    requires { specs.Orderly disks.old × (disks.old.volumes.mounted ≡ true) × (len ≤ 96) }
+    ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    // **A machine that the inventory has as suspended, or for branches only, keeps the CD drive that it has, or none.**
+    ensures sealed {
+        (i : ℕ) → i < 64 → specs.get_or disks.old.volumes.work.old.graph (64 + i * 64 + 6) 0 ≢ 0
+          → specs.get_or disks.new.cd i 0 ≡ specs.get_or disks.old.cd i 0
+    }
+{
+    let end = word_end(bytes, len, word_start(bytes, len, 0));
+    let end1 = word_end(bytes, len, word_start(bytes, len, end));
+    let start2 = word_start(bytes, len, end1);
+    let end2 = word_end(bytes, len, start2);
+    let start3 = word_start(bytes, len, end2);
+    let end3 = word_end(bytes, len, start3);
+    let start4 = word_start(bytes, len, end3);
+    let good = if cmd == CMD_STOR_ATTACH { is_word(bytes, start4, word_end(bytes, len, start4), b"cd") } else { is_word(bytes, start3, end3, b"cd") };
+    if !good {
+        show_usage(hw, cmd);
+        return NOT_SO;
+    }
+    let vm = if cmd == CMD_STOR_ATTACH { resolve_vm(vms, bytes, start3, end3) } else { resolve_vm(vms, bytes, start2, end2) };
+    if vm >= 64 {
+        tell_bad_vm(hw, vm);
+        return NOT_SO;
+    }
+    if vms.state[vm as usize] != STOPPED {
+        tell_not_stopped(hw);
+        return NOT_SO;
+    }
+    if sealed(disks, vm) {
+        // It goes on with the devices that it was saved with, and no others.
+        put_text(hw, b"not done: it is suspended, or only for branches\r\n");
+        return NOT_SO;
+    }
+    if cmd == CMD_STOR_DETACH {
+        if disks.cd[vm as usize] == 0 {
+            put_text(hw, b"it has no CD drive\r\n");
+            return NOT_SO;
+        }
+        disks.cd[vm as usize] = 0;
+        set_cd(hw, vm, 0);
+        put_text(hw, b"detached\r\n");
+        return DONE;
+    }
+    if hw_file_size(hw, 3) == 0 {
+        put_text(hw, b"not attached: the firmware found no disk with EFI/ratvisor/uefi, which a machine needs to start from a CD\r\n");
+        return NOT_SO;
+    }
+    let vol = kept_vol(hw, disks, bytes, start2, end2);
+    if vol >= VOLUMES {
+        return tell_bad_vol(hw, vol);
+    }
+    if whose(&disks.of, vol) < 64 || is_sealed(disks, vol) {
+        put_text(hw, b"not attached: it is a machine's disk\r\n");
+        return NOT_SO;
+    }
+    look_in(disks);
+    let sectors = size_of(&mut disks.volumes, hw, &mut disks.slots, vol);
+    look_away(disks);
+    if sectors == NO_VOLUME || sectors == 0 {
+        put_text(hw, b"not attached: there is no such volume, or it has no sectors\r\n");
+        return NOT_SO;
+    }
+    disks.cd[vm as usize] = vol + 1;
+    set_cd(hw, vm, sectors);
+    put_text(hw, b"attached: its next start is by the UEFI firmware, from its disk if that has a system, or else from this\r\n");
+    DONE
+}
+
+/// Whether a command is not to be done as a machine's CD drive is in the way, and says so: its volume stays as it is and is nobody's disk while
+/// it is there, and a machine with one is not deleted. Nor is one on the firmware, or with a CD drive, forked or suspended: what is kept of a
+/// machine does not say that yet.
+fn held_by_cd(hw: &mut Hw, vms: &Vms, disks: &mut Disks, bytes: &[u8; 96], len: usize, cmd: usize) -> bool
+    requires { specs.Orderly disks.old × (disks.old.volumes.mounted ≡ true) × (len ≤ 96) }
+    ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+{
+    let end = word_end(bytes, len, word_start(bytes, len, 0));
+    let end1 = word_end(bytes, len, word_start(bytes, len, end));
+    let start2 = word_start(bytes, len, end1);
+    let end2 = word_end(bytes, len, start2);
+    if cmd == CMD_STOR_DELETE || cmd == CMD_STOR_WRITE || cmd == CMD_STOR_ATTACH {
+        let vol = kept_vol(hw, disks, bytes, start2, end2);
+        if vol < VOLUMES && cd_with(disks, vol) < 64 {
+            put_text(hw, b"not done: it is in a machine's CD drive, stor detach it with cd first\r\n");
+            return true;
+        }
+    }
+    if cmd == CMD_VM_DELETE || cmd == CMD_VM_CLONE || cmd == CMD_VM_SUSPEND {
+        let vm = resolve_vm(vms, bytes, start2, end2);
+        if vm < 64 && cmd == CMD_VM_DELETE && disks.cd[vm as usize] != 0 {
+            put_text(hw, b"not done: it has a CD drive, stor detach it with cd first\r\n");
+            return true;
+        }
+        if vm < 64 && cmd != CMD_VM_DELETE && vms.state[vm as usize] == RUNNING && (disks.cd[vm as usize] != 0 || on_firmware(hw, vm)) {
+            put_text(hw, b"not done: a machine that runs on the UEFI firmware cannot be forked or suspended yet; stop it to clone it\r\n");
+            return true;
+        }
+    }
+    false
+}
+
 /// Does the typed command `cmd`, which is one that needs the drive's inventory. What it changes the drive keeps first, and only then
 /// the machines, their disks and the ways to them follow it, as one. If the drive does not say that it has it, nothing here is changed,
 /// and nothing else is either until that is known.
@@ -10051,6 +10224,20 @@ fn obey_drive(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks
         let forgotten = shell.placed[place] == shell.vms.owner[place];
         shell.told = start_vm(hw, layout, &mut shell.wires, &mut shell.vms, disks, vm, forgotten);
         look_away(disks);
+        return;
+    }
+    if about_cd(&shell.typed.bytes, len, cmd) {
+        shell.told = change_cd(hw, &shell.vms, disks, &shell.typed.bytes, len, cmd);
+        return;
+    }
+    if held_by_cd(hw, &shell.vms, disks, &shell.typed.bytes, len, cmd) {
+        shell.told = NOT_SO;
+        return;
+    }
+    if !disks.volumes.mounted {
+        // The drive did not say which volume that is.
+        tell_closed(hw, disks);
+        shell.told = FAILED;
         return;
     }
     let mut plan = no_plan();

@@ -1945,19 +1945,22 @@ hw_tsc:                                         /* hw_tsc(hw): the time-stamp co
     shl $32, %rdx
     or %rdx, %rax
     ret
-hw_file_size:
-    cmp $2, %rsi                                /* the third is after the clock */
-    jne 9f
-    mov $4, %rsi
+/* Where a file's two words are from rv_files on, in rsi: the third's are after the clock, and the fourth's at the end (rv_uefi). */
+file_at:
+    cmp $2, %rsi
+    jb 9f
+    mov $4, %esi
+    je 9f
+    mov $147, %esi
 9:  shl $4, %rsi
+    ret
+hw_file_size:
+    call file_at
     movabs $rv_files, %rax
     mov 8(%rax,%rsi), %rax
     ret
 hw_file_byte:
-    cmp $2, %rsi                                /* the third is after the clock */
-    jne 9f
-    mov $4, %rsi
-9:  shl $4, %rsi
+    call file_at
     movabs $rv_files, %rcx
     add %rsi, %rcx
     xor %eax, %eax
@@ -2820,10 +2823,11 @@ hw_vm_retire:                                   /* (hw, layout, base, size, vm) 
     ret
 hw_vm_file:
     lea (%rdx,%r8), %rdi                        /* where to */
-    cmp $2, %r9                                /* the third is after the clock */
-    jne 9f
-    mov $4, %r9
-9:  shl $4, %r9
+    mov %rsi, %rax
+    mov %r9, %rsi
+    call file_at
+    mov %rsi, %r9
+    mov %rax, %rsi
     movabs $rv_files, %rax
     add %r9, %rax
     mov 8(%rsp), %rsi                           /* from */
@@ -3097,6 +3101,13 @@ rv_nic_kind:
     .quad 0
     .if rv_nic_kind - rv_files - 2336
     .error "rv_nic_kind is not where the stub writes it"
+    .endif
+    .quad 0
+/* The firmware for virtual machines, as the files at the start: where it is, and its size. */
+rv_uefi:
+    .quad 0, 0
+    .if rv_uefi - rv_files - 2352
+    .error "rv_uefi is not where the stub writes it"
     .endif
 /* Of line_*: whether line_new was called, and what the drives have (above). */
 line_given:

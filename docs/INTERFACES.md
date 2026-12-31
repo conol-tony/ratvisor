@@ -169,12 +169,13 @@ the `.fill` are one number, changed together.
 |---|---|---|
 | 0–511, 512–1023, 1024–1535 | `rv_vm` | each processor's order, where it is, its APIC ID |
 | 1536–2047 | `rv_vm` | of what kind each processor is, as a number from its CPUID (`kind_of`): 0 until it was here |
-| 2048–3999 | | free |
+| 2048–3199 | `rv_vm` | 18 for each machine: its CD drive, which are words 64 to 81 of the machine to `at`. The last is how many sectors the CD has, 0 for no drive (`CD_SECTORS`) |
+| 3200–3999 | | free |
 | 4000, 4002 | `rv_screen` | hidden, dark |
 | 4004, 4005 | `rv_vm` | whose volume is next, keys that came first |
 | 4108 | `rv_net` | whose turn it is to send |
 | 8192–12287 | `rv_net` | when each IPv4 connection was used |
-| 24576–28671 | `rv_vm` | 64 for each machine. **The stride stays 64, and all are taken**: 62 is `VM_CLOUD`, 63 `VM_HELD` |
+| 24576–28671 | `rv_vm` | 64 for each machine. **The stride stays 64, and all are taken**: 62 is `VM_CLOUD` (what it starts with: 0 the small Ubuntu, 1 the cloud image, 2 the UEFI firmware), 63 `VM_HELD` |
 | 45056–45567 | `rv_vm` | whether a processor was called |
 | 45568–78335 | `rv_vm` | 512 for each machine, 8 for each of its processors |
 | 78336–78399 | `rv_nvme` | 16 for each drive |
@@ -304,7 +305,7 @@ A record (1024 words) goes through words 16–255 in parts, each with a call of 
 
 | Where | Size | What |
 |---|---|---|
-| `RV_BASE` 0x1000_0000 | 2 MiB | the image, with its zeroed data. `boot/efi_stub.S` does not assemble with a larger one (`IMAGE_MEMORY_BYTES`). It takes 0x1f_c000 of the 0x20_0000 (`build/image.h` has the number of each build), so 16 KiB are left for all that is new. `RV_IMAGE_MAX` in `boot/layout.h` is what may grow then: the processors' blocks come right after it |
+| `RV_BASE` 0x1000_0000 | 2 MiB | the image, with its zeroed data. `boot/efi_stub.S` does not assemble with a larger one (`IMAGE_MEMORY_BYTES`). It takes 0x1f_e000 of the 0x20_0000 (`build/image.h` has the number of each build), so 8 KiB are left for all that is new. `RV_IMAGE_MAX` in `boot/layout.h` is what may grow then: the processors' blocks come right after it |
 | then | 512 KiB for each processor | tables, records, vector state, stacks (`boot/layout.h`) |
 | with the shell, then | 18 MiB | the volumes' `Work` |
 

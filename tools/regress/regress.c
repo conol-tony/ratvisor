@@ -42,6 +42,7 @@ void t_virtio_write(void *hw, u64 vm, u64 dev, u64 place, u64 value);
 u64 t_virtio_read(void *hw, u64 vm, u64 dev, u64 place);
 u64 t_disk_of(void *hw, void *disks, u64 vm, u64 which);
 void t_disk_set(void *hw, void *disks, u64 vm, u64 what);
+void t_cd_set(void *hw, void *disks, u64 vm, u64 sectors);
 u64 t_job(void *shell, u64 which);
 void t_again(void *hw, u64 *layout, void *shell, void *disks);
 u64 t_admit(void *shell, u64 kind, u64 source, u64 target, u64 all);
@@ -83,11 +84,12 @@ static void is(const char *what, u64 got, u64 want) {
 #define DISK 0ull
 #define NET 20ull
 #define SENT 25ull
+#define CD 44ull
 #define OLD 0x10000ull                              /* the ring before the reset */
 #define NEW 0x20000ull                              /* and the one after it */
 #define DATA 0x40000ull
 static u8 *const mem = (u8 *)BASE;
-static u64 *at(u64 word) { return &shared_words[24576 + VM * 64 + word]; }
+static u64 *at(u64 word) { return word < 64 ? &shared_words[24576 + VM * 64 + word] : &shared_words[2048 + VM * 18 + word - 64]; }
 #define R16(a) (*(volatile u16 *)(mem + (a)))
 #define R32(a) (*(volatile u32 *)(mem + (a)))
 #define R64(a) (*(volatile u64 *)(mem + (a)))
@@ -103,7 +105,7 @@ static u64 used_head(u64 ring, u64 n) { return R32(ring + 4100 + n * 8); }
 static void clear(void) { for (u64 i = 0; i < SIZE / 8; i++) ((volatile u64 *)mem)[i] = 0; R16(OLD + 2048) = 1; R16(NEW + 2048) = 1; }
 /* Where the driver says that a ring is, and that it is ready. */
 static void place(u64 ring, u64 to) {
-    u64 dev = ring == DISK ? DISK : NET;
+    u64 dev = ring == DISK || ring == CD ? ring : NET;
     *at(dev + 21) = 4; *at(ring + 32) = to / 4096; *at(ring + 33) = 0xffff;
 }
 /* What a driver's reset leaves, and its ring after that, elsewhere. */
@@ -617,7 +619,9 @@ void calls(void *hw, u64 *layout, void *ap, void *turns, void *disks) {
     for (int i = 0; i < 32; i++) SET(SECOND, i, 0);
     for (int i = 0; i < 525; i++) kept[SECOND][i] = 0;
     shared_words[t_place(0, vm, 48)] = 77;
-    is("room", R(ROOM, 0, 8), 0); is("no clock of the one before", shared_words[t_place(0, vm, 48)], 0); u64 slot = mail1[6] - 1;
+    for (int i = 0; i < 18; i++) shared_words[2048 + vm * 18 + i] = 0x1234;
+    is("room", R(ROOM, 0, 8), 0); for (int i = 0; i < 18; i++) is("nothing of a CD drive that was in this place", shared_words[2048 + vm * 18 + i], 0);
+    is("no clock of the one before", shared_words[t_place(0, vm, 48)], 0); u64 slot = mail1[6] - 1;
     u64 seen = mail1[7]; slow = NEVER;
     is("no part of it is taken", R(IN, 1, 8), 0); is("the call", mail1[7], seen + 1); is("it does not stop", R(STOP, 0, 0), 0);
     is("nor does the next job begin", R(ROOM, 0, 9), 3); AP(0, 0, 0); is("the part is refused", mail1[10], 2); is("nobody is parked", WORD(slot, 24), 0); is("nothing is staged", AP(3, 0, 0), 0);
@@ -791,6 +795,32 @@ static void disk_is(void *hw, void *disks, u64 vm, u64 of, u64 bare, u64 word) {
     is("it sees a disk", t_disk_of(hw, disks, vm, 5), sectors != 0);
     is("the size that its register says", t_virtio_read(hw, vm, DISK, 20) % 0x10000, sectors % 0x10000);
 }
+/* The CD drive, without a drive under the volumes: what it says of itself, and each kind of request that it does not do. */
+static void cd_drive(void *hw, u64 *layout, void *turns, void *disks) {
+    static const struct { const char *what; u32 kind; u64 sector; u32 len; u8 status; } ask[] = {
+        {"a write", 1, 0, 512, 1}, {"a flush", 4, 0, 512, 2}, {"one that there is not", 9, 0, 512, 2}, {"a read past the end", 0, 100, 512, 1}, {"one that begins before the end", 0, 99, 1024, 1},
+        {"one of no whole sector", 0, 1, 100, 1}, {"one that is longer than the drive says that it takes, whose status is not found, as with the disk", 0, 1, 0x40000, 0xaa}, {"a read, which the drive fails", 0, 1, 512, 1}};
+    put("a CD drive\n");
+    t_cd_set(hw, disks, VM, 100);
+    is("the disk can be written", t_virtio_read(hw, VM, DISK, 0) & 32, 0); is("the CD cannot", t_virtio_read(hw, VM, CD, 0) & 32, 32);
+    is("nor is it told to flush", t_virtio_read(hw, VM, CD, 0) & 512, 0); is("its sectors", t_virtio_read(hw, VM, CD, 20) % 0x10000, 100);
+    for (int k = 0; k < 8; k++) {
+        put(ask[k].what); put("\n");
+        fresh(CD); reset(CD); place(CD, OLD); t_disk_step(hw, layout, turns, disks, 0);
+        read_request(OLD, 0, ask[k].sector); R32(DATA) = ask[k].kind; R32(OLD + 16 + 8) = ask[k].len; mem[DATA + 0x200] = 0x77;
+        if (ask[k].len > 0x600) part(OLD, 1, 0x100000, ask[k].len, 3, 2);
+        is("the firmware is asked for nothing", t_disk_step(hw, layout, turns, disks, 0) % 256, 0);
+        is("ends", used(OLD), 1); is("its status", mem[DATA + 0x800], ask[k].status); is("the machine's memory is as it was", mem[DATA + 0x200], 0x77);
+    }
+    put("a CD's request whose header lies past the memory\n");
+    fresh(CD); reset(CD); place(CD, OLD); t_disk_step(hw, layout, turns, disks, 0);
+    read_request(OLD, 0, 1); R64(OLD) = SIZE - 8; t_disk_step(hw, layout, turns, disks, 0);
+    is("ends", used(OLD), 1); is("its status", mem[DATA + 0x800], 1);
+    put("a machine without a CD drive\n");
+    t_cd_set(hw, disks, VM, 0); fresh(CD); reset(CD); place(CD, OLD); read_request(OLD, 0, 1); t_disk_step(hw, layout, turns, disks, 0);
+    is("nothing ends", used(OLD), 0);
+}
+
 static void selects(void *hw, u64 *layout, void *turns, void *disks) {
     static const char *what[] = {"its partition", "none, though it has a partition", "a volume", "none again, without the volume", "its partition again"};
     static const u64 set[] = {0, 1, 5000, 2, 0}, word[] = {0, NONE, 5000, NONE, 0};
@@ -1545,6 +1575,7 @@ void script(void *hw, u64 *layout, void *turns, void *disks, void *shell, u64 *f
     put("each touch of a ring's memory\n");
     is("is there any", touches > 100, 1); is("while a reset would not wait", unheld, 0); is("still held", *at(63), 0);
     selects(hw, layout, turns, disks);
+    cd_drive(hw, layout, turns, disks);
     vm_ranges[VM * 2] = vm_ranges[VM * 2 + 1] = 0; *at(3) = 0;
     connections(hw, layout, shell, disks, fours, sixes);
     selects_typed(hw, layout, shell, disks, fours, sixes);

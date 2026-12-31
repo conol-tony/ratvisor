@@ -638,7 +638,7 @@ def launch_shell(
 
     guest_dir = os.path.join(REPO, "images", "shell")
     guest_sources = []
-    for fname in ("vmlinuz", "initrd", "initrd-disk"):
+    for fname in ("vmlinuz", "initrd", "initrd-disk", *(["uefi"] if os.path.exists(os.path.join(guest_dir, "uefi")) else [])):
         src = os.path.join(guest_dir, fname)
         if not os.path.isfile(src):
             raise ShellError(f"missing {src}; run tools/fetch-guest.sh first")

@@ -113,6 +113,8 @@ What the file system has beyond its label is not looked at, so one that is damag
 | `stor write VOL SECTOR TEXT` | writes a text there, and zeros up to 512 bytes; not if a running machine has the volume |
 | `stor attach VOL VM` | the volume is that stopped machine's disk, in place of its partition if it has one |
 | `stor detach VM` | the machine has no volume any more; the volume stays |
+| `stor attach VOL VM cd` | the volume is in the CD drive of that stopped machine, which only reads it, and starts by UEFI firmware then ([the README](../README.md#a-system-from-an-iso-image)). While it is there it is not written, deleted or a machine's disk. The drive is empty again after ratvisor restarts |
+| `stor detach VM cd` | the CD drive is empty |
 | `vm clone VM NEW [cold]` | a new machine named `NEW`, which runs on from where `VM` is if that runs (below), with as much memory and as many processors, and a clone of the volume also named `NEW`; of a machine without a disk, one without a disk. It has the other's port with its own card, and no forwards. The disk of a machine that is a partition is not copied |
 | `vm suspend VM [IMAGE]` | saves a machine that runs, with its memory, as an image (named `VM` if nothing is typed), and stops it; [below](#machines-that-are-saved-with-their-memory) |
 | `vm resume [VM]` | the suspended machine goes on from there, on its own disk, and the image is used up |
