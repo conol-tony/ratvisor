@@ -12,7 +12,7 @@ image of this version (tools/make-guest.sh). Drives are scratch files, which are
   crash     a machine that crashes into a reset, or halts, is not started again
   copies    a machine that was cloned as it ran, the clone, and one that was suspended and resumed
   job       a machine that asks for it while another one is cloned starts again when that is over"""
-import argparse, importlib.util, os, re, sys, time, traceback
+import argparse, importlib.util, os, re, struct, sys, time, traceback
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.dont_write_bytecode = True
@@ -35,6 +35,14 @@ def web(run, mib=512):
 
 def uptime(run, name):
     return int(run.g.at(name, "cut -d. -f1 /proc/uptime").strip())
+
+
+def ended(run, vm):
+    """Whether a machine runs (1) or has ended (2), and why, in the words that its processors share with the shell (`VM_STATE` and `VM_WHY` in rv_vm)."""
+    run.qmp("pmemsave", val=run.words - 8 * 104776 + 8 * (24576 + 64 * vm), size=152, filename=run.seen)
+    with open(run.seen, "rb") as f: got = struct.unpack("<19Q", f.read())
+    os.unlink(run.seen)
+    return got[3], got[18]
 
 
 def types(run, name, text, until, seconds=60):
@@ -130,14 +138,20 @@ def job(b):
     disk = b.drive("job")
     with b.on("job", disk, 600) as run:
         web(run, 1024)
-        run.makes("other", mib=512, vcpus=1, disk=0); run.g.at("other", f"(sleep 2.5; {RESET}) > /dev/null 2>&1 &")
-        run.ends("vm clone web web2"); time.sleep(4)
-        # What the shell said is all in the serial port's log, in its order; `ends` keeps the last of it only.
-        run.sh.drain_nowait(); said = open(f"{b.out}/job/serial.log", "rb").read().decode(errors="replace"); said = said[said.rindex("has begun: vm job"):]
-        done, new = said.find("it runs, from where the other one was"), said.find("started vm other")
-        b.ok("web is cloned, though another machine asked for a reset meanwhile", done > 0 and " web2: running" in run.ask("vm list"))
-        b.ok("that one started again, and not before the clone was there", 0 < done < new and "vm other has" not in said, (done, new))
-        run.g.login("other"); up = uptime(run, "other"); b.ok("it is a new start", up < 30, up)
+        run.makes("other", mib=512, vcpus=1, disk=0); run.ask("vm job"); run.job()
+        run.g.at("other", f"(sleep 2.5; {RESET}) > /dev/null 2>&1 &"); run.begins("vm clone web web2")
+        # What ratvisor has of the job, and of how the other machine, which is number 1, does: read from QEMU's memory, which touches no processor.
+        waits = early = begun = 0; end = time.monotonic() + 60
+        while time.monotonic() < end:
+            run.sh.drain_nowait(); (before, kind, _), (state, why), (after, still, _) = run.job(), ended(run, 1), run.job()
+            if before and kind: begun = before
+            if before == after and kind and still and begun: waits += state == 2 and why == 6; early += waits > 0 and state != 2
+            elif begun and before and not kind: break
+        run.answers(); listed = run.ask("vm list")
+        b.ok("the other machine asked while the clone was made, and waited", waits > 0 and early == 0, (waits, early))
+        b.ok("the clone is there, and runs", " web2: running" in listed, listed)
+        time.sleep(3); run.g.login("other"); up = uptime(run, "other"); b.ok("then the other one started again", " other: running" in run.ask("vm list") and up < 40, up)
+        b.ok("and the clone still runs", " web2: running" in run.ask("vm list"))
     b.gone(disk)
 
 
