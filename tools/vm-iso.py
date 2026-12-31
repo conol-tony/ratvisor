@@ -110,9 +110,9 @@ class Bench:
         to = f"{self.a.out}/{name}.raw"; subprocess.run(["cp", "--reflink=auto", "--sparse=always", of, to], check=True)
         return to
 
-    def on(self, name, disk, seconds):
+    def on(self, name, disk, seconds, mem=9216):
         more = ["-blockdev", f"driver=raw,node-name=stick,file.driver=file,file.filename={disk},cache.no-flush=on,file.cache.no-flush=on", "-device", "nvme,id=nvme,serial=rv", "-device", "nvme-ns,bus=nvme,drive=stick,atomic.nawupf=255"]
-        return self.d.launch_shell(f"{self.a.out}/{name}", smp=6, mem=9216, disk_mib=0, nic=True, qemu_timeout=seconds, extra_qemu_args=more)
+        return self.d.launch_shell(f"{self.a.out}/{name}", smp=6, mem=mem, disk_mib=0, nic=True, qemu_timeout=seconds, extra_qemu_args=more)
 
 
 def upgraded(m):
@@ -188,14 +188,14 @@ def install(b):
 
 def again(b):
     disk = b.copy(b.a.disk or b.a.out + "/installed.raw", "again")
-    with b.on("again", disk, 600) as (sh, _):
+    with b.on("again", disk, 600, 14336) as (sh, _):
         m = Run(sh, b.a.out + "/again/console"); check("web: stopped" in m.ask("vm list"), "the machine is there after ratvisor started again"); m.ask("stor attach cd web cd"); m.ask("vm start web"); m.attach("web")
         if not check(m.login(), "its disk comes before the CD"): return
         check("\nkept-42" in m.type("cat ~/kept; echo end-$((1+1))", "end-2"), "what was written is there"); m.back()
         check("cannot" in m.ask("vm clone web two"), "no live clone, and that is said"); check("cannot" in m.ask("vm suspend web"), "nor a suspend"); m.attach("web"); m.say("\r"); time.sleep(1)
         m.type("sudo -S -p '' reboot <<< ratvisor", r"\] reboot: ", 120); check(m.login(), "`reboot` starts it again"); check("\nkept-42" in m.type("cat ~/kept; echo end-$((1+1))", "end-2"), "with its disk")
         m.type("sudo -S -p '' poweroff <<< ratvisor", r"\] reboot: |Power down|System halted", 120); time.sleep(6); m.back(); check("web: stopped" in m.ask("vm list"), "`poweroff` leaves it stopped")
-        m.ask("stor detach web cd"); m.ask("vm clone web copy cold", 120); m.ask("vm start copy"); m.attach("copy"); check(m.login(), "a cold clone starts by itself"); m.back()
+        m.ask("stor detach web cd"); m.ask("vm clone web copy cold", 120); check("started" in m.ask("vm start copy"), "a cold clone of it starts, beside the stopped one, which keeps its memory"); m.attach("copy"); check(m.login(), "and lets one log in"); m.back()
     os.unlink(disk)
 
 
