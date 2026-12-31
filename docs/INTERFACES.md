@@ -304,7 +304,7 @@ A record (1024 words) goes through words 16–255 in parts, each with a call of 
 
 | Where | Size | What |
 |---|---|---|
-| `RV_BASE` 0x1000_0000 | 2 MiB | the image, with its zeroed data. `boot/efi_stub.S` does not assemble with a larger one (`IMAGE_MEMORY_BYTES`). With the bank it takes 0x1c_1000 of the 0x20_0000, so 252 KiB are left for all of the new code: whoever comes near that asks C1, who has `boot/layout.h`, before anything is squeezed |
+| `RV_BASE` 0x1000_0000 | 2 MiB | the image, with its zeroed data. `boot/efi_stub.S` does not assemble with a larger one (`IMAGE_MEMORY_BYTES`). It takes 0x1f_c000 of the 0x20_0000 (`build/image.h` has the number of each build), so 16 KiB are left for all that is new. `RV_IMAGE_MAX` in `boot/layout.h` is what may grow then: the processors' blocks come right after it |
 | then | 512 KiB for each processor | tables, records, vector state, stacks (`boot/layout.h`) |
 | with the shell, then | 18 MiB | the volumes' `Work` |
 

@@ -53,6 +53,12 @@ crates meet their contracts, which assume 169 primitives in assembly.
 - **An image holds what was in the machine's memory, and is not encrypted.**
 - Tested in QEMU only, with the power cut in every phase that can be hit; not on a real computer yet.
 
+### Reboot and shutdown in machines
+
+- **`reboot` in the small Ubuntu starts the machine again.** It only halted before. `shutdown` is there too, and an ordinary user is told that only root can do these.
+- A machine asks for it at port `0xcf9`, as a PC is reset, and ratvisor starts it then. One that crashes or halts stays stopped. In the cloud image `reboot` still ends in a halt.
+- An Ubuntu that is on a drive already keeps its old commands: [docs/VOLUMES.md](docs/VOLUMES.md#new-commands-for-a-machine-from-before) says how to add the new ones.
+
 ### Microcode
 
 - **Microcode updates at boot, on Intel's processors.** If `\EFI\ratvisor\microcode.bin` is there, each processor loads the newest update of it that is meant

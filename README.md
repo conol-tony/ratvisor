@@ -370,8 +370,16 @@ disk that ratvisor came from, or else on the first disk where the firmware finds
 | `initrd` | the small Ubuntu: `tools/make-guest.sh ubuntu-base-24.04.5-base-amd64.tar.gz initrd` makes it from Ubuntu Base |
 | `initrd-disk` | for a disk with the cloud image: Ubuntu's own `initrd.img` of the same version as the kernel |
 
-In both, the user is `ubuntu`, with the password `ubuntu`. `poweroff` in a machine, as root, ends
-it, and the shell says so.
+In both, the user is `ubuntu`, with the password `ubuntu`; root has the same. In the small Ubuntu `poweroff`, `halt` and `shutdown [-h] now`, as
+root, end the machine, and the shell says so. **`reboot` and `shutdown -r now` start it again**: with the same disk, and on the same console if that is
+shown. There is no `sudo` there; `su -c reboot` asks for root's password.
+
+A machine asks for that with a byte at port `0xcf9` that has the reset's bit (`0x04`), as a PC is reset; ratvisor then does what `vm start` does. While there is a job, such
+as a clone, it waits until that is over, and so do others that asked meanwhile: one after the other they start again. A machine that crashes, or that only halts, is not started again. Linux itself does not use that port here: it knows ratvisor as
+Jailhouse, for which it has no restart, and halts instead. So in the cloud image `reboot` still ends in a halt, and `vm start` starts it.
+
+**Ubuntu that is on a drive already keeps the commands that it was installed with.** To get the new ones into a machine from before, see
+[docs/VOLUMES.md](docs/VOLUMES.md#new-commands-for-a-machine-from-before).
 
 **Partitions as disks.** Unless it has a volume, machine *N*'s disk is the GPT partition whose unique GUID is
 `72617476-6973-6f72-8000-0000000000NN`, with *N* as two hexadecimal digits (`0a` for machine
@@ -1297,6 +1305,7 @@ Commands:
     tools/shell-demo.py RUN_DIR         # serial-shell regression run in QEMU/KVM (writes RUN_DIR/shell-demo.txt)
     tools/vm-clone.py OUT               # clones of running machines in QEMU/KVM, with both looked at from inside and on the wire
     tools/vm-suspend.py OUT             # machines that are saved, resumed and restored, with QEMU started anew in between, or killed
+    tools/vm-reboot.py OUT              # reboot, shutdown and poweroff typed in machines, and which of them start again
     tools/test-screen.py [RUN_DIR]      # framebuffer regression check in QEMU/KVM via QMP screendump
     tools/test-volumes.py               # host-side tests for tools/volumes.py (names, import, check, read)
     tools/test-regress.sh               # the compiled code as an ordinary program: a ring reset in the middle of a request,
@@ -2387,6 +2396,8 @@ do not. The main gaps:
 - **A machine that is saved and brought back.** The theorems over all the steps of a save, a resume and a restore (`saved_whole` in `crates/rv_shell/proofs/Saved.antt`, `entered_whole` in `Turns.antt`) take as given that nothing else changes the job between two steps, that the drive has
   what it was given, and that an image stays as it is while it is read. A discard is proved step by step only. That the saved registers are the processor's, and that a processor took them, is trusted as for a clone;
   and the clock's words in an image are checked for their form only. `tools/vm-suspend.py` tests the rest, with QEMU started anew in between, and killed in every phase of a job that can be hit (some are over in one step); it runs in QEMU only, and not in `check-all.sh`.
+- **A machine that starts again as it asked.** It is proved that this makes no machine run that did not, and nothing while there is a job (`start_again`). That only
+  the reset's byte asks for it, and that the machine comes up again, is tested (`tools/vm-reboot.py`, `tools/test-regress.sh`).
 - **INIT and SIPI.** That `waiting` and `started` are what INIT and a SIPI would do to a
   processor rests on reading the SDM and the model's `Regs-afterInit`. No theorem ties them to
   the model's delivery of INIT and SIPI. The model's checks of the guest's state at the
