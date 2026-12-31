@@ -37,7 +37,7 @@ use rv_term::{Term, attach, detach, follow, no_term};
 use rv_vm::{
     FORK_COPIED, FORK_DONE, FORK_ENDED, FORK_STATE, FORK_MORE, FORK_WAITS, Fork, MIXED, Turns, drained, fork_back, fork_copy, fork_fill, fork_go, fork_hold, fork_reserve, fork_wipe, identity_said, said_to, nothing_said, Said, send_from_here, no_fork,
     adopt, alike, cut_time, device_in, device_out, export, import, parked, profile, reserve, set_cut,
-    card_mac, NO_ANSWER, NO_LINUX, STARTED, STUCK, TOO_FEW, WHY_BAD_LINUX, WHY_HALTED, WHY_NO_ROOM, WHY_REFUSED, WHY_RESET, ended, forget, give_back, identity_ask, job_at, owner_at, type_byte, why, wipe,
+    card_mac, NO_ANSWER, NO_LINUX, STARTED, STUCK, TOO_FEW, WHY_AGAIN, WHY_BAD_LINUX, WHY_HALTED, WHY_NO_ROOM, WHY_REFUSED, WHY_RESET, ended, forget, give_back, identity_ask, job_at, owner_at, type_byte, why, wipe,
 };
 
 /// Whether a machine that runs can be cloned as it runs, with its memory. This is the one word that has it off or on.
@@ -2326,8 +2326,9 @@ fn watch(hw: &mut Hw, shell: &mut Shell) -> bool
     let mut i: usize = 0;
     while i < MAX_VMS {
         let number = i as u64;
-        if shell.vms.state[i] == RUNNING && ended(hw, number) {
-            let reason = why(hw, number);
+        let reason = why(hw, number);
+        // One that is to start again is `start_again`'s alone, in this turn or a later one: what it asked would be forgotten here.
+        if shell.vms.state[i] == RUNNING && ended(hw, number) && reason != WHY_AGAIN {
             if rv_vm::stop(hw, number) {
                 mark(&mut shell.vms, i, STOPPED);
                 if shell.attached == number {
@@ -2360,6 +2361,109 @@ fn watch(hw: &mut Hw, shell: &mut Shell) -> bool
         i += 1;
     }
     any
+}
+
+/// The first machine that ended as it asked to be reset, or 64.
+fn asks_again(hw: &Hw, vms: &Vms) -> usize
+    requires { specs.Good vms.now }
+    ensures runs { result < 64 → get_or vms.now.state result 0 ≡ 2 }
+    ensures most { result ≤ 64 }
+{
+    let mut i: usize = 0;
+    while i < MAX_VMS {
+        if vms.state[i] == RUNNING && ended(hw, i as u64) && why(hw, i as u64) == WHY_AGAIN {
+            return i;
+        }
+        i += 1;
+    }
+    MAX_VMS
+}
+
+/// Takes back the processors of a machine that has ended, which is stopped then. False if one does not let go: then nothing has changed.
+fn take_down(hw: &mut Hw, vms: &mut Vms, slot: usize) -> bool
+    requires { specs.Good vms.old × specs.Named vms.old × specs.Linked hw.old vms.old × (slot < 64) × (get_or vms.old.state slot 0 ≡ 2) }
+    ensures { specs.ShareOnly hw.old hw.new × specs.Good vms.new × specs.Named vms.new × specs.Linked hw.new vms.new }
+    ensures pool { specs.SamePool vms.old vms.new }
+    ensures stopped { result ≡ true → specs.Marked vms.old vms.new slot 1 }
+    ensures same { result ≡ false → vms.new ≡ vms.old }
+{
+    if !rv_vm::stop(hw, slot as u64) {
+        return false;
+    }
+    mark(vms, slot, STOPPED);
+    true
+}
+
+/// Does for a machine that is stopped what `vm start` does, with an inventory or without one, and says why if it cannot be.
+fn bring_up(hw: &mut Hw, layout: &Layout, wires: &mut Wires, vms: &mut Vms, disks: &mut Disks, number: u64, forgotten: bool) -> bool
+    requires {
+        specs.Good vms.old × specs.Named vms.old × specs.Linked hw.old vms.old × specs.LayoutFits (specs.layout_of layout.now) × specs.Orderly disks.old
+          × specs.PoolIs vms.old layout.now.pool layout.now.pool_end
+    }
+    ensures { specs.ShareOnly hw.old hw.new × specs.Good vms.new × specs.Named vms.new × specs.Linked hw.new vms.new }
+    ensures pool { specs.SamePool vms.old vms.new }
+    ensures only { specs.OnlyState vms.old vms.new number }
+    ensures there { specs.Remain vms.old vms.new }
+    ensures disks { specs.Orderly disks.new }
+{
+    if unavailable(disks) {
+        tell_closed(hw, disks);
+        return false;
+    }
+    if !disks.volumes.mounted {
+        return start_vm(hw, layout, wires, vms, disks, number, forgotten) == DONE;
+    }
+    if !may_start(hw, vms, disks, number) {
+        return false;
+    }
+    look_in(disks);
+    let went = start_vm(hw, layout, wires, vms, disks, number, forgotten);
+    look_away(disks);
+    went == DONE
+}
+
+/// Starts a machine again that asked for a reset itself, one with each turn: it is stopped as one that has ended, and then what `vm start` does is done.
+/// If its console is shown, it is shown again from the new start on. While there is a job nothing is done, and the machine waits, as it does while others that asked
+/// come first, or a processor does not let go of it yet: nobody else takes a machine that waits so (`watch`). One that cannot be started
+/// stays stopped, and that is said as `vm start` says it.
+pub fn start_again(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks)
+    requires {
+        specs.Orderly disks.old × specs.Housed shell.old layout.now.pool layout.now.pool_end
+          × specs.Linked hw.old shell.old.vms × specs.LayoutFits (specs.layout_of layout.now)
+    }
+    ensures { specs.ShareOnly hw.old hw.new × specs.Housed shell.new layout.now.pool layout.now.pool_end × specs.Linked hw.new shell.new.vms }
+    ensures disks { specs.Orderly disks.new }
+    ensures kept { specs.StartedAgain shell.old shell.new }
+    // While there is a job, nothing is touched.
+    ensures job { shell.old.job.kind ≢ 0 → (hw.new ≡ hw.old) × (shell.new ≡ shell.old) × (disks.new ≡ disks.old) }
+    // No machine goes away, and none that did not run comes to run.
+    ensures there { specs.Remain shell.old.vms shell.new.vms }
+    ensures only { (i : ℕ) → i < 64 → get_or shell.old.vms.state i 0 ≢ 2 → get_or shell.new.vms.state i 0 ≡ get_or shell.old.vms.state i 0 }
+{
+    if !shell.begun || shell.job.kind != 0 {
+        return;
+    }
+    let slot = asks_again(hw, &shell.vms);
+    if slot >= MAX_VMS {
+        return;
+    }
+    if !take_down(hw, &mut shell.vms, slot) {
+        return;
+    }
+    let shown = shell.attached == slot as u64;
+    if shown {
+        let _ = follow(hw, &mut shell.term);
+        leave(hw, shell);
+    } else if shell.attached >= NONE {
+        echo(hw, b"\r\x1b[K");
+    }
+    let forgotten = shell.placed[slot] == shell.vms.owner[slot];
+    if bring_up(hw, layout, &mut shell.wires, &mut shell.vms, disks, slot as u64, forgotten) && shown {
+        shell.attached = slot as u64;
+        attach(hw, &mut shell.term, slot as u64);
+    } else if shell.attached >= NONE {
+        prompt(hw, shell);
+    }
 }
 
 /// Adds a machine (`vm create`), which no processor was told of.

@@ -26,7 +26,7 @@ sudo install -m 755 "$here/net" "$tree/usr/sbin/ratvisor-net"
 sudo install -m 755 "$here/root" "$tree/usr/sbin/ratvisor-root"
 sudo install -m 755 "$here/clone-id" "$tree/usr/sbin/ratvisor-clone-id"
 sudo install -m 644 "$here/size.sh" "$tree/etc/profile.d/size.sh"
-for name in halt poweroff reboot; do sudo install -m 755 "$here/halt" "$tree/usr/sbin/$name"; done
+for name in halt poweroff shutdown reboot; do sudo install -m 755 "$here/halt" "$tree/usr/sbin/$name"; done
 if [ -f "$cloud" ]; then
   # Read without mounting it, as a raw copy: debugfs takes the file system at the first partition's place.
   qemu-img convert -O raw "$cloud" "$work/cloud.raw"
