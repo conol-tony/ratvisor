@@ -1996,6 +1996,8 @@ pub struct Disks {
     pub of: [u64; 64],
     pub bare: [u64; 64],
     pub told: [u64; 64],
+    /// The volume in each machine's CD drive, as its number + 1, or 0. It is only read from there, and no inventory has it.
+    pub cd: [u64; 64],
     ghost coherent: { specs.Coherent of bare told },
 }
 
@@ -2010,7 +2012,7 @@ pub fn new_disks(hw: &Hw) -> Disks
         hw_word_put(hw, SIZES + vm, 0);
         vm += 1;
     }
-    Disks { slots: new_slots(hw), volumes: new_volumes(hw), of: [0; 64], bare: [0; 64], told: [0; 64] }
+    Disks { slots: new_slots(hw), volumes: new_volumes(hw), of: [0; 64], bare: [0; 64], told: [0; 64], cd: [0; 64] }
 }
 
 /// How many sectors machine `vm`'s disk has: its volume, if it has one, or else its partition; or 0.
@@ -2713,6 +2715,34 @@ pub fn serve(disks: &mut Disks, hw: &Hw, vm: u64, kind: u64, sector: u64, bytes:
         return serve_next(disks, hw, vm, kind, sector, bytes, at);
     }
     serve_volume(disks, hw, vm, kind, sector, bytes, at)
+}
+
+/// Reads `bytes` bytes from sector `sector` on of the volume in machine `vm`'s CD drive, to `at` in the buffer that is shared with the
+/// drives. It says whether all of it went well. Nothing is written.
+pub fn serve_cd(disks: &mut Disks, hw: &Hw, vm: u64, sector: u64, bytes: u64, at: u64) -> bool
+    requires { specs.Orderly disks.old × (vm < 64) × (at % 8 ≡ 0) × (397312 ≤ at) × (at + 131072 ≤ 4460544) }
+    ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
+    ensures bare { disks.new.bare ≡ disks.old.bare }
+    ensures cd { disks.new.cd ≡ disks.old.cd }
+{
+    let mark = disks.cd[vm as usize];
+    if mark == 0 || mark > VOLUMES || bytes == 0 || bytes > 131072 || bytes % 512 != 0 || sector > MOST_SECTORS || !woken(disks, hw) {
+        return false;
+    }
+    let next = disks.volumes.mounted;
+    if next {
+        lend(&mut disks.volumes);
+    }
+    let count = bytes / 512;
+    let ready = disks.volumes.usable || matches!(open(&mut disks.volumes, hw, &mut disks.slots), Outcome::Done);
+    let good = ready && fetch_all(&mut disks.volumes, hw, &mut disks.slots, mark - 1, sector, count);
+    if good {
+        to_buffer(hw, &disks.volumes.work.words, count * 64, at);
+    }
+    if next {
+        give_back(&mut disks.volumes);
+    }
+    good
 }
 
 /// The same of `sync_all` on an area of 0.2.

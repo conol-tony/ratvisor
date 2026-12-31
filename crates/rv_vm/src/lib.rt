@@ -21,7 +21,7 @@ use rv_state::{
     CRC_START, Record, crc_more, device_mask, devices_check, profile_check, profile_same, state_check, vectors_normal,
 };
 use rv_exit::{go_past, guest_cpuid, handle_exit, xcr0_fits};
-use rv_area::{Disks, disk_sectors, has_partition, serve as serve_volume, take_in};
+use rv_area::{Disks, disk_sectors, has_partition, serve as serve_volume, serve_cd, take_in};
 use rv_nvme::{DISK_SLOTS, DRIVES, FLUSH, MACHINE_SLOTS, OVER, READ, SILENT, Slots, VOLUME_SLOT, WRITE, again, drive_of, epoch, next_epoch, nvme_poll, slot_buffer};
 use rv_nvme::{drive_hung, drive_over, line_has, machine_go, slot_late, slot_part};
 use rv_usb::{usb_go, usb_has, usb_loose, usb_part, usb_poll, usb_typed};
@@ -120,9 +120,12 @@ const VM_MSI_ADDRESS: u64 = 16;
 const VM_MSI_DATA: u64 = 17;
 const VM_WHY: u64 = 18;
 const VM_FIRST: u64 = 19;
-/// Whether the machine's disk has Ubuntu's cloud image, which starts in its own way (`load_linux`). `forget` clears it,
-/// and `start` says it anew before Linux is loaded.
+/// What the machine starts with (`load_linux`): the small Ubuntu, Ubuntu's cloud image, which is on its disk, or a UEFI firmware, which starts what
+/// its disks have. `forget` clears it, and `start` says it anew before that is loaded.
 const VM_CLOUD: u64 = 62;
+pub const START_SMALL: u64 = 0;
+pub const START_CLOUD: u64 = 1;
+pub const START_UEFI: u64 = 2;
 /// The shell's processor looks at one of the machine's rings, or at a request of it, while this is not 0 (`hold`).
 const VM_HELD: u64 = 63;
 
@@ -130,6 +133,11 @@ const VM_HELD: u64 = 63;
 // set, the MSI-X control, and the request that the firmware's side has.
 const DISK: u64 = 0;
 const NET: u64 = 20;
+/// The CD drive: a disk that is only read. Its words are not among the machine's 64, but the 18 at `CD_WORDS`, and `at` knows that; the
+/// last one is how many sectors the volume in it has, or 0 for no drive (`set_cd`).
+const CD: u64 = 44;
+const CD_WORDS: u64 = 2048;
+const CD_SECTORS: u64 = 81;
 const FEATURES: u64 = 20;
 const STATUS: u64 = 21;
 const ISR: u64 = 22;
@@ -417,7 +425,26 @@ const EXIT_TIMER: u64 = 52;
 fn at(vm: u64, word: u64) -> u64
     ensures { result < 28672 }
 {
-    VM_WORDS + vm % 64 * 64 + word % 64
+    if word < 64 { VM_WORDS + vm % 64 * 64 + word } else { CD_WORDS + vm % 64 * 18 + (word - 64) % 18 }
+}
+
+/// Says how many sectors the volume in a machine's CD drive has, which is there from its next start on; or 0, for no drive.
+pub fn set_cd(hw: &mut Hw, vm: u64, sectors: u64)
+    ensures { hw.new ≡ hw.old }
+{
+    put(hw, vm, CD_SECTORS, sectors);
+}
+
+/// Whether a machine runs on the firmware, and not by one of ratvisor's own starts.
+pub fn on_firmware(hw: &Hw, vm: u64) -> bool
+{
+    get(hw, vm, VM_CLOUD) == START_UEFI
+}
+
+/// The device that a ring is of.
+fn dev_of(ring: u64) -> u64
+{
+    if ring == CD { CD } else if ring < NET { DISK } else { NET }
 }
 
 fn get(hw: &Hw, vm: u64, word: u64) -> u64
@@ -813,7 +840,9 @@ pub fn type_byte(hw: &mut Hw, vm: u64, byte: u8)
 /// the disk, and from 0x300 on that of the network's card.
 fn pci_word(hw: &Hw, vm: u64, offset: u64) -> u64
 {
-    if offset >= 0x300 {
+    if offset >= 0x400 {
+        virtio_pci_word(hw, vm, CD, offset - 0x400)
+    } else if offset >= 0x300 {
         virtio_pci_word(hw, vm, NET, offset - 0x300)
     } else if offset >= 0x200 {
         virtio_pci_word(hw, vm, DISK, offset - 0x200)
@@ -856,6 +885,8 @@ fn pci_selected(hw: &Hw, vm: u64) -> u64
         0x200 + offset
     } else if bit(address, 31) && place == 16 && has(hw, vm, NET) {
         0x300 + offset
+    } else if bit(address, 31) && place == 24 && has(hw, vm, CD) {
+        0x400 + offset
     } else {
         0x100
     }
@@ -864,7 +895,9 @@ fn pci_selected(hw: &Hw, vm: u64) -> u64
 fn pci_write(hw: &mut Hw, vm: u64, offset: u64, value: u64)
     ensures { specs.PostsIn hw.old hw.new vm }
 {
-    if offset >= 0x300 {
+    if offset >= 0x400 {
+        virtio_pci_write(hw, vm, CD, offset - 0x400, value);
+    } else if offset >= 0x300 {
         virtio_pci_write(hw, vm, NET, offset - 0x300, value);
     } else if offset >= 0x200 {
         virtio_pci_write(hw, vm, DISK, offset - 0x200, value);
@@ -896,12 +929,12 @@ fn mask_of(size: u64) -> u64
 }
 
 /// Which of the serial port's registers an I/O port is, or 8 for none: at 0x3f8, and where the
-/// card's address register says.
+/// card's address register says. A machine with the firmware has it as a card only: at 0x3f8 a system would wait for an interrupt line that there is not.
 fn serial_register(hw: &Hw, vm: u64, port: u64) -> u64
     ensures { result ≤ 8 }
 {
     let bar = get(hw, vm, VM_BAR) % 0x1_0000 / 8 * 8;
-    if port >= 0x3f8 && port < 0x400 {
+    if port >= 0x3f8 && port < 0x400 && get(hw, vm, VM_CLOUD) != START_UEFI {
         port - 0x3f8
     } else if port >= bar && port - bar < 8 && bar != 0 {
         port - bar
@@ -924,6 +957,10 @@ fn io_read(hw: &mut Hw, vm: u64, port: u64, size: u64) -> u64
     let place = virtio_register(hw, vm, NET, port);
     if place < 64 {
         return virtio_read(hw, vm, NET, place);
+    }
+    let place = virtio_register(hw, vm, CD, port);
+    if place < 64 {
+        return virtio_read(hw, vm, CD, place);
     }
     if port == 0xcf8 && size == 4 {
         return get(hw, vm, VM_PCI) % 0x1_0000_0000;
@@ -949,6 +986,9 @@ fn io_write(hw: &mut Hw, vm: u64, port: u64, size: u64, value: u64)
     } else if virtio_register(hw, vm, NET, port) < 64 {
         let place = virtio_register(hw, vm, NET, port);
         virtio_write(hw, vm, NET, place, value);
+    } else if virtio_register(hw, vm, CD, port) < 64 {
+        let place = virtio_register(hw, vm, CD, port);
+        virtio_write(hw, vm, CD, place, value);
     } else if port == 0xcf8 && size == 4 {
         put(hw, vm, VM_PCI, value);
     } else if port >= 0xcfc && port < 0xd00 {
@@ -975,11 +1015,17 @@ const PLACES: u64 = 128;
 const MOST_BYTES: u64 = 131072;
 const MOST_PARTS: u64 = 30;
 
+/// How many sectors a machine's disk has, or what is in its CD drive.
+fn sectors_in(hw: &Hw, vm: u64, dev: u64) -> u64
+{
+    if dev == CD { get(hw, vm, CD_SECTORS) } else { disk_sectors(hw, vm % 64) }
+}
+
 /// If the machine has the device. It always has a network card, for ratvisor is there and may be a switch, whether the real
 /// machine has a card or not.
 fn has(hw: &Hw, vm: u64, dev: u64) -> bool
 {
-    if dev == DISK { disk_sectors(hw, vm % 64) != 0 } else { true }
+    if dev == NET { true } else { sectors_in(hw, vm, dev) != 0 }
 }
 
 /// The address of the card that a machine is shown, its first byte lowest: its own (`OWNER_MAC`), or the one that goes with
@@ -1006,20 +1052,20 @@ pub fn card_mac(vm: u64) -> u64
 }
 
 fn virtio_pci_word(hw: &Hw, vm: u64, dev: u64, offset: u64) -> u64
-    requires { dev ≤ 20 }
+    requires { dev ≤ 44 }
 {
     if offset == 0 {
-        if dev == DISK { 0x1001_1af4 } else { 0x1000_1af4 }
+        if dev != NET { 0x1001_1af4 } else { 0x1000_1af4 }
     } else if offset == 4 {
         0x10_0000 + get(hw, vm, dev + COMMAND) % 0x800
     } else if offset == 8 {
-        if dev == DISK { 0x0100_0000 } else { 0x0200_0000 }
+        if dev != NET { 0x0100_0000 } else { 0x0200_0000 }
     } else if offset == 0x10 {
         get(hw, vm, dev + BAR) % 0x1_0000_0000 / 64 * 64 + 1
     } else if offset == 0x14 {
         get(hw, vm, dev + TABLE) % 0x1_0000_0000 / 4096 * 4096
     } else if offset == 0x2c {
-        if dev == DISK { 0x2_1af4 } else { 0x1_1af4 }
+        if dev != NET { 0x2_1af4 } else { 0x1_1af4 }
     } else if offset == 0x34 {
         0x40
     } else if offset == 0x40 {
@@ -1035,7 +1081,7 @@ fn virtio_pci_word(hw: &Hw, vm: u64, dev: u64, offset: u64) -> u64
 }
 
 fn virtio_pci_write(hw: &mut Hw, vm: u64, dev: u64, offset: u64, value: u64)
-    requires { dev ≤ 20 }
+    requires { dev ≤ 44 }
     ensures { hw.new ≡ hw.old }
 {
     if offset == 4 {
@@ -1051,7 +1097,7 @@ fn virtio_pci_write(hw: &mut Hw, vm: u64, dev: u64, offset: u64, value: u64)
 
 /// Which byte of the device's registers an I/O port is, or 64 for none.
 fn virtio_register(hw: &Hw, vm: u64, dev: u64, port: u64) -> u64
-    requires { dev ≤ 20 }
+    requires { dev ≤ 44 }
     ensures { result ≤ 64 }
 {
     let bar = get(hw, vm, dev + BAR) % 0x1_0000 / 64 * 64;
@@ -1060,7 +1106,7 @@ fn virtio_register(hw: &Hw, vm: u64, dev: u64, port: u64) -> u64
 
 /// The words of the ring that the driver selected, or 64 for none.
 fn selected(hw: &Hw, vm: u64, dev: u64) -> u64
-    requires { dev ≤ 20 }
+    requires { dev ≤ 44 }
     ensures { (result ≤ 25) ⊎ (result ≡ 64) }
 {
     let select = get(hw, vm, dev + SELECT);
@@ -1074,7 +1120,7 @@ fn selected(hw: &Hw, vm: u64, dev: u64) -> u64
 }
 
 fn virtio_read(hw: &mut Hw, vm: u64, dev: u64, place: u64) -> u64
-    requires { dev ≤ 20 }
+    requires { dev ≤ 44 }
     ensures { hw.new ≡ hw.old }
 {
     let msix = get(hw, vm, dev + MSIX) >= 2;
@@ -1082,7 +1128,8 @@ fn virtio_read(hw: &mut Hw, vm: u64, dev: u64, place: u64) -> u64
     if place == 0 {
         // The disk's: the most bytes of a part, the most parts, and flushes. The card's: its
         // address, and if the cable is in.
-        return if dev == DISK { 0x206 } else { 0x1_0020 };
+        // The CD drive's: that it is only read, and no flushes.
+        return if dev == DISK { 0x206 } else if dev == CD { 0x26 } else { 0x1_0020 };
     }
     if place == 4 {
         return get(hw, vm, dev + FEATURES);
@@ -1121,7 +1168,7 @@ fn virtio_read(hw: &mut Hw, vm: u64, dev: u64, place: u64) -> u64
     }
     // The size in sectors, the most bytes of a part, and the most parts.
     if at < 8 {
-        disk_sectors(hw, vm % 64) >> (8 * at)
+        sectors_in(hw, vm, dev) >> (8 * at)
     } else if at < 12 {
         4096 >> (8 * (at - 8))
     } else if at < 16 {
@@ -1218,7 +1265,7 @@ fn ring_interrupt(hw: &mut Hw, layout: &Layout, base: u64, size: u64, vm: u64, r
     requires { specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.OfVm hw.old vm base size × (ring ≤ 25) }
     ensures { specs.PostsIn hw.old hw.new vm }
 {
-    let dev: u64 = if ring < NET { DISK } else { NET };
+    let dev: u64 = dev_of(ring);
     let vector = get(hw, vm, ring + VECTOR);
     if vector >= 3 {
         put(hw, vm, ring + WAITS, 0);
@@ -1276,7 +1323,7 @@ fn ring_at(hw: &Hw, vm: u64, size: u64, ring: u64) -> u64
     ensures { (result ≡ 0) ⊎ (result + 8192 ≤ size) }
     ensures low { result < 2 ^ 44 }
 {
-    let dev: u64 = if ring < NET { DISK } else { NET };
+    let dev: u64 = dev_of(ring);
     let rings = get(hw, vm, ring + RINGS) % 0x1_0000_0000 * 4096;
     if !bit(get(hw, vm, dev + STATUS), 2) || size < 8192 || rings > size - 8192 { 0 } else { rings }
 }
@@ -1289,23 +1336,23 @@ fn ring_at(hw: &Hw, vm: u64, size: u64, ring: u64) -> u64
 /// put them in before the cut (`send_from_here`). They are taken and given back, and nothing comes of them.
 #[derive(Drop)]
 pub struct Turns {
-    pub seen: [u64; 192],
-    pub used: [u64; 192],
-    pub anew: [u64; 192],
-    pub drop: [u64; 192],
+    pub seen: [u64; 256],
+    pub used: [u64; 256],
+    pub anew: [u64; 256],
+    pub drop: [u64; 256],
 }
 
 /// Every ring at its start.
 pub fn new_turns() -> Turns
 {
-    Turns { seen: [0; 192], used: [0; 192], anew: [0; 192], drop: [0; 192] }
+    Turns { seen: [0; 256], used: [0; 256], anew: [0; 256], drop: [0; 256] }
 }
 
 /// Which of them a ring is.
 fn turn(vm: u64, ring: u64) -> u64
     ensures { (result ≡ specs.turn_of vm ring) × (result < 192) }
 {
-    vm % 64 * 3 + if ring == DISK { 0 } else if ring == NET { 1 } else { 2 }
+    if ring == CD { 192 + vm % 64 } else { vm % 64 * 3 + if ring == DISK { 0 } else if ring == NET { 1 } else { 2 } }
 }
 
 /// Has a ring begin anew if its driver has reset it since: if `came`, which was taken out of its word, is not 0.
@@ -1398,7 +1445,7 @@ fn ring_done(hw: &mut Hw, layout: &Layout, turns: &mut Turns, base: u64, size: u
     ensures turn { specs.GaveTurn turns.old turns.new (specs.turn_of vm ring) (λ used. specs.Used hw.new hw.old.tells base rings used head bytes) }
     ensures drop { turns.new.drop ≡ turns.old.drop }
 {
-    let dev: u64 = if ring < NET { DISK } else { NET };
+    let dev: u64 = dev_of(ring);
     let i = turn(vm, ring);
     let used = turns.used[i as usize] % 0x1_0000;
     let entry = rings + 4100 + used % PLACES * 8;
@@ -2073,6 +2120,60 @@ fn volume_take(hw: &mut Hw, layout: &Layout, turns: &mut Turns, disks: &mut Disk
     true
 }
 
+/// Ends a request of the CD drive: its status, `bytes` as what the machine got, and the interrupt.
+fn cd_end(hw: &mut Hw, layout: &Layout, turns: &mut Turns, base: u64, size: u64, vm: u64, rings: u64, head: u64, anew: u64, last: u64, status: u64, bytes: u64)
+{
+    if last < size {
+        hw_vm_say(hw, layout, base, size, last, status as u8);
+    }
+    ring_done(hw, layout, turns, base, size, vm, CD, rings, head, anew, bytes);
+}
+
+/// Does the next request of a machine's CD drive, which is only read. The drive has done it when this returns. It says whether there was one.
+/// The machine may reset the ring or stop while the drive is waited for: then nothing of it is written any more.
+fn cd_take(hw: &mut Hw, layout: &Layout, turns: &mut Turns, disks: &mut Disks, base: u64, size: u64, vm: u64) -> bool
+{
+    let buffer = slot_buffer(VOLUME_SLOT);
+    hold(hw, vm);
+    let rings = ring_at(hw, vm, size, CD);
+    let head = if rings == 0 { PLACES } else { ring_next(hw, layout, turns, base, size, vm, CD, rings) };
+    if head >= PLACES {
+        let_go(hw, vm);
+        return false;
+    }
+    let anew = ring_age(turns, vm, CD);
+    let low = ask_four(hw, layout, base, size, rings + head * 16);
+    let high = ask_four(hw, layout, base, size, rings + head * 16 + 4);
+    let header = low + high * 0x1_0000_0000;
+    let mut last: u64 = 0xffff_ffff_ffff_ffff;
+    let bytes = parts(hw, layout, base, size, rings, head, COUNT, 0, MOST_BYTES, &mut last);
+    if size < 16 || header > size - 16 {
+        cd_end(hw, layout, turns, base, size, vm, rings, head, anew, last, 1, 1);
+        let_go(hw, vm);
+        return true;
+    }
+    let asked = ask_header(hw, layout, base, size, header);
+    let sectors = get(hw, vm, CD_SECTORS);
+    if asked.kind != 0 || bytes > MOST_BYTES || bytes % 512 != 0 || bytes == 0 || asked.sector >= sectors || bytes / 512 > sectors - asked.sector {
+        cd_end(hw, layout, turns, base, size, vm, rings, head, anew, last, if asked.kind > 1 { 2 } else { 1 }, 1);
+        let_go(hw, vm);
+        return true;
+    }
+    let_go(hw, vm);
+    let good = serve_cd(disks, hw, vm, asked.sector, bytes, buffer);
+    hold(hw, vm);
+    if get(hw, vm, VM_STATE) == RUNS && ring_at(hw, vm, size, CD) == rings && ring_live(hw, turns, vm, CD, anew) {
+        last = 0xffff_ffff_ffff_ffff;
+        let got = if good { parts(hw, layout, base, size, rings, head, FROM_BUFFER, buffer, bytes, &mut last) } else { MOST_BYTES + 1 };
+        if !good {
+            parts(hw, layout, base, size, rings, head, COUNT, 0, MOST_BYTES, &mut last);
+        }
+        cd_end(hw, layout, turns, base, size, vm, rings, head, anew, last, if good { 0 } else { 1 }, if got <= MOST_BYTES { got + 1 } else { 1 });
+    }
+    let_go(hw, vm);
+    true
+}
+
 /// Ends the request that the firmware had, if it had one: it was done if `answer` is 1. What it read goes to the
 /// machine that asked for it, as the table has it, and to no other.
 fn firmware_end(hw: &mut Hw, layout: &Layout, turns: &mut Turns, slots: &mut Slots, answer: u64)
@@ -2122,6 +2223,9 @@ pub fn disk_step(hw: &mut Hw, layout: &Layout, turns: &mut Turns, disks: &mut Di
             if get(hw, vm, SENT + WAITS) != 0 {
                 ring_interrupt(hw, layout, base, size, vm, SENT);
             }
+            if get(hw, vm, CD + WAITS) != 0 {
+                ring_interrupt(hw, layout, base, size, vm, CD);
+            }
             let_go(hw, vm);
         }
         i += 1;
@@ -2140,8 +2244,9 @@ pub fn disk_step(hw: &mut Hw, layout: &Layout, turns: &mut Turns, disks: &mut Di
         let vm = (turn + i) % 64;
         let base = hw_vm_at(hw, vm % 64);
         let size = hw_vm_long(hw, vm % 64);
-        if disks.of[vm as usize] != 0 && takes(hw, vm) && vm_fits(layout, base, size) {
-            if volume_take(hw, layout, turns, disks, base, size, vm) {
+        if takes(hw, vm) && vm_fits(layout, base, size) {
+            let its = disks.of[vm as usize] != 0 && volume_take(hw, layout, turns, disks, base, size, vm);
+            if disks.cd[vm as usize] != 0 && cd_take(hw, layout, turns, disks, base, size, vm) || its {
                 served = true;
                 hw_word_put(hw, VOLUME_TURN, vm + 1);
                 if usb_typed(hw) {
@@ -2667,6 +2772,28 @@ fn identity(hw: &mut Hw, regs: &mut GuestRegs, vm: u64, subleaf: u64)
     }
 }
 
+/// What a machine that started with the firmware is told in place of Jailhouse's: such a system was not given what Jailhouse gives, and Linux does not start under
+/// that name without it. So it is KVM's, with none of KVM's features, which is a processor with an x2APIC and nothing else; and the clocks' rates are in their own leaf.
+fn platform(hw: &Hw, regs: &mut GuestRegs, leaf: u64)
+    ensures frame { regs.new.xcr0 ≡ regs.old.xcr0 }
+{
+    if leaf == 0x4000_0000 {
+        regs.rbx = 0x4b4d_564b;
+        regs.rcx = 0x564b_4d56;
+        regs.rdx = 0x4d;
+    } else if leaf == 0x4000_0001 {
+        regs.rax = 0;
+        regs.rbx = 0;
+        regs.rcx = 0;
+        regs.rdx = 0;
+    } else if leaf == 0x15 {
+        regs.rax = 1;
+        regs.rbx = 1;
+        regs.rcx = hw_tsc_khz(hw) % 0x40_0000 * 1000 % 0x1_0000_0000;
+        regs.rdx = 0;
+    }
+}
+
 /// CPUID of machine `vm`: `exit_vm_cpuid`, and who the guest is.
 pub fn vm_cpuid(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, vm: u64, k: u64, count: u64) -> u64
     requires { (specs.ready ≤ hw.old.mode) × (specs.event_ok hw.old ≡ true) × (count ≤ 64) }
@@ -2677,6 +2804,9 @@ pub fn vm_cpuid(hw: &mut Hw, regs: &mut GuestRegs, config: &Config, vm: u64, k: 
     let leaf = regs.rax % 0x1_0000_0000;
     let subleaf = regs.rcx % 0x1_0000_0000;
     let status = exit_vm_cpuid(hw, regs, config, k, count);
+    if status == 0 && get(hw, vm, VM_CLOUD) == START_UEFI {
+        platform(hw, regs, leaf);
+    }
     if status == 0 && leaf == 0x4000_0002 {
         identity(hw, regs, vm, subleaf);
     }
@@ -2919,16 +3049,16 @@ fn poke(hw: &mut Hw, layout: &Layout, base: u64, size: u64, to: u64, value: u64,
     }
 }
 
-/// A field of Linux's file, of `count` bytes.
-fn peek(hw: &Hw, from: u64, count: u64) -> u64
-    requires { (from < 65536) × (count ≤ 4) }
+/// A field of Linux's file, or the firmware's, of `count` bytes.
+fn peek(hw: &Hw, file: u64, from: u64, count: u64) -> u64
+    requires { (from < 65536) × (count ≤ 4) × (file < 4) }
     ensures { result < 2 ^ 32 }
 {
     let mut value: u64 = 0;
     let mut i = count;
     while i > 0 {
         i -= 1;
-        value = value % 0x100_0000 * 0x100 + hw_file_byte(hw, 0, from + i) as u64;
+        value = value % 0x100_0000 * 0x100 + hw_file_byte(hw, file, from + i) as u64;
     }
     value
 }
@@ -3003,21 +3133,23 @@ fn load_linux(hw: &mut Hw, layout: &Layout, base: u64, size: u64, vm: u64, count
 {
     hw_vm_zero(hw, layout, base, size);
     // "HdrS", and a version of the protocol that has all that is used here.
-    if peek(hw, 0x202, 4) != 0x5372_6448 || peek(hw, 0x206, 2) < 0x20c {
+    let uefi = get(hw, vm, VM_CLOUD) == START_UEFI;
+    let file: u64 = if uefi { 3 } else { 0 };
+    if peek(hw, file, 0x202, 4) != 0x5372_6448 || peek(hw, file, 0x206, 2) < 0x20c {
         return WHY_BAD_LINUX;
     }
-    let linux = hw_file_size(hw, 0);
+    let linux = hw_file_size(hw, file);
     // The cloud image's own initial file system finds its root by the label, and waits for it if it is not there. With any
     // other disk, one of zeros too, the small Ubuntu starts, and looks by itself what the disk has (guest/root).
-    let disk = disk_sectors(hw, vm % 64) != 0 && get(hw, vm, VM_CLOUD) != 0 && hw_file_size(hw, 2) != 0;
+    let disk = disk_sectors(hw, vm % 64) != 0 && get(hw, vm, VM_CLOUD) == START_CLOUD && hw_file_size(hw, 2) != 0;
     let system: u64 = if disk { 2 } else { 1 };
-    let initrd = hw_file_size(hw, system);
-    let mut sectors = peek(hw, 0x1f1, 1) % 0x100;
+    let initrd = if uefi { 0 } else { hw_file_size(hw, system) };
+    let mut sectors = peek(hw, file, 0x1f1, 1) % 0x100;
     if sectors == 0 {
         sectors = 4;
     }
     let setup = (sectors + 1) * 512;
-    let needs = peek(hw, 0x260, 4);
+    let needs = peek(hw, file, 0x260, 4);
     // Linux below, up to 32 MiB past what it needs where it goes by itself, and the file system at
     // the top, below 2 GiB.
     let top: u64 = if size < 0x7fe0_0000 { size - DEVICES } else { 0x7fe0_0000 };
@@ -3028,11 +3160,11 @@ fn load_linux(hw: &mut Hw, layout: &Layout, base: u64, size: u64, vm: u64, count
     if initrd_at < 0x300_0000 + needs || linux - setup > initrd_at - 0x300_0000 {
         return WHY_NO_ROOM;
     }
-    hw_vm_file(hw, layout, base, size, KERNEL, 0, setup, linux - setup);
+    hw_vm_file(hw, layout, base, size, KERNEL, file, setup, linux - setup);
     hw_vm_file(hw, layout, base, size, initrd_at, system, 0, initrd);
     // The boot parameters: Linux's own header, then what the loader says.
-    let header = 0x202 + peek(hw, 0x201, 1) % 0x100 - 0x1f1;
-    hw_vm_file(hw, layout, base, size, BOOT_PARAMS + 0x1f1, 0, 0x1f1, header);
+    let header = 0x202 + peek(hw, file, 0x201, 1) % 0x100 - 0x1f1;
+    hw_vm_file(hw, layout, base, size, BOOT_PARAMS + 0x1f1, file, 0x1f1, header);
     poke(hw, layout, base, size, BOOT_PARAMS + 0x210, 0xff, 1);
     poke(hw, layout, base, size, BOOT_PARAMS + 0x218, initrd_at, 4);
     poke(hw, layout, base, size, BOOT_PARAMS + 0x21c, initrd, 4);
@@ -5144,7 +5276,7 @@ fn place(hw: &mut Hw, vm: u64, k: u64, count: u64) -> bool
 /// Starts a machine with `count` virtual processors, which are given to the processors but this
 /// one, as evenly as can be, so that some may have several. `cloud` says whether its disk, if it has one, has
 /// Ubuntu's cloud image.
-pub fn start(hw: &mut Hw, layout: &Layout, vm: u64, base: u64, size: u64, count: u64, cloud: bool) -> u64
+pub fn start(hw: &mut Hw, layout: &Layout, vm: u64, base: u64, size: u64, count: u64, what: u64) -> u64
     requires {
         (vm < 64) × specs.Shells hw.old × specs.Quiet hw.old.share vm × specs.Alone hw.old.share vm base size
           × specs.Unmoved hw.old.share vm base size × specs.LayoutFits (specs.layout_of layout.now)
@@ -5193,10 +5325,19 @@ pub fn start(hw: &mut Hw, layout: &Layout, vm: u64, base: u64, size: u64, count:
     put(hw, vm, NET + CONFIG_VECTOR, 0xffff);
     put(hw, vm, NET + VECTOR, 0xffff);
     put(hw, vm, SENT + VECTOR, 0xffff);
+    word = CD + FEATURES;
+    while word < CD_SECTORS {
+        put(hw, vm, word, 0);
+        word += 1;
+    }
+    put(hw, vm, CD + BAR, 0xc180);
+    put(hw, vm, CD + TABLE, devices_at(size) + 0x2000);
+    put(hw, vm, CD + CONFIG_VECTOR, 0xffff);
+    put(hw, vm, CD + VECTOR, 0xffff);
     let typed = hw_ring_count(hw, input(vm));
     put(hw, vm, VM_READ, typed);
     forget(hw, vm);
-    put(hw, vm, VM_CLOUD, if cloud { 1 } else { 0 });
+    put(hw, vm, VM_CLOUD, what);
     next_epoch(hw, vm);
     put(hw, vm, VM_STATE, RUNS);
     // The first one last, as it starts the others.
@@ -5656,6 +5797,7 @@ pub fn cut(hw: &mut Hw, turns: &mut Turns, slots: &Slots, vm: u64, generation: u
     settle_ring(hw, turns, vm, DISK);
     settle_ring(hw, turns, vm, NET);
     settle_ring(hw, turns, vm, SENT);
+    settle_ring(hw, turns, vm, CD);
     let time = clock_at(hw_tsc(hw), hw_word_get(hw, owner_at(vm, OWNER_CLOCK)));
     hw_word_put(hw, owner_at(vm, OWNER_CUT), time);
     hw_word_put(hw, owner_at(vm, OWNER_CUT_OF), generation);

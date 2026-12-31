@@ -1218,10 +1218,13 @@ load_from:
     mov $16, %esi
     jz 5f
     lea name_initrd_disk(%rip), %rdx            /* the third is after the clock */
-    cmpb $0, third(%rip)
-    jne 4f
-    movb $1, third(%rip)
+    incb third(%rip)
     mov $64, %esi
+    cmpb $2, third(%rip)
+    jb 5f
+    ja 4f
+    lea name_uefi(%rip), %rdx                   /* and the fourth at the end (rv_uefi) */
+    mov $2352, %esi
 5:
     movabs $IMAGE_RV_FILES, %rax                /* without Linux, no initial file system */
     cmpq $0, 8(%rax)
@@ -2515,6 +2518,8 @@ text_files:
     .balign 2
 name_kernel:
     .string16 "\\EFI\\ratvisor\\vmlinuz"
+name_uefi:
+    .string16 "\\EFI\\ratvisor\\uefi"
 name_initrd_disk:
     .string16 "\\EFI\\ratvisor\\initrd-disk"
 name_initrd:

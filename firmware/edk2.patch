@@ -1,0 +1,175 @@
+diff --git a/OvmfPkg/VirtioBlkDxe/VirtioBlk.c b/OvmfPkg/VirtioBlkDxe/VirtioBlk.c
+index f881cde..580dc27 100644
+--- a/OvmfPkg/VirtioBlkDxe/VirtioBlk.c
++++ b/OvmfPkg/VirtioBlkDxe/VirtioBlk.c
+@@ -232,7 +232,7 @@ VerifyReadWriteRequest (
+ STATIC
+ EFI_STATUS
+ EFIAPI
+-SynchronousRequest (
++OneRequest (
+   IN              VBLK_DEV  *Dev,
+   IN              EFI_LBA   Lba,
+   IN              UINTN     BufferSize,
+@@ -467,6 +467,35 @@ FreeBlkRequest:
+   return Status;
+ }
+ 
++/* ratvisor takes at most 128 KiB with one request, and says so as Linux's driver looks for it. This one asks for no more than that at a time. */
++STATIC
++EFI_STATUS
++SynchronousRequest (
++  IN              VBLK_DEV  *Dev,
++  IN              EFI_LBA   Lba,
++  IN              UINTN     BufferSize,
++  IN OUT volatile VOID      *Buffer,
++  IN              BOOLEAN   RequestIsWrite
++  )
++{
++  EFI_STATUS  Status;
++  UINTN       Part;
++
++  do {
++    Part   = MIN (BufferSize, SIZE_128KB);
++    Status = OneRequest (Dev, Lba, Part, Buffer, RequestIsWrite);
++    if (EFI_ERROR (Status)) {
++      return Status;
++    }
++
++    Lba        += Part / Dev->BlockIoMedia.BlockSize;
++    Buffer      = (volatile UINT8 *)Buffer + Part;
++    BufferSize -= Part;
++  } while (BufferSize != 0);
++
++  return EFI_SUCCESS;
++}
++
+ /**
+ 
+   ReadBlocks() operation for virtio-blk.
+diff --git a/UefiPayloadPkg/UefiPayloadPkg.dsc b/UefiPayloadPkg/UefiPayloadPkg.dsc
+index 76e4e58..b1982c6 100644
+--- a/UefiPayloadPkg/UefiPayloadPkg.dsc
++++ b/UefiPayloadPkg/UefiPayloadPkg.dsc
+@@ -173,6 +173,7 @@
+ 
+ [BuildOptions]
+   *_*_*_CC_FLAGS                 = -D DISABLE_NEW_DEPRECATED_INTERFACES
++  GCC:*_*_*_CC_FLAGS             = -Wno-error
+ !if $(USE_CBMEM_FOR_CONSOLE) == FALSE
+   GCC:RELEASE_*_*_CC_FLAGS       = -DMDEPKG_NDEBUG
+   INTEL:RELEASE_*_*_CC_FLAGS     = /D MDEPKG_NDEBUG
+@@ -236,7 +237,7 @@
+   PciLib|MdePkg/Library/BasePciLibPciExpress/BasePciLibPciExpress.inf
+   PciExpressLib|MdePkg/Library/BasePciExpressLib/BasePciExpressLib.inf
+ !endif
+-  PciSegmentLib|MdePkg/Library/PciSegmentLibSegmentInfo/BasePciSegmentLibSegmentInfo.inf
++  PciSegmentLib|MdePkg/Library/BasePciSegmentLibPci/BasePciSegmentLibPci.inf
+   PciSegmentInfoLib|UefiPayloadPkg/Library/PciSegmentInfoLibAcpiBoardInfo/PciSegmentInfoLibAcpiBoardInfo.inf
+   PeCoffLib|MdePkg/Library/BasePeCoffLib/BasePeCoffLib.inf
+   PeCoffGetEntryPointLib|MdePkg/Library/BasePeCoffGetEntryPointLib/BasePeCoffGetEntryPointLib.inf
+@@ -288,7 +289,7 @@
+   BootLogoLib|MdeModulePkg/Library/BootLogoLib/BootLogoLib.inf
+   CustomizedDisplayLib|MdeModulePkg/Library/CustomizedDisplayLib/CustomizedDisplayLib.inf
+   FrameBufferBltLib|MdeModulePkg/Library/FrameBufferBltLib/FrameBufferBltLib.inf
+-  ResetSystemLib|UefiPayloadPkg/Library/ResetSystemLib/ResetSystemLib.inf
++  ResetSystemLib|RatvisorPkg/Library/ResetLib/ResetLib.inf
+ !if $(USE_CBMEM_FOR_CONSOLE) == TRUE
+   SerialPortLib|UefiPayloadPkg/Library/CbSerialPortLib/CbSerialPortLib.inf
+   PlatformHookLib|MdeModulePkg/Library/BasePlatformHookLibNull/BasePlatformHookLibNull.inf
+@@ -321,7 +322,7 @@
+   !if $(BOOTLOADER) == "COREBOOT"
+     BlParseLib|UefiPayloadPkg/Library/CbParseLib/CbParseLib.inf
+   !else
+-    BlParseLib|UefiPayloadPkg/Library/SblParseLib/SblParseLib.inf
++    BlParseLib|RatvisorPkg/Library/ParseLib/ParseLib.inf
+   !endif
+ !endif
+ 
+@@ -386,7 +387,10 @@
+ !if $(CPU_TIMER_LIB_ENABLE) == TRUE && $(UNIVERSAL_PAYLOAD) == TRUE
+   TimerLib|UefiCpuPkg/Library/CpuTimerLib/BaseCpuTimerLib.inf
+ !else
+-  TimerLib|UefiPayloadPkg/Library/AcpiTimerLib/AcpiTimerLib.inf
++  TimerLib|RatvisorPkg/Library/TimerLib/TimerLib.inf
++  RealTimeClockLib|RatvisorPkg/Library/ClockLib/ClockLib.inf
++  TimeBaseLib|EmbeddedPkg/Library/TimeBaseLib/TimeBaseLib.inf
++  VirtioLib|OvmfPkg/Library/VirtioLib/VirtioLib.inf
+ !endif
+   CpuExceptionHandlerLib|UefiCpuPkg/Library/CpuExceptionHandlerLib/DxeCpuExceptionHandlerLib.inf
+   CpuPageTableLib|UefiCpuPkg/Library/CpuPageTableLib/CpuPageTableLib.inf
+@@ -684,7 +688,7 @@
+   # The following parameters are set by Library/PlatformHookLib
+   #
+   gEfiMdeModulePkgTokenSpaceGuid.PcdSerialUseMmio|FALSE
+-  gEfiMdeModulePkgTokenSpaceGuid.PcdSerialRegisterBase|0x3F8
++  gEfiMdeModulePkgTokenSpaceGuid.PcdSerialRegisterBase|0xC000
+   gEfiMdeModulePkgTokenSpaceGuid.PcdSerialBaudRate|$(BAUD_RATE)
+   gEfiMdeModulePkgTokenSpaceGuid.PcdSerialRegisterStride|1
+ 
+@@ -801,8 +805,6 @@
+   gEfiMdeModulePkgTokenSpaceGuid.PcdPciDisableBusEnumeration|TRUE
+ 
+ [PcdsDynamicExDefault.IA32, PcdsDynamicExDefault.X64]
+-  gPcAtChipsetPkgTokenSpaceGuid.PcdRtcIndexRegister|$(RTC_INDEX_REGISTER)
+-  gPcAtChipsetPkgTokenSpaceGuid.PcdRtcTargetRegister|$(RTC_TARGET_REGISTER)
+ 
+   gEfiMdePkgTokenSpaceGuid.PcdUartDefaultBaudRate|$(UART_DEFAULT_BAUD_RATE)
+   gEfiMdePkgTokenSpaceGuid.PcdUartDefaultDataBits|$(UART_DEFAULT_DATA_BITS)
+@@ -954,7 +956,6 @@
+ !if $(DISABLE_RESET_SYSTEM) == FALSE
+   MdeModulePkg/Universal/ResetSystemRuntimeDxe/ResetSystemRuntimeDxe.inf
+ !endif
+-  PcAtChipsetPkg/PcatRealTimeClockRuntimeDxe/PcatRealTimeClockRuntimeDxe.inf
+ !if $(EMU_VARIABLE_ENABLE) == TRUE
+   MdeModulePkg/Universal/Variable/RuntimeDxe/VariableRuntimeDxe.inf
+ !endif
+@@ -1139,9 +1140,13 @@
+ 
+ [Components.X64]
+   UefiCpuPkg/CpuDxe/CpuDxe.inf
++  EmbeddedPkg/RealTimeClockRuntimeDxe/RealTimeClockRuntimeDxe.inf
++  OvmfPkg/VirtioPciDeviceDxe/VirtioPciDeviceDxe.inf
++  OvmfPkg/VirtioBlkDxe/VirtioBlk.inf
+ 
+ !if $(TIMER_SUPPORT) == "HPET"
+-  PcAtChipsetPkg/HpetTimerDxe/HpetTimerDxe.inf
++  RatvisorPkg/TimerDxe/TimerDxe.inf
++  RatvisorPkg/ConsoleDxe/ConsoleDxe.inf
+ !elseif $(TIMER_SUPPORT) == "LAPIC"
+   OvmfPkg/LocalApicTimerDxe/LocalApicTimerDxe.inf {
+     <LibraryClasses>
+diff --git a/UefiPayloadPkg/UefiPayloadPkg.fdf b/UefiPayloadPkg/UefiPayloadPkg.fdf
+index 06ca207..b2e8143 100644
+--- a/UefiPayloadPkg/UefiPayloadPkg.fdf
++++ b/UefiPayloadPkg/UefiPayloadPkg.fdf
+@@ -10,7 +10,7 @@
+ ##
+ 
+ [Defines]
+-DEFINE FD_BASE       = 0x00800000
++DEFINE FD_BASE       = 0x01000000
+ DEFINE FD_BLOCK_SIZE = 0x00001000
+ 
+ !if $(TARGET) == "NOOPT"
+@@ -157,7 +157,9 @@ INF MdeModulePkg/Universal/StatusCodeHandler/RuntimeDxe/StatusCodeHandlerRuntime
+ !if "X64" IN "$(ARCH)"
+   INF UefiCpuPkg/CpuDxe/CpuDxe.inf
+   INF MdeModulePkg/Universal/Metronome/Metronome.inf
+-  INF PcAtChipsetPkg/PcatRealTimeClockRuntimeDxe/PcatRealTimeClockRuntimeDxe.inf
++  INF EmbeddedPkg/RealTimeClockRuntimeDxe/RealTimeClockRuntimeDxe.inf
++  INF OvmfPkg/VirtioPciDeviceDxe/VirtioPciDeviceDxe.inf
++  INF OvmfPkg/VirtioBlkDxe/VirtioBlk.inf
+ 
+   !if $(CRYPTO_PROTOCOL_SUPPORT) == TRUE
+     !if $(CRYPTO_DRIVER_EXTERNAL_SUPPORT) == FALSE
+@@ -166,7 +168,8 @@ INF MdeModulePkg/Universal/StatusCodeHandler/RuntimeDxe/StatusCodeHandlerRuntime
+   !endif
+ 
+   !if $(TIMER_SUPPORT) == "HPET"
+-    INF PcAtChipsetPkg/HpetTimerDxe/HpetTimerDxe.inf
++    INF RatvisorPkg/TimerDxe/TimerDxe.inf
++    INF RatvisorPkg/ConsoleDxe/ConsoleDxe.inf
+   !elseif $(TIMER_SUPPORT) == "LAPIC"
+     INF OvmfPkg/LocalApicTimerDxe/LocalApicTimerDxe.inf
+   !endif

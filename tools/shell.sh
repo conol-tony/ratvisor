@@ -26,6 +26,8 @@ for f in vmlinuz initrd initrd-disk; do
   [ -f "$files/$f" ] || { echo "shell.sh: no $files/$f; run tools/fetch-guest.sh" >&2; exit 2; }
   cp "$files/$f" "$run/esp/EFI/ratvisor/$f"
 done
+# The UEFI firmware of machines (tools/make-firmware.sh), which only those with a CD drive or a system of their own need.
+if [ -f "$files/uefi" ]; then cp "$files/uefi" "$run/esp/EFI/ratvisor/uefi"; fi
 if "$here/guest-old.sh" "$files/initrd"; then
   echo "shell.sh: $files/initrd is older than guest/; run tools/fetch-guest.sh" >&2; exit 2
 fi

@@ -71,6 +71,8 @@ for f in vmlinuz initrd initrd-disk; do
   if [ -f "$here/../images/shell/$f" ]; then cp "$here/../images/shell/$f" "$e/ratvisor/$f"; else
     echo "usb-image.sh: no images/shell/$f (tools/fetch-guest.sh): the shell cannot start machines" >&2; fi
 done
+if [ -f "$here/../images/shell/uefi" ]; then cp "$here/../images/shell/uefi" "$e/ratvisor/uefi"; else
+  echo "usb-image.sh: no images/shell/uefi (tools/make-firmware.sh): no machine can start from an ISO image" >&2; fi
 if ((${#microcode[@]})); then cat "${microcode[@]}" > "$e/ratvisor/microcode.bin"; fi
 mv "$e/ubuntu/grub.cfg" "$e/ubuntu/grub.cfg.ubuntu"
 cat > "$e/ubuntu/grub.cfg" <<EOF
