@@ -3473,7 +3473,7 @@ rv_vm ¦ kind-others-never ¦     let mut fewest: u64 = 2 * SLOTS; ¦     let mu
 ~rv_vm ¦ kind-not-asked ¦     while tries < 512 && best < 512 && hw_word_get(hw, CPU_KIND + best) == 0 ¦     while tries < 0 && best < 512 && hw_word_get(hw, CPU_KIND + best) == 0
 # Outside the proofs: what a processor says of itself is in no contract. Each core's own row of the hardware feedback table is in the profile, so that two P cores count as two kinds
 # (compiled: `words that another P core offers otherwise`).
-~rv_vm ¦ kind-feedback-row ¦             id[3] = id[3] % 0x1_0000; ¦             id[3] = id[3] % 0x1_0000_0000;
+~rv_vm ¦ kind-feedback-row ¦             id[3] = id[3] % 0x1_0000; ¦             id[3] = id[3] % 0x1000_0000;
 # Outside the proofs: shared words. The shell's processor does not say of what kind it is, so all others count as of another one (vm-clone.py --part private).
 ~ratvisor ¦ kind-shell-untold ¦         tell_kind(hw, &config, hw_index(hw) % 512); ¦         let _ = hw_index(hw);
 # Of more than 256 processors, the others are not looked at.
