@@ -1477,7 +1477,7 @@ fn cloud_image(hw: &mut Hw, disks: &mut Disks, vol: u64) -> u64
     requires { specs.Orderly disks.old }
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
     ensures bare { disks.new.bare ≡ disks.old.bare }
-    ensures probed { result < 2 → specs.Probed disks.old.volumes disks.new.volumes vol }
+    ensures probed { result ≢ 2 → result ≢ 3 → specs.Probed disks.old.volumes disks.new.volumes vol }
     ensures same_vol { disks.new.volumes.usable ≡ true → (specs.disk_of disks.new.volumes).now ≡ (specs.disk_of disks.old.volumes).now }
     ensures unchanged_or_failed { specs.UnchangedOrFailed disks.old.volumes disks.new.volumes }
     ensures failed_mono { (specs.disk_of disks.old.volumes).failed ≤ (specs.disk_of disks.new.volumes).failed }
@@ -3305,10 +3305,7 @@ pub const CMD_NET_GATEWAY: usize = 45;
 pub const CMD_NET_UNGATEWAY: usize = 46;
 pub const CMD_NET_UPLINK: usize = 47;
 pub const CMD_NET_UNUPLINK: usize = 48;
-/// These two are for a drive with an inventory, as the volumes' names are there, but no inventory has what is in a CD drive.
-pub const CMD_STOR_INSERT: usize = 49;
-pub const CMD_STOR_EJECT: usize = 50;
-pub const CMD_COUNT: usize = 50;
+pub const CMD_COUNT: usize = 48;
 
 /// Column where help descriptions begin.
 const HELP_COL: usize = 34;
@@ -3332,7 +3329,7 @@ pub fn cmd_group(id: usize) -> usize
 {
     if id == CMD_HELP { GRP_HELP }
     else if id >= CMD_VM_LIST && id <= CMD_VM_CLONE || id >= CMD_VM_SUSPEND && id <= CMD_VM_CANCEL { GRP_VM }
-    else if id >= CMD_STOR_LIST && id <= CMD_STOR_FORMAT || id >= CMD_STOR_UPGRADE && id <= CMD_STOR_RECOVER || id == CMD_STOR_INSERT || id == CMD_STOR_EJECT { GRP_STOR }
+    else if id >= CMD_STOR_LIST && id <= CMD_STOR_FORMAT || id >= CMD_STOR_UPGRADE && id <= CMD_STOR_RECOVER { GRP_STOR }
     else if id >= CMD_NET_STATUS && id <= CMD_NET_UNFORWARD || id >= CMD_NET_SWITCHES && id <= CMD_NET_UNUPLINK { GRP_NET }
     else if id >= CMD_SYSTEM_USB && id <= CMD_SYSTEM_REPORT { GRP_SYSTEM }
     else { GRP_NONE }
@@ -3355,8 +3352,6 @@ pub fn cmd_verb(id: usize) -> &'static [u8]
     else if id == CMD_STOR_WRITE { b"write" }
     else if id == CMD_STOR_ATTACH { b"attach" }
     else if id == CMD_STOR_DETACH { b"detach" }
-    else if id == CMD_STOR_INSERT { b"insert" }
-    else if id == CMD_STOR_EJECT { b"eject" }
     else if id == CMD_STOR_FORMAT { b"format" }
     else if id == CMD_NET_STATUS { b"status" }
     else if id == CMD_NET_FORWARD { b"forward" }
@@ -3404,10 +3399,9 @@ pub fn cmd_min_args(id: usize) -> usize
     else if id == CMD_VM_DELETE || id == CMD_VM_START || id == CMD_VM_CONSOLE || id == CMD_VM_STOP
         || id == CMD_STOR_DELETE || id == CMD_STOR_INFO || id == CMD_STOR_DETACH || id == CMD_NET_UNFORWARD
         || id == CMD_VM_SUSPEND || id == CMD_STOR_IMAGE || id == CMD_STOR_DISCARD || id == CMD_NET_SWITCH
-        || id == CMD_NET_UNSWITCH || id == CMD_NET_UNPLUG || id == CMD_NET_PRIVATE || id == CMD_STOR_EJECT { 1 }
+        || id == CMD_NET_UNSWITCH || id == CMD_NET_UNPLUG || id == CMD_NET_PRIVATE { 1 }
     else if id == CMD_VM_CLONE || id == CMD_STOR_CREATE || id == CMD_STOR_CLONE || id == CMD_STOR_READ
-        || id == CMD_STOR_ATTACH || id == CMD_VM_RESTORE || id == CMD_NET_PLUG || id == CMD_NET_UNGATEWAY
-        || id == CMD_STOR_INSERT { 2 }
+        || id == CMD_STOR_ATTACH || id == CMD_VM_RESTORE || id == CMD_NET_PLUG || id == CMD_NET_UNGATEWAY { 2 }
     else if id == CMD_NET_GATEWAY { 4 }
     else { 97 }
 }
@@ -3417,18 +3411,18 @@ pub fn cmd_max_args(id: usize) -> usize
     ensures { result ≡ specs.cmd_max_of id }
 {
     if id == CMD_HELP || id == CMD_VM_DELETE || id == CMD_VM_START || id == CMD_VM_CONSOLE || id == CMD_VM_STOP
-        || id == CMD_STOR_DELETE || id == CMD_STOR_INFO || id == CMD_STOR_DETACH || id == CMD_STOR_FORMAT
+        || id == CMD_STOR_DELETE || id == CMD_STOR_INFO || id == CMD_STOR_FORMAT
         || id == CMD_NET_UNFORWARD || id == CMD_VM_RESUME || id == CMD_STOR_IMAGE || id == CMD_STOR_DISCARD
-        || id == CMD_NET_SWITCH || id == CMD_NET_UNSWITCH || id == CMD_NET_UNPLUG || id == CMD_NET_PRIVATE || id == CMD_STOR_EJECT { 1 }
+        || id == CMD_NET_SWITCH || id == CMD_NET_UNSWITCH || id == CMD_NET_UNPLUG || id == CMD_NET_PRIVATE { 1 }
     else if id == CMD_VM_LIST || id == CMD_STOR_LIST || id == CMD_NET_STATUS || id == CMD_NET_LIST
         || id == CMD_SYSTEM_USB || id == CMD_SYSTEM_BOOT || id == CMD_SYSTEM_REBOOT || id == CMD_SYSTEM_REPORT
         || id == CMD_VM_JOB || id == CMD_VM_CANCEL || id == CMD_STOR_UPGRADE || id == CMD_STOR_IMAGES
         || id == CMD_STOR_RECOVER || id == CMD_NET_SWITCHES || id == CMD_NET_PORTS || id == CMD_NET_UNUPLINK { 0 }
     else if id == CMD_VM_CREATE || id == CMD_NET_GATEWAY { 4 }
-    else if id == CMD_VM_CLONE || id == CMD_NET_FORWARD || id == CMD_VM_RESTORE || id == CMD_NET_PLUG
+    else if id == CMD_VM_CLONE || id == CMD_STOR_ATTACH || id == CMD_NET_FORWARD || id == CMD_VM_RESTORE || id == CMD_NET_PLUG
         || id == CMD_NET_TRUNK || id == CMD_NET_UPLINK { 3 }
-    else if id == CMD_STOR_CREATE || id == CMD_STOR_CLONE || id == CMD_STOR_READ || id == CMD_STOR_ATTACH
-        || id == CMD_VM_SUSPEND || id == CMD_NET_UNGATEWAY || id == CMD_STOR_INSERT { 2 }
+    else if id == CMD_STOR_CREATE || id == CMD_STOR_CLONE || id == CMD_STOR_READ || id == CMD_STOR_DETACH
+        || id == CMD_VM_SUSPEND || id == CMD_NET_UNGATEWAY { 2 }
     else if id == CMD_STOR_WRITE { 96 }
     else { 0 }
 }
@@ -3441,14 +3435,15 @@ pub fn cmd_args(id: usize) -> &'static [u8]
     if id == CMD_HELP { b"[GROUP]" }
     else if id == CMD_VM_CREATE { b"NAME MIB VCPUS" }
     else if id == CMD_VM_DELETE || id == CMD_VM_START || id == CMD_VM_CONSOLE || id == CMD_VM_STOP
-        || id == CMD_STOR_DETACH || id == CMD_NET_UNPLUG || id == CMD_NET_PRIVATE || id == CMD_STOR_EJECT { b"VM" }
+        || id == CMD_NET_UNPLUG || id == CMD_NET_PRIVATE { b"VM" }
     else if id == CMD_VM_CLONE { b"VM NEW" }
     else if id == CMD_STOR_CREATE { b"NAME MIB" }
     else if id == CMD_STOR_CLONE { b"VOL NEW" }
     else if id == CMD_STOR_DELETE || id == CMD_STOR_INFO { b"VOL" }
     else if id == CMD_STOR_READ { b"VOL SECTOR" }
     else if id == CMD_STOR_WRITE { b"VOL SECTOR TEXT" }
-    else if id == CMD_STOR_ATTACH || id == CMD_STOR_INSERT { b"VOL VM" }
+    else if id == CMD_STOR_ATTACH { b"VOL VM [cd]" }
+    else if id == CMD_STOR_DETACH { b"VM [cd]" }
     else if id == CMD_NET_FORWARD { b"PORT VM VMPORT" }
     else if id == CMD_NET_UNFORWARD { b"PORT" }
     else if id == CMD_VM_SUSPEND { b"VM [IMAGE]" }
@@ -3501,9 +3496,9 @@ pub fn cmd_arg_kind(id: usize, k: usize) -> usize
 {
     if k == 0 && (id == CMD_VM_DELETE || id == CMD_VM_START || id == CMD_VM_CONSOLE || id == CMD_VM_STOP || id == CMD_VM_CLONE
         || id == CMD_STOR_DETACH || id == CMD_VM_SUSPEND || id == CMD_VM_RESUME || id == CMD_NET_PLUG
-        || id == CMD_NET_TRUNK || id == CMD_NET_UNPLUG || id == CMD_NET_PRIVATE || id == CMD_STOR_EJECT) {
+        || id == CMD_NET_TRUNK || id == CMD_NET_UNPLUG || id == CMD_NET_PRIVATE) {
         ARG_VM
-    } else if k == 1 && (id == CMD_STOR_ATTACH || id == CMD_NET_FORWARD || id == CMD_STOR_INSERT) {
+    } else if k == 1 && (id == CMD_STOR_ATTACH || id == CMD_NET_FORWARD) {
         ARG_VM
     } else if k == 0 && id == CMD_STOR_FORMAT {
         ARG_ANYWAY
@@ -3541,8 +3536,6 @@ pub fn cmd_desc(id: usize) -> &'static [u8]
     else if id == CMD_STOR_WRITE { b"writes the text there, and zeros up to 512 bytes" }
     else if id == CMD_STOR_ATTACH { b"is the disk of that stopped machine from now on" }
     else if id == CMD_STOR_DETACH { b"the machine has no volume any more; the volume stays" }
-    else if id == CMD_STOR_INSERT { b"is in that stopped machine's CD drive, as an ISO image is" }
-    else if id == CMD_STOR_EJECT { b"the stopped machine has no CD drive any more" }
     else if id == CMD_STOR_FORMAT { b"makes the partition ready, if its start is all zeros" }
     else if id == CMD_NET_STATUS { b"the network card, and how it does" }
     else if id == CMD_NET_LIST { b"the forwarded ports, and the address outside" }
@@ -3900,6 +3893,10 @@ fn volume_command(hw: &mut Hw, vms: &Vms, disks: &mut Disks, info: &mut Info, by
     }
     if argc < cmd_min_args(cmd) || argc > cmd_max_args(cmd) {
         show_usage(hw, cmd);
+        return NOT_SO;
+    }
+    if has_cd_word(cmd, argc) {
+        put_text(hw, b"not done: a CD drive needs an area with an inventory (stor format, or stor upgrade)\r\n");
         return NOT_SO;
     }
     if cmd >= CMD_STOR_UPGRADE || cmd == CMD_STOR_FORMAT {
@@ -8999,7 +8996,7 @@ fn drive_command(shell: &Shell, disks: &Disks) -> usize
     if !needs_drive(cmd) || argc < cmd_min_args(cmd) || argc > cmd_max_args(cmd) {
         return 0;
     }
-    if !has && cmd != CMD_STOR_FORMAT && cmd != CMD_STOR_UPGRADE && cmd != CMD_STOR_RECOVER && (cmd < CMD_NET_SWITCH || cmd >= CMD_STOR_INSERT) {
+    if !has && cmd != CMD_STOR_FORMAT && cmd != CMD_STOR_UPGRADE && cmd != CMD_STOR_RECOVER && cmd < CMD_NET_SWITCH {
         return 0;
     }
     cmd
@@ -9975,8 +9972,16 @@ fn deletes_sealed(hw: &Hw, disks: &mut Disks, bytes: &[u8; 96], len: usize, cmd:
     sealed_by(&disks.volumes.work.graph, its)
 }
 
+/// Whether a command of `argc` words after its own is one about a CD drive.
+fn has_cd_word(cmd: usize, argc: usize) -> bool
+    ensures { result ≡ false → (cmd ≡ 16 → argc ≤ 2) × (cmd ≡ 17 → argc ≤ 1) }
+{
+    cmd == CMD_STOR_ATTACH && argc > 2 || cmd == CMD_STOR_DETACH && argc > 1
+}
+
 /// Which machine has volume `vol` in its CD drive, or 64 for none.
 fn cd_with(disks: &Disks, vol: u64) -> u64
+    requires { vol < 128 }
     ensures { result ≤ 64 }
 {
     let mut vm: u64 = 0;
@@ -9989,15 +9994,37 @@ fn cd_with(disks: &Disks, vol: u64) -> u64
     64
 }
 
-/// Puts a volume in a stopped machine's CD drive, or takes the drive away.
+/// Whether `stor attach` or `stor detach` has a word more than the machine's disk needs: then it is about its CD drive.
+fn about_cd(bytes: &[u8; 96], len: usize, cmd: usize) -> bool
+    requires { len ≤ 96 }
+{
+    let end = word_end(bytes, len, word_start(bytes, len, 0));
+    let end1 = word_end(bytes, len, word_start(bytes, len, end));
+    let end2 = word_end(bytes, len, word_start(bytes, len, end1));
+    let start3 = word_start(bytes, len, end2);
+    let start4 = word_start(bytes, len, word_end(bytes, len, start3));
+    cmd == CMD_STOR_ATTACH && start4 < len || cmd == CMD_STOR_DETACH && start3 < len
+}
+
+/// Puts a volume in a stopped machine's CD drive (`stor attach VOL VM cd`), or takes the drive away (`stor detach VM cd`). No inventory has that, so
+/// it is over when ratvisor ends.
 fn change_cd(hw: &mut Hw, vms: &Vms, disks: &mut Disks, bytes: &[u8; 96], len: usize, cmd: usize) -> u64
+    requires { specs.Orderly disks.old × (disks.old.volumes.mounted ≡ true) × (len ≤ 96) }
+    ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
 {
     let end = word_end(bytes, len, word_start(bytes, len, 0));
     let end1 = word_end(bytes, len, word_start(bytes, len, end));
     let start2 = word_start(bytes, len, end1);
     let end2 = word_end(bytes, len, start2);
     let start3 = word_start(bytes, len, end2);
-    let vm = if cmd == CMD_STOR_INSERT { resolve_vm(vms, bytes, start3, word_end(bytes, len, start3)) } else { resolve_vm(vms, bytes, start2, end2) };
+    let end3 = word_end(bytes, len, start3);
+    let start4 = word_start(bytes, len, end3);
+    let good = if cmd == CMD_STOR_ATTACH { is_word(bytes, start4, word_end(bytes, len, start4), b"cd") } else { is_word(bytes, start3, end3, b"cd") };
+    if !good {
+        show_usage(hw, cmd);
+        return NOT_SO;
+    }
+    let vm = if cmd == CMD_STOR_ATTACH { resolve_vm(vms, bytes, start3, end3) } else { resolve_vm(vms, bytes, start2, end2) };
     if vm >= 64 {
         tell_bad_vm(hw, vm);
         return NOT_SO;
@@ -10006,14 +10033,14 @@ fn change_cd(hw: &mut Hw, vms: &Vms, disks: &mut Disks, bytes: &[u8; 96], len: u
         tell_not_stopped(hw);
         return NOT_SO;
     }
-    if cmd == CMD_STOR_EJECT {
+    if cmd == CMD_STOR_DETACH {
         if disks.cd[vm as usize] == 0 {
             put_text(hw, b"it has no CD drive\r\n");
             return NOT_SO;
         }
         disks.cd[vm as usize] = 0;
         set_cd(hw, vm, 0);
-        put_text(hw, b"ejected\r\n");
+        put_text(hw, b"detached\r\n");
         return DONE;
     }
     let vol = kept_vol(hw, disks, bytes, start2, end2);
@@ -10021,19 +10048,19 @@ fn change_cd(hw: &mut Hw, vms: &Vms, disks: &mut Disks, bytes: &[u8; 96], len: u
         return tell_bad_vol(hw, vol);
     }
     if whose(&disks.of, vol) < 64 || is_sealed(disks, vol) {
-        put_text(hw, b"not inserted: it is a machine's disk\r\n");
+        put_text(hw, b"not attached: it is a machine's disk\r\n");
         return NOT_SO;
     }
     look_in(disks);
     let sectors = size_of(&mut disks.volumes, hw, &mut disks.slots, vol);
     look_away(disks);
     if sectors == NO_VOLUME || sectors == 0 {
-        put_text(hw, b"not inserted: there is no such volume, or it has no sectors\r\n");
+        put_text(hw, b"not attached: there is no such volume, or it has no sectors\r\n");
         return NOT_SO;
     }
     disks.cd[vm as usize] = vol + 1;
     set_cd(hw, vm, sectors);
-    put_text(hw, b"inserted\r\n");
+    put_text(hw, b"attached: its next start is by the UEFI firmware, from its disk if that has a system, or else from this\r\n");
     DONE
 }
 
@@ -10041,6 +10068,8 @@ fn change_cd(hw: &mut Hw, vms: &Vms, disks: &mut Disks, bytes: &[u8; 96], len: u
 /// it is there, and a machine with one is not deleted. Nor is one on the firmware, or with a CD drive, forked or suspended: what is kept of a
 /// machine does not say that yet.
 fn held_by_cd(hw: &mut Hw, vms: &Vms, disks: &mut Disks, bytes: &[u8; 96], len: usize, cmd: usize) -> bool
+    requires { specs.Orderly disks.old × (disks.old.volumes.mounted ≡ true) × (len ≤ 96) }
+    ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
 {
     let end = word_end(bytes, len, word_start(bytes, len, 0));
     let end1 = word_end(bytes, len, word_start(bytes, len, end));
@@ -10049,14 +10078,14 @@ fn held_by_cd(hw: &mut Hw, vms: &Vms, disks: &mut Disks, bytes: &[u8; 96], len: 
     if cmd == CMD_STOR_DELETE || cmd == CMD_STOR_WRITE || cmd == CMD_STOR_ATTACH {
         let vol = kept_vol(hw, disks, bytes, start2, end2);
         if vol < VOLUMES && cd_with(disks, vol) < 64 {
-            put_text(hw, b"not done: it is in a machine's CD drive, stor eject first\r\n");
+            put_text(hw, b"not done: it is in a machine's CD drive, stor detach it with cd first\r\n");
             return true;
         }
     }
     if cmd == CMD_VM_DELETE || cmd == CMD_VM_CLONE || cmd == CMD_VM_SUSPEND {
         let vm = resolve_vm(vms, bytes, start2, end2);
         if vm < 64 && cmd == CMD_VM_DELETE && disks.cd[vm as usize] != 0 {
-            put_text(hw, b"not done: it has a CD drive, stor eject first\r\n");
+            put_text(hw, b"not done: it has a CD drive, stor detach it with cd first\r\n");
             return true;
         }
         if vm < 64 && cmd != CMD_VM_DELETE && vms.state[vm as usize] == RUNNING && (disks.cd[vm as usize] != 0 || on_firmware(hw, vm)) {
@@ -10101,7 +10130,7 @@ fn obey_drive(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks
     }
 {
     let len = shell.typed.len;
-    if cmd >= CMD_NET_SWITCH && cmd < CMD_STOR_INSERT && !unavailable(disks) {
+    if cmd >= CMD_NET_SWITCH && !unavailable(disks) {
         obey_net(hw, layout, shell, disks, fours, sixes, cmd);
         return;
     }
@@ -10161,12 +10190,18 @@ fn obey_drive(hw: &mut Hw, layout: &Layout, shell: &mut Shell, disks: &mut Disks
         look_away(disks);
         return;
     }
-    if cmd == CMD_STOR_INSERT || cmd == CMD_STOR_EJECT {
+    if about_cd(&shell.typed.bytes, len, cmd) {
         shell.told = change_cd(hw, &shell.vms, disks, &shell.typed.bytes, len, cmd);
         return;
     }
     if held_by_cd(hw, &shell.vms, disks, &shell.typed.bytes, len, cmd) {
         shell.told = NOT_SO;
+        return;
+    }
+    if !disks.volumes.mounted {
+        // The drive did not say which volume that is.
+        tell_closed(hw, disks);
+        shell.told = FAILED;
         return;
     }
     let mut plan = no_plan();
