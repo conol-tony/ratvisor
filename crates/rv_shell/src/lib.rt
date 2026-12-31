@@ -876,6 +876,7 @@ fn resolve_vol(disks: &mut Disks, hw: &Hw, bytes: &[u8; 96], start: usize, end: 
     requires { specs.Orderly disks.old × (disks.old.volumes.usable ≡ true) × (start ≤ end) × (end ≤ 96) }
     ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) }
     ensures bare { disks.new.bare ≡ disks.old.bare }
+    ensures cd { disks.new.cd ≡ disks.old.cd }
     ensures resolved {
         (result ≢ 131 → (disks.new.volumes.usable ≡ true) × specs.Untouched disks.old.volumes disks.new.volumes
             × (result ≡ specs.resolve_vol_spec (specs.disk_of disks.old.volumes).now bytes.now start end))
@@ -1376,6 +1377,11 @@ fn list(hw: &mut Hw, vms: &Vms, disks: &Disks, graph: &Graph, job: &Job)
                     add_text(&mut line, b" its port is ");
                     add_port(&mut line, graph, &port);
                 }
+                end_line(hw, &mut line);
+            }
+            if disks.cd[i] != 0 {
+                add_text(&mut line, b"  in its CD drive is volume ");
+                add_number(&mut line, disks.cd[i] - 1);
                 end_line(hw, &mut line);
             }
         }
@@ -2337,6 +2343,7 @@ fn watch(hw: &mut Hw, shell: &mut Shell) -> bool
         let reason = why(hw, number);
         // One that is to start again is `start_again`'s alone, in this turn or a later one: what it asked would be forgotten here.
         if shell.vms.state[i] == RUNNING && ended(hw, number) && reason != WHY_AGAIN {
+            let uefi = on_firmware(hw, number);
             if rv_vm::stop(hw, number) {
                 mark(&mut shell.vms, i, STOPPED);
                 if shell.attached == number {
@@ -2354,9 +2361,9 @@ fn watch(hw: &mut Hw, shell: &mut Shell) -> bool
                 } else if reason == WHY_RESET {
                     add_text(&mut line, b" has reset itself, and is stopped");
                 } else if reason == WHY_NO_ROOM {
-                    add_text(&mut line, b": linux and its files do not fit in its memory");
+                    add_text(&mut line, if uefi { b": the file uefi does not fit in its memory" } else { b": linux and its files do not fit in its memory" });
                 } else if reason == WHY_BAD_LINUX {
-                    add_text(&mut line, b": the file vmlinuz is not a linux that ratvisor can start");
+                    add_text(&mut line, if uefi { b": the file uefi is not a firmware that ratvisor can start" } else { b": the file vmlinuz is not a linux that ratvisor can start" });
                 } else if reason == WHY_REFUSED {
                     add_text(&mut line, b": the processor cannot run it");
                 } else {
@@ -3018,6 +3025,11 @@ fn say_volume(hw: &mut Hw, vms: &Vms, disks: &Disks, vol: u64, lo: u64, hi: u64,
         } else {
             add_number(&mut line, vm);
         }
+    }
+    let drive = cd_with(disks, vol);
+    if drive < 64 {
+        add_text(&mut line, b", in the CD drive of vm ");
+        add_name(&mut line, vms.name_lo[drive as usize], vms.name_hi[drive as usize]);
     }
     end_line(hw, &mut line);
 }
@@ -4623,6 +4635,7 @@ fn place_for(hw: &mut Hw, disks: &mut Disks, lo: u64, hi: u64, clone: bool, size
 fn kept_vol(hw: &Hw, disks: &mut Disks, bytes: &[u8; 96], start: usize, end: usize) -> u64
     requires { specs.Orderly disks.old × (disks.old.volumes.mounted ≡ true) × (start ≤ end) × (end ≤ 96) }
     ensures { specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    ensures cd { disks.new.cd ≡ disks.old.cd }
     ensures found { result < 128 → disks.new.volumes.mounted ≡ true }
     ensures seen { result < 128 → specs.InSight disks.new.volumes.work.old.graph result }
 {
@@ -8745,6 +8758,11 @@ fn use_kept(hw: &mut Hw, vms: &Vms, disks: &mut Disks, info: &mut Info, bytes: &
         add_text(&mut line, b", the disk of vm ");
         add_name(&mut line, vms.name_lo[vm as usize], vms.name_hi[vm as usize]);
     }
+    let drive = cd_with(disks, vol);
+    if drive < 64 {
+        add_text(&mut line, b", in the CD drive of vm ");
+        add_name(&mut line, vms.name_lo[drive as usize], vms.name_hi[drive as usize]);
+    }
     end_line(hw, &mut line);
     DONE
 }
@@ -9098,6 +9116,10 @@ fn busy_ones(vms: &Vms, disks: &Disks) -> u64
 /// Whether the inventory has the machine in place `vm` as suspended or for branches only. Its port, its disk and the ways that lead to it
 /// belong to what is saved of it, and stay as they are.
 fn sealed(disks: &Disks, vm: u64) -> bool
+    ensures {
+        result ≡ false → vm < 64 → disks.now.volumes.mounted ≡ true
+          → specs.get_or disks.now.volumes.work.old.graph (64 + vm * 64 + 6) 0 ≡ 0
+    }
 {
     vm < 64 && disks.volumes.mounted && disks.volumes.work.graph[(64 + vm * 64) as usize + 6] != 0
 }
@@ -10011,6 +10033,11 @@ fn about_cd(bytes: &[u8; 96], len: usize, cmd: usize) -> bool
 fn change_cd(hw: &mut Hw, vms: &Vms, disks: &mut Disks, bytes: &[u8; 96], len: usize, cmd: usize) -> u64
     requires { specs.Orderly disks.old × (disks.old.volumes.mounted ≡ true) × (len ≤ 96) }
     ensures { (hw.new ≡ hw.old) × specs.Orderly disks.new × (disks.new.of ≡ disks.old.of) × (disks.new.bare ≡ disks.old.bare) }
+    // **A machine that the inventory has as suspended, or for branches only, keeps the CD drive that it has, or none.**
+    ensures sealed {
+        (i : ℕ) → i < 64 → specs.get_or disks.old.volumes.work.old.graph (64 + i * 64 + 6) 0 ≢ 0
+          → specs.get_or disks.new.cd i 0 ≡ specs.get_or disks.old.cd i 0
+    }
 {
     let end = word_end(bytes, len, word_start(bytes, len, 0));
     let end1 = word_end(bytes, len, word_start(bytes, len, end));
@@ -10031,6 +10058,11 @@ fn change_cd(hw: &mut Hw, vms: &Vms, disks: &mut Disks, bytes: &[u8; 96], len: u
     }
     if vms.state[vm as usize] != STOPPED {
         tell_not_stopped(hw);
+        return NOT_SO;
+    }
+    if sealed(disks, vm) {
+        // It goes on with the devices that it was saved with, and no others.
+        put_text(hw, b"not done: it is suspended, or only for branches\r\n");
         return NOT_SO;
     }
     if cmd == CMD_STOR_DETACH {

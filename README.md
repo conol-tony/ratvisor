@@ -371,7 +371,7 @@ disk that ratvisor came from, or else on the first disk where the firmware finds
 | `vmlinuz` | Ubuntu's own kernel, as it is |
 | `initrd` | the small Ubuntu: `tools/make-guest.sh ubuntu-base-24.04.5-base-amd64.tar.gz initrd` makes it from Ubuntu Base |
 | `initrd-disk` | for a disk with the cloud image: Ubuntu's own `initrd.img` of the same version as the kernel |
-| `uefi` | the UEFI firmware for machines, only needed for those that start by it: `tools/make-firmware.sh EDK2 uefi` makes it ([firmware/README.md](firmware/README.md)) |
+| `uefi` | the UEFI firmware for machines, only needed for those that start by it: `tools/make-firmware.sh EDK2 uefi` makes it ([firmware/README.md](firmware/README.md)). `vmlinuz` has to be there too, as the shell needs it for any machine |
 
 In both, the user is `ubuntu`, with the password `ubuntu`; root has the same. In the small Ubuntu `poweroff`, `halt` and `shutdown [-h] now`, as
 root, end the machine, and the shell says so. **`reboot` and `shutdown -r now` start it again**: with the same disk, and on the same console if that is
@@ -877,10 +877,13 @@ For a machine that is to be installed so, `vm create web 4096 2` makes the disk:
 
 For QEMU, `tools/volumes.py import FILE 0 ISO ubuntu` does it from outside, on an area that `stor upgrade` is still to change.
 
+`vm list` says which volume is in a machine's CD drive, and `stor list` the machine. A machine that is suspended cannot be given a CD drive, nor lose one: it goes on with the devices that it was saved with.
+
 What there is not: the CD drive is empty again after ratvisor restarts, and can only be changed while the machine is stopped. A machine that runs by the firmware can be neither suspended nor
 cloned as it runs, and that is said; `vm clone VM NEW cold` works. The firmware keeps no variables, so a system has to be where firmware looks without any, as Ubuntu is. There is
 no Secure Boot, no TPM and no screen: only the serial console, which the firmware names to Linux (`console=ttyS4`) if nothing else does. Other systems were not tried. Windows
-is not expected to work.
+is not expected to work. The system has the rate of the time-stamp counter from CPUID leaf 0x15, which ratvisor fills in on every processor, up to 42 GHz; one that does not
+read it there has no other clock to compare with.
 
 ### Switches, VLANs, routing and bridging
 
@@ -2439,7 +2442,7 @@ do not. The main gaps:
 - **The CD drive and the firmware.** Proved is that what `serve_cd` puts in the drives' buffer for a machine is what the volume in its CD drive holds, at the sectors that were given,
   that nothing of the area is changed by that, and that no more than the buffer's place goes to the machine and to nobody else. Not proved, but tested (`tools/vm-iso.py`): that
   these are the sectors that the machine asked for, what the device says of itself, that a machine starts with the firmware when it should, and that a volume in
-  a CD drive is not written, deleted or attached meanwhile. Nothing is said of the firmware itself: it is a guest.
+  a CD drive is not written, deleted or attached meanwhile. That the CD drive of a suspended machine stays as it is, is proved (`change_cd`). Nothing is said of the firmware itself: it is a guest.
 - **INIT and SIPI.** That `waiting` and `started` are what INIT and a SIPI would do to a
   processor rests on reading the SDM and the model's `Regs-afterInit`. No theorem ties them to
   the model's delivery of INIT and SIPI. The model's checks of the guest's state at the

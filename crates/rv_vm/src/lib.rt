@@ -2829,10 +2829,26 @@ fn platform(hw: &Hw, regs: &mut GuestRegs, leaf: u64)
         regs.rcx = 0;
         regs.rdx = 0;
     } else if leaf == 0x15 {
-        regs.rax = 1;
-        regs.rbx = 1;
-        regs.rcx = hw_tsc_khz(hw) % 0x40_0000 * 1000 % 0x1_0000_0000;
+        // So many times a clock of 100 kHz, by a hundredth: Linux multiplies the kHz of the two in 32 bits, which has room up to 42 GHz.
+        regs.rax = 100;
+        regs.rbx = hw_tsc_khz(hw) % 0x1_0000_0000;
+        regs.rcx = 100_000;
         regs.rdx = 0;
+    } else if leaf == 0 {
+        // A system looks at that leaf only if this one says that there are so many.
+        if regs.rax < 0x15 {
+            regs.rax = 0x15;
+        }
+    } else if leaf >= 0xe && leaf < 0x15 {
+        // Those that the processor itself has not are empty. It would answer with its last one.
+        let mut id = [0u32; 4];
+        hw_cpuid(hw, 0, 0, &mut id);
+        if (id[0] as u64) < leaf {
+            regs.rax = 0;
+            regs.rbx = 0;
+            regs.rcx = 0;
+            regs.rdx = 0;
+        }
     }
 }
 
@@ -6109,7 +6125,8 @@ pub fn reserve(hw: &mut Hw, layout: &Layout, p: &Profile, vm: u64, base: u64, lo
         return NO_ANSWER;
     }
     let mut word: u64 = 0;
-    while word < 64 {
+    // Those of a CD drive too: a machine that ran in this place before may have had one, and where its rings were is nothing of this one.
+    while word <= CD_SECTORS {
         put(hw, vm, word, 0);
         word += 1;
     }

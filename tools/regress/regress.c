@@ -619,7 +619,9 @@ void calls(void *hw, u64 *layout, void *ap, void *turns, void *disks) {
     for (int i = 0; i < 32; i++) SET(SECOND, i, 0);
     for (int i = 0; i < 525; i++) kept[SECOND][i] = 0;
     shared_words[t_place(0, vm, 48)] = 77;
-    is("room", R(ROOM, 0, 8), 0); is("no clock of the one before", shared_words[t_place(0, vm, 48)], 0); u64 slot = mail1[6] - 1;
+    for (int i = 0; i < 18; i++) shared_words[2048 + vm * 18 + i] = 0x1234;
+    is("room", R(ROOM, 0, 8), 0); for (int i = 0; i < 18; i++) is("nothing of a CD drive that was in this place", shared_words[2048 + vm * 18 + i], 0);
+    is("no clock of the one before", shared_words[t_place(0, vm, 48)], 0); u64 slot = mail1[6] - 1;
     u64 seen = mail1[7]; slow = NEVER;
     is("no part of it is taken", R(IN, 1, 8), 0); is("the call", mail1[7], seen + 1); is("it does not stop", R(STOP, 0, 0), 0);
     is("nor does the next job begin", R(ROOM, 0, 9), 3); AP(0, 0, 0); is("the part is refused", mail1[10], 2); is("nobody is parked", WORD(slot, 24), 0); is("nothing is staged", AP(3, 0, 0), 0);

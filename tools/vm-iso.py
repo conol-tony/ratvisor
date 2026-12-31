@@ -7,6 +7,7 @@ ISO is ubuntu-24.04.x-live-server-amd64.iso. DIR is a built tree of ratvisor (de
 gets each part's console, and the drives, which take up to 20 GiB. The exit status is 0 if all is as it should be. The parts (default: all, in this order):
 
   words     what `stor attach VOL VM cd` and `stor detach VM cd` refuse, and what is refused while a volume is in a CD drive
+  suspended a machine that is suspended gets no CD drive, and goes on with its memory as it was; and a clone in a place where a machine had one has nothing of it
   person    Enter at the ISO's menu and nothing else: the installer's first question is on the machine's console
   fetch     a machine without a system on its disk downloads the ISO onto it, and another one starts from that
   install   the installer, answered by a file, onto an empty volume; then the installed system, from its disk alone (15 to 25 minutes, and it needs the internet)
@@ -132,6 +133,7 @@ def words(b):
         check("machine's disk" in m.ask("stor attach web two cd"), "a machine's disk does not go into a CD drive")
         check("no CD drive" in m.ask("stor detach web cd"), "a machine without a CD drive has none to detach")
         check("attached" in m.ask("stor attach cd two cd"), "a volume goes into a CD drive")
+        check("in its CD drive is volume 0" in m.ask("vm list"), "`vm list` shows it"); check("in the CD drive of vm two" in m.ask("stor list"), "and `stor list`"); check("in the CD drive of vm two" in m.ask("stor info cd"), "and `stor info`")
         for line in ("stor delete cd", "stor write cd 0 x", "stor attach cd web"): check("CD drive" in m.ask(line), f"while it is there, `{line}` is refused")
         check("CD drive" in m.ask("vm delete two"), "nor is the machine deleted")
         m.ask("vm start two"); time.sleep(3)
@@ -199,7 +201,34 @@ def again(b):
     os.unlink(disk)
 
 
-PARTS = {"words": words, "person": person, "fetch": fetch, "install": install, "again": again}
+def suspended(b):
+    disk = b.drive("suspended")
+    with b.on("suspended", disk, 600) as (sh, _):
+        m = Run(sh, b.a.out + "/suspended/console"); upgraded(m); m.ask("vm create web 1024 1 0"); m.ask("vm create two 1024 1 0"); m.ask("stor attach cd two cd"); m.ask("vm start two"); m.attach("two")
+        check(m.until("GNU GRUB", 60), "a machine reads its CD, in place 1"); m.back(); m.ask("vm stop two"); time.sleep(2); m.ask("stor detach two cd"); m.ask("vm delete two")
+        m.ask("vm start web"); m.attach("web"); m.until("login:", 120); m.say("ubuntu\r"); m.until("assword:", 30); m.say("ubuntu\r"); m.until(r"\$ ", 30); m.say("su -\r"); m.until("assword:", 30); m.say("ubuntu\r"); m.until("# ", 30); m.back()
+
+        def ends(line, name, state):
+            m.ask(line)
+            for _ in range(60):
+                if f"{name}: {state}" in (got := m.ask("vm list")) and "no job" in m.ask("vm job"): return True
+                time.sleep(1)
+            return False
+
+        def sums():
+            m.attach("web2"); m.say("\r"); time.sleep(1); got = m.type("sha256sum < /dev/shm/x; echo sum-$((1+1))", "sum-2", 60); m.back()
+            return re.findall(r"[0-9a-f]{64}", got)
+        check(ends("vm clone web web2", "web2", "running"), "another one is cloned as it runs, to place 1")
+        m.attach("web2"); m.say("\r"); time.sleep(1); m.type("mount -o remount,size=800M /dev/shm; perl -e 'print \"\\1\\0\" x 524288 for 1..650' > /dev/shm/x; echo full-$((1+1))", "full-2", 60)
+        m.back(); one = sums()
+        check(ends("vm suspend web2", "web2", "suspended"), "it is suspended")
+        check("suspended" in m.ask("stor attach cd web2 cd"), "then it is given no CD drive"); check("suspended" in m.ask("stor detach web2 cd"), "nor is one taken"); check("CD drive" not in m.ask("vm list"), "it has none")
+        check(ends("vm resume web2", "web2", "running"), "it goes on"); two = sums(); check(one and one == two, "with its memory as it was")
+        check(ends("vm suspend web2", "web2", "suspended"), "and is suspended again")
+    os.unlink(disk)
+
+
+PARTS = {"words": words, "suspended": suspended, "person": person, "fetch": fetch, "install": install, "again": again}
 
 
 def main():

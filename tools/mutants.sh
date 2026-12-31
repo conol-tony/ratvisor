@@ -5615,10 +5615,18 @@ rv_vm ¦ cd-too-long ¦ if asked.kind != 0 || bytes > MOST_BYTES || ¦ if asked.
 ~rv_vm ¦ cd-not-read-only ¦ else if dev == CD { 0x26 } ¦ else if dev == CD { 0x6 }
 # **`stor attach VOL VM` with a third word attaches the volume as a disk where there is no inventory.**
 rv_shell ¦ cd-word-ignored ¦     cmd == CMD_STOR_ATTACH && argc > 2 || ¦     cmd == CMD_STOR_ATTACH && argc > 3 ||
+# **A machine that is suspended gets a CD drive, and goes on with a card that it was not saved with.**
+rv_shell ¦ cd-to-suspended ¦     if sealed(disks, vm) {⏎        // It goes on with ¦     if false {⏎        // It goes on with
+# One that is for branches only is not looked for in its own row.
+rv_shell ¦ sealed-other-row ¦     vm < 64 && disks.volumes.mounted && disks.volumes.work.graph[(64 + vm * 64) as usize + 6] != 0 ¦     vm < 64 && disks.volumes.mounted && disks.volumes.work.graph[(64 + vm * 64) as usize + 7] != 0
+# Outside the proofs: what is in the shared words is in no contract. A clone has the CD drive's rings of the machine that had its place before (test-regress.sh sees it).
+~rv_vm ¦ cd-words-stay ¦     while word <= CD_SECTORS { ¦     while word < 64 {
+# Outside the proofs: what a processor says is in no contract. A system on the firmware is told no rate where the processor's leaves end early.
+~rv_vm ¦ uefi-no-rate ¦         if regs.rax < 0x15 { ¦         if regs.rax < 0xd {
 # Outside the proofs: who holds a volume by its CD drive is in no contract. A volume in a CD drive can be deleted or written.
 ~rv_shell ¦ cd-not-held ¦ if vol < VOLUMES && cd_with(disks, vol) < 64 { ¦ if vol < VOLUMES && cd_with(disks, vol) < 1 {
 # Outside the proofs: the same. The CD of a machine that runs is changed.
-~rv_shell ¦ cd-while-running ¦     if vms.state[vm as usize] != STOPPED {⏎        tell_not_stopped(hw);⏎        return NOT_SO;⏎    }⏎    if cmd == CMD_STOR_DETACH { ¦     if cmd == CMD_STOR_DETACH {
+~rv_shell ¦ cd-while-running ¦     if vms.state[vm as usize] != STOPPED {⏎        tell_not_stopped(hw);⏎        return NOT_SO;⏎    }⏎    if sealed(disks, vm) { ¦     if sealed(disks, vm) {
 MUTANTS
 }
 

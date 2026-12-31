@@ -20,6 +20,9 @@ what it does wrong stays there, and nothing that is proved of ratvisor rests on 
 | `RatvisorPkg/Library/ResetLib` | a reset, by port 0xcf9 |
 | `edk2.patch` | uses these, leaves out what a machine has not, and has the virtio disk's driver ask for no more than 128 KiB at once |
 
+The file's bytes depend on the directories that EDK2 and this repository are in, as EDK2 writes paths into its modules: made twice in the same place it is the same, and made elsewhere
+it is not, though it does the same. So a hash compares only files that were made at the same paths.
+
 What it does not do: it keeps no variables, so a system has to be where firmware looks without any (`\EFI\BOOT\BOOTX64.EFI`, which Ubuntu's installer writes); it has no Secure Boot;
 and it has a serial console only.
 

@@ -67,6 +67,7 @@ New, and described in the [README](README.md#a-system-from-an-iso-image):
 - **A machine can start by UEFI firmware**, which is EDK2 with a few drivers for ratvisor: with a CD in the drive, or if its disk has a system of its own. Ubuntu's server installer
   runs from its ISO on the machine's console, and the installed system starts from its volume. The file `uefi` has to be made (`tools/make-firmware.sh`) and be beside `vmlinuz`.
 - **What changes:** a volume with a GPT that is not the cloud image's started the small Ubuntu from memory before. It starts by the firmware now, if `uefi` is there.
+- A disk image for a USB stick has to be made anew, with an `initrd` that `tools/make-guest.sh` made from this version: an older one lacks the `reboot` and `shutdown` below.
 - Such a machine cannot be suspended or cloned as it runs yet. Tested in QEMU only.
 
 ### Microcode
