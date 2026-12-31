@@ -14,7 +14,7 @@
 #include "layout.h"
 typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32; typedef unsigned long long u64;
 
-extern u64 shared_words[], given_words[], vm_ranges[], rv_sectors[], rv_mac[], rv_buffer[], area_memory[];
+extern u64 shared_words[], given_words[], vm_ranges[], rv_sectors[], rv_mac[], rv_buffer[], area_memory[], rv_files[], cpu_count[], taken_words[];
 extern void (*__init_array_start[])(void), (*__init_array_end[])(void);
 void t_run(void *hw, u64 *layout);
 u64 t_net_take(void *hw, u64 *layout, void *turns, u64 vm, u64 to);
@@ -185,7 +185,8 @@ void __wrap_hw_usb_put(void *h, u64 at, u64 v) {}
 void __wrap_hw_wrmsr(void *h, u32 i, u64 v) {}
 /* A processor that is called may answer, or take what it was offered and say nothing. `starts` looks from here on what is published by then. */
 static int answers; static void (*called)(void);
-void __wrap_hw_ipi(void *h, u64 to, u64 c) { if (called) called(); }
+static u64 called_to;                               /* the APIC ID that was called last */
+void __wrap_hw_ipi(void *h, u64 to, u64 c) { called_to = to; if (called) called(); }
 static u64 vmcs[0x8000];
 /* The first processor comes from the firmware when it is called, and only then says of what kind it is. */
 static u64 other_kind;
@@ -533,12 +534,24 @@ static void parking(void *hw, void *turns, void *disks) {
 u64 t_ap(void *hw, u64 *config, u64 *layout, void *ap, u64 cpu, u64 what, u64 a, u64 b);
 u64 t_record(void *hw, u64 *layout, u64 what, u64 *p, u64 *r, u64 vm, u64 k, u64 job);
 u64 t_fork_fill(void *hw, u64 *config, u64 *layout, void *turns, u64 *words, const u64 *pair, u64 job, u64 count, u64 at);
-extern u64 taken_words[];
+static int core_is = -1;
 static u64 kept[16][525], me_is, waits, slow, only, *ap_config, *ap_layout; static void *ap_is;
 u64 __real_hw_index(void *);
 u64 __real_hw_cpus(void *);
-u64 __wrap_hw_cpus(void *h) { return me_is ? 1 : __real_hw_cpus(h); }
+u64 __wrap_hw_cpus(void *h) { return me_is && core_is < 0 ? 1 : __real_hw_cpus(h); }
 u64 __wrap_hw_index(void *h) { return me_is ? me_is : __real_hw_index(h); }
+/* CPUID as a hybrid processor has it, where `core_is` says which of its processors asks: the numbers are those of an i5-13420H, whose first
+ * eight are two for each of four P cores, and the last four are E cores. */
+static const u32 rows[12] = {0, 0, 1, 1, 2, 2, 3, 3, 5, 5, 5, 5};
+void __real_hw_cpuid(void *, u32, u32, u32 *);
+void __wrap_hw_cpuid(void *h, u32 leaf, u32 subleaf, u32 *out) {
+    __real_hw_cpuid(h, leaf, subleaf, out);
+    if (core_is < 0) return;
+    int e = core_is >= 8;
+    if (leaf == 6) { out[0] = 0xdf8ff7; out[1] = 2; out[2] = 0x409; out[3] = rows[core_is] << 16 | 3; }
+    if (leaf == 4 && subleaf == 0) { out[0] = 0x7c004121; out[1] = e ? 0x01c0003f : 0x02c0003f; out[2] = 0x3f; out[3] = 0; }
+    if (leaf == 0x80000006) { out[0] = out[1] = out[3] = 0; out[2] = e ? 0x08008040 : 0x05007040; }
+}
 void __real_hw_wait(void *, u64);
 #define AP(what, a, b) t_ap(hw, ap_config, ap_layout, ap_is, 0, what, a, b)
 void __wrap_hw_wait(void *hw, u64 n) {
@@ -553,6 +566,7 @@ void __real_hw_slot_out(void *, u64, u64 *);
 void __wrap_hw_slot_out(void *h, u64 slot, u64 *w) { if (ap_is) for (int i = 0; i < 525; i++) w[i] = kept[slot][i]; else __real_hw_slot_out(h, slot, w); }
 void __real_hw_slot_in(void *, u64 *, u64, u64, u64 *);
 void __wrap_hw_slot_in(void *h, u64 *c, u64 slot, u64 on, u64 *w) { if (ap_is) for (int i = 0; i < 525; i++) kept[slot][i] = w[i]; else __real_hw_slot_in(h, c, slot, on, w); }
+static void kinds(void *hw);
 void calls(void *hw, u64 *layout, void *ap, void *turns, void *disks) {
     enum { ASK, IS, CUT, GO, GOES, FIRST = 3, SECOND = 4, OUT = 0, IN = 1, STOP = 2, ROOM = 3, WHEN = 4, NEVER = 1ull << 40 };
     static u64 config[128], p[512], other_p[512], r[1024], again[1024]; const u64 vm = 9, other = 10;
@@ -729,6 +743,55 @@ void calls(void *hw, u64 *layout, void *ap, void *turns, void *disks) {
     for (int i = 0; i < 64; i++) own[i] = own2[i] = shared_words[t_place(0, vm, i)] = shared_words[t_place(0, other, i)] = 0; for (int i = 0; i < 512; i++) cpus[i] = cpus2[i] = 0;
     for (int i = 0; i < 256; i++) mail[i] = mail1[i] = 0; shared_words[0] = shared_words[512] = shared_words[1536] = 0; vm_ranges[vm * 2] = vm_ranges[vm * 2 + 1] = vm_ranges[other * 2] = vm_ranges[other * 2 + 1] = 0;
     ap_is = 0; me_is = 0;
+    kinds(hw);
+}
+/* Which processors a machine is given to where they are of two kinds: `t_kinds` starts one (0), stops it (1), has a processor say of what kind it is (2),
+ * and says whether all that have the machine are of the kind of the one that asks (3), and word `b` of what that one offers (4). */
+u64 t_kinds(void *hw, u64 *config, u64 *layout, u64 what, u64 a, u64 b);
+static u64 called_were; static int silent = -1; static void *kinds_hw;
+static void comes_out(void) {
+    u64 cpu = called_to - 0x100; int was = core_is;
+    if (cpu >= 12 || (int)cpu == silent || shared_words[512 + cpu]) return;
+    called_were |= 1ull << cpu; core_is = cpu; t_kinds(kinds_hw, ap_config, ap_layout, 2, cpu, 0); core_is = was; shared_words[512 + cpu] = 1;
+}
+/* The processors that have machine `vm`, a bit for each; and how many virtual ones it has on the P cores. */
+static u64 has_it(u64 vm, u64 *on_p) {
+    u64 on = 0; *on_p = 0;
+    for (u64 i = 0; i < 12 * 16; i++) if (given_words[i] && (given_words[i] - 1) % 256 == vm) { on |= 1ull << i / 16; *on_p += i / 16 < 8; }
+    return on;
+}
+static void kinds(void *hw) {
+    static u64 words[121224], given[12 * 16], ranges[128]; u64 count = cpu_count[0], file = rv_files[1], on_p, bad;
+    for (u64 i = 0; i < 121224; i++) words[i] = shared_words[i];
+    for (u64 i = 0; i < 12 * 16; i++) { given[i] = given_words[i]; given_words[i] = 0; }
+    for (u64 i = 0; i < 128; i++) ranges[i] = vm_ranges[i];
+    #define K(what, a, b) t_kinds(hw, ap_config, ap_layout, what, a, b)
+    #define ANEW(me) do { for (int i = 0; i < 12; i++) { shared_words[i] = shared_words[512 + i] = shared_words[1536 + i] = 0; shared_words[1024 + i] = 0x100 + i; } \
+        called_were = 0; core_is = me; me_is = me; shared_words[512 + me] = 1; K(2, me, 0); } while (0)
+    put("processors of two kinds\n");
+    kinds_hw = hw; called = comes_out; cpu_count[0] = 12; rv_files[1] = 4096;
+    /* What a processor offers is the same for all of a kind, though each core has its own row in leaf 6. */
+    static u64 first[512]; core_is = 0; for (int i = 0; i < 512; i++) first[i] = K(4, 0, i);
+    is("leaf 6 of the first, as it always was", first[72 + 36] == 6 && first[72 + 37] == (0xdf8ff7ull & ~0x880000ull | 2ull << 32) && first[72 + 38] == (0x409 | 3ull << 32), 1);
+    for (core_is = 1; core_is < 12; core_is++) { bad = 0; for (int i = 0; i < 512; i++) bad += K(4, 0, i) != first[i]; is(core_is < 8 ? "words that another P core offers otherwise" : "words that an E core does", bad, core_is < 8 ? 0 : 2); }
+    ANEW(0); for (int i = 1; i < 12; i++) { core_is = i; K(2, i, 0); } core_is = 0;
+    bad = 0; for (int i = 0; i < 12; i++) bad += (shared_words[1536 + i] == shared_words[1536]) != (i < 8); is("processors that say another kind than theirs", bad, 0);
+    ANEW(0);
+    is("a machine of 4 starts", K(0, 20, 4), 0); is("on four P cores' processors", has_it(20, &on_p), 0x1e); is("nobody else was called", called_were, 0x1e); is("it can be cloned", K(3, 20, 0), 1);
+    is("another starts", K(0, 21, 4), 0); is("on those that are left, and one more on the first, but on no E core", has_it(21, &on_p), 0xe2); is("each has said of what kind it is", called_were, 0xffe); is("it can be cloned", K(3, 21, 0), 1);
+    is("one of 64", K(0, 22, 64), 0); has_it(22, &on_p); is("is on P cores", on_p, 64); is("it can be cloned", K(3, 22, 0), 1);
+    is("one of 39", K(0, 23, 39), 0); has_it(23, &on_p); is("is, too", on_p, 39); is("it can be cloned", K(3, 23, 0), 1);
+    is("one of 3, with one place left there", K(0, 24, 3), 0); is("has that and two on E cores", (has_it(24, &on_p) & 0xf00) == 0x300 && on_p == 1, 1); is("and cannot be cloned", K(3, 24, 0), 0);
+    is("with none left", K(0, 25, 4), 0); is("one is on the E cores, evenly", has_it(25, &on_p), 0xf00); is("and cannot be cloned", K(3, 25, 0), 0);
+    is("when a P core has room again", K(1, 20, 0), 1); is("the next", K(0, 26, 4), 0); has_it(26, &on_p); is("is there", on_p, 4);
+    is("one of 58 takes the rest", K(0, 27, 58), 0); is("and then nothing has room", K(0, 28, 1), 2);
+    bad = 0; for (u64 vm = 21; vm < 29; vm++) bad += K(1, vm, 0) != 1; for (int i = 0; i < 12 * 16; i++) bad += given_words[i] != 0; is("all of them stop", bad, 0);
+    ANEW(8); is("with the shell on an E core", K(0, 20, 3), 0); is("a machine is on the others of these", has_it(20, &on_p), 0xe00); is("and can be cloned", K(3, 20, 0), 1); K(1, 20, 0);
+    ANEW(0); silent = 2; is("a processor that does not answer", K(0, 20, 4), 3); is("has nothing", has_it(20, &on_p), 0); silent = -1;
+    called = 0; core_is = -1; me_is = 0; cpu_count[0] = count; rv_files[1] = file;
+    for (u64 i = 0; i < 121224; i++) shared_words[i] = words[i];
+    for (u64 i = 0; i < 12 * 16; i++) given_words[i] = given[i];
+    for (u64 i = 0; i < 128; i++) vm_ranges[i] = ranges[i];
 }
 /* The shared words have room for as many as the code may use, and no two of the new places are the same. */
 static void places(void) {
@@ -1352,16 +1415,16 @@ void replies(void *hw, u64 *layout, void *turns, void *disks, void *shell, u64 *
 
 /* A start: the place says who it is, then its gate opens, and only then a processor is called. One that does not end as it should
  * leaves the gate shut, and keeps the words that a processor may still use, until the machine is stopped for certain. */
-extern u64 rv_files[], cpu_count[], taken_words[];
 u64 t_gate(void *hw, void *shell, u64 vm, u64 which);
 u64 t_way(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u64 *sixes, u64 stage);
 void t_settle(void *hw, void *shell, void *disks, u64 *fours, u64 *sixes);
 static struct { void *hw, *shell; u64 vm, times, stage, owner, status, name; } seen;
 static void sees(void) {
+    /* One that says nothing may take what it is offered at any call: `vm start` calls it before that too, to hear of what kind it is. */
+    if (!answers) for (int slot = 0; slot < 16; slot++) if (given_words[16 + slot]) taken_words[16 + slot] = given_words[16 + slot];
     if (seen.times++) return;
     seen.stage = t_gate(seen.hw, seen.shell, seen.vm, 0); seen.owner = *owner(seen.vm, 0); seen.status = *owner(seen.vm, 3); seen.name = *owner(seen.vm, 8);
     if (answers) shared_words[512 + 1] = 1;                            /* CPU_AT: idle, and no more the firmware's */
-    else for (int slot = 0; slot < 16; slot++) taken_words[16 + slot] = given_words[16 + slot];
 }
 /* What the parking has of a place is not the shell's to write, nor a held place its to let go while a job has the machine there. */
 static void kept_places(void *hw, u64 *layout, void *shell, void *disks, u64 *fours, u64 *sixes) {

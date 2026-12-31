@@ -3462,7 +3462,20 @@ rv_vm ¦ few-skips-one ¦         if cpu != me {⏎            let count = load_
 # The shell's processor is given virtual processors, which it never runs.
 rv_vm ¦ few-gives-shell ¦         if cpu != me {⏎            let count = load_of(hw, cpu); ¦         if cpu <= me || cpu > me {⏎            let count = load_of(hw, cpu);
 # The last place of a processor is never used.
-rv_vm ¦ few-last-place ¦     let mut fewest: u64 = SLOTS; ¦     let mut fewest: u64 = SLOTS - 1;
+rv_vm ¦ few-last-place ¦             if count < SLOTS && rank < fewest { ¦             if count < SLOTS - 1 && rank < fewest {
+# A processor with no room is taken, as only its rank is looked at.
+rv_vm ¦ kind-full-taken ¦             if count < SLOTS && rank < fewest { ¦             if rank < fewest {
+# Processors of another kind are never taken, so a start says that too few places are free though these have some.
+rv_vm ¦ kind-others-never ¦     let mut fewest: u64 = 2 * SLOTS; ¦     let mut fewest: u64 = SLOTS;
+# Outside the proofs: shared words. Machines are given to processors of both kinds alike (compiled: `on those that are left, and one more on the first, but on no E core`).
+~rv_vm ¦ kind-no-preference ¦             let rank = count + if its == 0 || its == kind { 0 } else { SLOTS }; ¦             let rank = count + if its == 0 || its == kind { 0 } else { 0 };
+# Outside the proofs: shared words. A processor that did not say yet of what kind it is is taken for one of the shell's (compiled: the same).
+~rv_vm ¦ kind-not-asked ¦     while tries < 512 && best < 512 && hw_word_get(hw, CPU_KIND + best) == 0 ¦     while tries < 0 && best < 512 && hw_word_get(hw, CPU_KIND + best) == 0
+# Outside the proofs: what a processor says of itself is in no contract. Each core's own row of the hardware feedback table is in the profile, so that two P cores count as two kinds
+# (compiled: `words that another P core offers otherwise`).
+~rv_vm ¦ kind-feedback-row ¦             id[3] = id[3] % 0x1_0000; ¦             id[3] = id[3] % 0x1_0000_0000;
+# Outside the proofs: shared words. The shell's processor does not say of what kind it is, so all others count as of another one (vm-clone.py --part private).
+~ratvisor ¦ kind-shell-untold ¦         tell_kind(hw, &config, hw_index(hw) % 512); ¦         let _ = hw_index(hw);
 # Of more than 256 processors, the others are not looked at.
 rv_vm ¦ few-half ¦     if cpus > 512 {⏎        cpus = 512;⏎    }⏎    let mut best ¦     if cpus > 256 {⏎        cpus = 256;⏎    }⏎    let mut best
 # A processor that does not answer is told as too few places.

@@ -164,6 +164,14 @@ class Run:
         os.unlink(self.seen)
         return got
 
+    def kinds(self, count):
+        """Of what kind each processor says that it is (`CPU_KIND`), 0 for one that did not yet; read as `job` does."""
+        self.job(); there = tempfile.mktemp(prefix="rv-kinds-")
+        self.qmp("pmemsave", val=self.words - 8 * 104776 + 8 * 1536, size=8 * count, filename=there)
+        with open(there, "rb") as f: got = struct.unpack(f"<{count}Q", f.read())
+        os.unlink(there)
+        return got
+
     def catches(self, phase, phases, more=0.0):
         """As `freezes`, also for a phase that is shorter than a look: from the phase before it on QEMU goes on for a moment at a time, and stands still for each look. The phase
         after the copy needs none of that, as it writes to the drive."""
@@ -283,6 +291,8 @@ def private(b):
         run.ask("stor format")
         run.makes("web")
         run.works("web")
+        kinds = run.kinds(b.a.smp)
+        b.ok("the shell's processor said of what kind it is, and those that were called said the same", kinds[0] != 0 and set(kinds[1:]) <= {0, kinds[0]} and any(kinds[1:]), kinds)
         outwards(run, ["web"])
         said = run.ask("net forward 2222 web 22"); before = run.ask("net list")
         b.ok("a port outside leads to web", "2222" in before, (said, before))
