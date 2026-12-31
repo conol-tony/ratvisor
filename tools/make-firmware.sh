@@ -15,7 +15,8 @@ export WORKSPACE=$edk2 PACKAGES_PATH=$edk2:$here/firmware EDK_TOOLS_PATH=$edk2/B
 export PATH=$edk2/BaseTools/BinWrappers/PosixLike:$edk2/BaseTools/Source/C/bin:$PATH
 for f in target tools_def build_rule; do [ -f "Conf/$f.txt" ] || cp "BaseTools/Conf/$f.template" "Conf/$f.txt"; done
 lib=$here/firmware/RatvisorPkg/Library/ParseLib
-iasl -p "$lib/Dsdt" -tc "$lib/Dsdt.asl" > /dev/null; mv "$lib/Dsdt.hex" "$lib/Dsdt.h"; rm -f "$lib/Dsdt.aml"
+# There, as iasl writes the name that it is given into the file, which is in the repository: no folder of this computer is to be in it.
+(cd "$lib"; iasl -p Dsdt -tc Dsdt.asl > /dev/null; mv Dsdt.hex Dsdt.h; rm -f Dsdt.aml)
 build -q -a X64 -t GCC5 -b "$target" -n "$(nproc)" -p UefiPayloadPkg/UefiPayloadPkg.dsc -D PCIE_BASE_SUPPORT=FALSE -D SHELL_TYPE=NONE -D ATA_ENABLE=FALSE -D SD_ENABLE=FALSE \
   -D PS2_MOUSE_ENABLE=FALSE -D NVME_ENABLE=FALSE -D CPU_TIMER_LIB_ENABLE=FALSE
 python3 "$here/firmware/wrap.py" "Build/UefiPayloadPkgLegacy/${target}_GCC5/FV/UEFIPAYLOAD.fd" "$out"
