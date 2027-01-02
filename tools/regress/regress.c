@@ -42,7 +42,7 @@ void t_virtio_write(void *hw, u64 vm, u64 dev, u64 place, u64 value);
 u64 t_virtio_read(void *hw, u64 vm, u64 dev, u64 place);
 u64 t_disk_of(void *hw, void *disks, u64 vm, u64 which);
 void t_disk_set(void *hw, void *disks, u64 vm, u64 what);
-u64 t_drive(void *disks, u64 what, u64 drive, u64 value);
+u64 t_drive(void *disks, u64 what, u64 drive);
 void t_cd_set(void *hw, void *disks, u64 vm, u64 sectors);
 u64 t_job(void *shell, u64 which);
 void t_again(void *hw, u64 *layout, void *shell, void *disks);
@@ -885,25 +885,53 @@ static void cd_drive(void *hw, u64 *layout, void *turns, void *disks) {
     is("nothing ends", used(OLD), 0);
 }
 
-/* An NVMe drive that was told to stop and has not: its registers are plain memory here, which says whether it still runs. */
+/* An NVMe drive whose registers are plain memory. It starts and stops as it is told, and says yes to each command of its set-up. What
+ * machines ask it to do it leaves, until `says_done`. While it is `stuck` it does not stop. */
+static volatile u32 registers[4096]; static int stuck;
+void __real_hw_nvme_put(void *, u64, u64, u64, u8);
+void __wrap_hw_nvme_put(void *h, u64 drive, u64 field, u64 v, u8 wide) {
+    __real_hw_nvme_put(h, drive, field, v, wide);
+    if (field == 0x14 && !stuck) registers[7] = v & 1;
+}
+#define QUEUE(at) ((volatile u64 *)(rv_buffer[0] + (at)))
+void __real_line_setup(void *, void *, u64, u64, u64 *);
+void __wrap_line_setup(void *l, void *h, u64 drive, u64 n, u64 *words) {
+    __real_line_setup(l, h, drive, n, words); QUEUE(0x22000 + drive * 0x4000)[n * 2 + 1] = 1ull << 48 | n << 32;
+}
+static void says_done(u64 drive, u64 n) {             /* its command number n since it was set up */
+    u64 slot = QUEUE(0x31000 + drive * 0x2000)[n * 8] >> 16 & 0xffff; QUEUE(0x32000 + drive * 0x2000)[n * 2 + 1] = 1ull << 48 | slot << 32;
+}
 static void hung_drive(void *hw, u64 *layout, void *turns, void *disks) {
-    enum { SET, STATE, HUNG_IS, BUSY };
-    static volatile u32 registers[1024];
-    u64 *where = &rv_disk_at[64 + VM], had = *where, drive = rv_nvme[1];
-    put("an NVMe drive that does not stop\n");
+    enum { STATE, HUNG_IS, BUSY }; enum { NOT_USED, WORKS, DEAD, HUNG };
+    #define STEPS() t_disk_step(hw, layout, turns, disks, 0)
+    #define STATUS(head) mem[DATA + (head) * 0x1000 + 0x800]
+    u64 *where = &rv_disk_at[64 + VM], had = *where, drive = rv_nvme[1], khz = rv_files[4];
+    put("an NVMe drive that works, then neither answers nor stops\n");
     t_disk_set(hw, disks, VM, 0);
-    for (u64 d = 0; d < 4; d++) { is("no drive was used yet", t_drive(disks, STATE, d, 0), 0); is("so none is hung", t_drive(disks, HUNG_IS, d, 0), 0); }
-    rv_nvme[1] = (u64)registers; *where = 2; registers[7] = 1;
-    t_drive(disks, SET, 1, 3);
-    for (u64 d = 0; d < 6; d++) is("only that one is hung", t_drive(disks, HUNG_IS, d, 0), d == 1);
-    fresh(DISK); reset(DISK); place(DISK, OLD); t_disk_step(hw, layout, turns, disks, 0);
+    for (u64 d = 0; d < 4; d++) { is("no drive was used yet", t_drive(disks, STATE, d), NOT_USED); is("so none is hung", t_drive(disks, HUNG_IS, d), 0); }
+    rv_nvme[1] = (u64)registers; *where = 2; rv_files[4] = 0xffffffff;   /* 30 s are 43 of a processor of 3 GHz */
+    fresh(DISK); reset(DISK); place(DISK, OLD); STEPS();
     read_request(OLD, 0, 1); mem[DATA + 0x200] = 0x77;
-    is("the firmware is asked for nothing", t_disk_step(hw, layout, turns, disks, 0) % 256, 0);
-    is("its request ends", used(OLD), 1); is("as failed", mem[DATA + 0x800], 1); is("with nothing copied", mem[DATA + 0x200], 0x77);
-    is("and has no slot", t_drive(disks, BUSY, 0, 0), 0); is("the drive is still hung", t_drive(disks, STATE, 1, 0), 3);
-    registers[7] = 0; t_disk_step(hw, layout, turns, disks, 0);
-    is("once it has stopped it is as new", t_drive(disks, STATE, 1, 0), 0); is("and not hung", t_drive(disks, HUNG_IS, 1, 0), 0);
-    rv_nvme[1] = drive; *where = had;
+    is("the firmware is asked for nothing", STEPS() % 256, 0);
+    is("the drive is set up, and works", t_drive(disks, STATE, 1), WORKS); is("it has the request, a read", QUEUE(0x33000)[0] & 0xff, 2);
+    is("in one slot", t_drive(disks, BUSY, 0), 1);
+    STEPS(); is("before the 30 s are over it still works", t_drive(disks, STATE, 1), WORKS); is("and the machine waits", used(OLD), 0);
+    stuck = 1; rv_files[4] = 1; rest(); STEPS();          /* now 30 s are 30000 steps of the counter, which have passed */
+    is("after them it is told to stop", registers[5] & 1, 0); is("and as it does not it is hung", t_drive(disks, STATE, 1), HUNG);
+    for (u64 d = 0; d < 6; d++) is("only that one is", t_drive(disks, HUNG_IS, d), d == 1);
+    is("its request ends", used(OLD), 1); is("as failed", STATUS(0), 1); is("with nothing copied", mem[DATA + 0x200], 0x77); is("and no slot waits", t_drive(disks, BUSY, 0), 0);
+    read_request(OLD, 7, 2); STEPS();
+    is("a new request ends at once", used(OLD), 2); is("as failed, too", STATUS(7), 1); is("without a slot", t_drive(disks, BUSY, 0), 0);
+    is("the drive is still hung", t_drive(disks, STATE, 1), HUNG);
+    registers[7] = 0; stuck = 0; rv_files[4] = 0xffffffff; STEPS();
+    is("once it has stopped it is as new", t_drive(disks, STATE, 1), NOT_USED); is("and not hung", t_drive(disks, HUNG_IS, 1), 0);
+    read_request(OLD, 14, 3); STEPS(); is("the next request has it set up anew", t_drive(disks, STATE, 1), WORKS); is("and waits for it", used(OLD), 2);
+    says_done(1, 0); STEPS(); is("it is done", used(OLD), 3); is("and went well", STATUS(14), 0);
+    put("one that does not answer, but stops\n");
+    read_request(OLD, 21, 4); STEPS(); is("its request waits", used(OLD), 3);
+    rv_files[4] = 1; rest(); STEPS();
+    is("after 30 s it is as new", t_drive(disks, STATE, 1), NOT_USED); is("its request ends", used(OLD), 4); is("as failed", STATUS(21), 1);
+    rv_nvme[1] = drive; *where = had; rv_files[4] = khz;
 }
 
 static void selects(void *hw, u64 *layout, void *turns, void *disks) {
