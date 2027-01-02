@@ -14,7 +14,7 @@
 #include "layout.h"
 typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32; typedef unsigned long long u64;
 
-extern u64 shared_words[], given_words[], vm_ranges[], rv_sectors[], rv_mac[], rv_buffer[], area_memory[], rv_files[], cpu_count[], taken_words[];
+extern u64 shared_words[], given_words[], vm_ranges[], rv_sectors[], rv_mac[], rv_buffer[], area_memory[], rv_files[], cpu_count[], taken_words[], rv_nvme[], rv_disk_at[];
 extern void (*__init_array_start[])(void), (*__init_array_end[])(void);
 void t_run(void *hw, u64 *layout);
 u64 t_net_take(void *hw, u64 *layout, void *turns, u64 vm, u64 to);
@@ -42,6 +42,7 @@ void t_virtio_write(void *hw, u64 vm, u64 dev, u64 place, u64 value);
 u64 t_virtio_read(void *hw, u64 vm, u64 dev, u64 place);
 u64 t_disk_of(void *hw, void *disks, u64 vm, u64 which);
 void t_disk_set(void *hw, void *disks, u64 vm, u64 what);
+u64 t_drive(void *disks, u64 what, u64 drive, u64 value);
 void t_cd_set(void *hw, void *disks, u64 vm, u64 sectors);
 u64 t_job(void *shell, u64 which);
 void t_again(void *hw, u64 *layout, void *shell, void *disks);
@@ -884,6 +885,27 @@ static void cd_drive(void *hw, u64 *layout, void *turns, void *disks) {
     is("nothing ends", used(OLD), 0);
 }
 
+/* An NVMe drive that was told to stop and has not: its registers are plain memory here, which says whether it still runs. */
+static void hung_drive(void *hw, u64 *layout, void *turns, void *disks) {
+    enum { SET, STATE, HUNG_IS, BUSY };
+    static volatile u32 registers[1024];
+    u64 *where = &rv_disk_at[64 + VM], had = *where, drive = rv_nvme[1];
+    put("an NVMe drive that does not stop\n");
+    t_disk_set(hw, disks, VM, 0);
+    for (u64 d = 0; d < 4; d++) { is("no drive was used yet", t_drive(disks, STATE, d, 0), 0); is("so none is hung", t_drive(disks, HUNG_IS, d, 0), 0); }
+    rv_nvme[1] = (u64)registers; *where = 2; registers[7] = 1;
+    t_drive(disks, SET, 1, 3);
+    for (u64 d = 0; d < 6; d++) is("only that one is hung", t_drive(disks, HUNG_IS, d, 0), d == 1);
+    fresh(DISK); reset(DISK); place(DISK, OLD); t_disk_step(hw, layout, turns, disks, 0);
+    read_request(OLD, 0, 1); mem[DATA + 0x200] = 0x77;
+    is("the firmware is asked for nothing", t_disk_step(hw, layout, turns, disks, 0) % 256, 0);
+    is("its request ends", used(OLD), 1); is("as failed", mem[DATA + 0x800], 1); is("with nothing copied", mem[DATA + 0x200], 0x77);
+    is("and has no slot", t_drive(disks, BUSY, 0, 0), 0); is("the drive is still hung", t_drive(disks, STATE, 1, 0), 3);
+    registers[7] = 0; t_disk_step(hw, layout, turns, disks, 0);
+    is("once it has stopped it is as new", t_drive(disks, STATE, 1, 0), 0); is("and not hung", t_drive(disks, HUNG_IS, 1, 0), 0);
+    rv_nvme[1] = drive; *where = had;
+}
+
 static void selects(void *hw, u64 *layout, void *turns, void *disks) {
     static const char *what[] = {"its partition", "none, though it has a partition", "a volume", "none again, without the volume", "its partition again"};
     static const u64 set[] = {0, 1, 5000, 2, 0}, word[] = {0, NONE, 5000, NONE, 0};
@@ -1637,7 +1659,7 @@ void script(void *hw, u64 *layout, void *turns, void *disks, void *shell, u64 *f
     lengths(hw, layout, turns);
     put("each touch of a ring's memory\n");
     is("is there any", touches > 100, 1); is("while a reset would not wait", unheld, 0); is("still held", *at(63), 0);
-    selects(hw, layout, turns, disks);
+    hung_drive(hw, layout, turns, disks); selects(hw, layout, turns, disks);
     cd_drive(hw, layout, turns, disks);
     vm_ranges[VM * 2] = vm_ranges[VM * 2 + 1] = 0; *at(3) = 0;
     connections(hw, layout, shell, disks, fours, sixes);
