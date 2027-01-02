@@ -1548,7 +1548,21 @@ rv_nvme ¦ nvme-answer-other-drive ¦ line_has(&slots.line, slot) == drive + 1; 
 # What is left in the queue from the round before is taken for an answer.
 rv_nvme ¦ nvme-answer-from-before ¦ (if line_seen(&slots.line, drive) < ENTRIES { 1 } else { 0 }) ¦ (if line_seen(&slots.line, drive) < ENTRIES { 0 } else { 1 })
 # A drive that did not stop is said to have.
-rv_nvme ¦ nvme-hung-is-stopped ¦         hw_word_put(hw, drive_word(drive, STATE), HUNG);⏎        return DRIVES; ¦         hw_word_put(hw, drive_word(drive, STATE), HUNG);⏎        return drive;
+rv_nvme ¦ nvme-hung-is-stopped ¦     if stopped { drive } else { DRIVES } ¦     if stopped { drive } else { drive }
+# A drive that did not stop is not written down as hung: the next request would be given to it.
+rv_nvme ¦ nvme-hung-unwritten ¦ if stopped { NEW } else { HUNG }; ¦ if stopped { NEW } else { WORKS };
+# No drive is ever said to be hung, so its machines wait for it for ever.
+rv_nvme ¦ nvme-hung-never ¦     drive < DRIVES && slots.state[drive as usize] == HUNG ¦     drive < DRIVES && slots.state[drive as usize] == HUNG && drive >= DRIVES
+# A drive that works, or did not start, is said to be hung too.
+rv_nvme ¦ nvme-hung-any ¦     drive < DRIVES && slots.state[drive as usize] == HUNG ¦     drive < DRIVES && slots.state[drive as usize] != NEW
+# A drive that has stopped at last stays hung.
+rv_nvme ¦ nvme-over-still-hung ¦     slots.state[drive as usize] = NEW;⏎    true ¦     slots.state[drive as usize] = HUNG;⏎    true
+# A hung drive is given commands.
+rv_nvme ¦ nvme-hung-works ¦     state[drive as usize] == WORKS⏎ ¦     state[drive as usize] != DEAD⏎
+# A drive that is hung already is told to stop once more, and then counts as set up anew.
+rv_nvme ¦ nvme-late-hung-too ¦ 30000)⏎        || slots.state[drive as usize] != WORKS⏎    { ¦ 30000)⏎        || slots.state[drive as usize] == NEW⏎    {
+# A drive that the firmware got back is set up again at the next request.
+rv_nvme ¦ nvme-stopped-is-new ¦         slots.state[drive as usize] = DEAD; ¦         slots.state[drive as usize] = NEW;
 
 # ---- rv_usb
 
@@ -2470,7 +2484,7 @@ rv_area ¦ area-wait-failure-hidden ¦             return done < DISK_SLOTS; ¦ 
 # Another slot's command that is over is taken for the area's.
 rv_area ¦ area-wait-any-slot ¦ if done < 64 && done % DISK_SLOTS == AREA_SLOT { ¦ if done < 64 {
 # A drive that no longer works is taken for one that did the command.
-rv_area ¦ area-wait-dead-drive ¦         if !drive_works(hw, &mut slots.line, drive) {⏎            return false; ¦         if !drive_works(hw, &mut slots.line, drive) {⏎            return true;
+rv_area ¦ area-wait-dead-drive ¦         if !drive_works(hw, &mut slots.line, &mut slots.state, drive) {⏎            return false; ¦         if !drive_works(hw, &mut slots.line, &mut slots.state, drive) {⏎            return true;
 # A command that took too long counts as done.
 rv_area ¦ area-wait-late-is-done ¦                 all_over(hw, slots, late);⏎                return false; ¦                 all_over(hw, slots, late);⏎                return true;
 # A request is over after its first part.
@@ -2625,11 +2639,15 @@ rv_vm ¦ vm-slot-of-area ¦     while slot < MACHINE_SLOTS {⏎        if slots.
 rv_vm ¦ retry-not-given ¦     if !more || !give_part(hw, slots, slot) { ¦     if !more {
 # A slot is used again while a drive that did not stop still has a command in it.
 rv_vm ¦ vm-slot-still-with-drive ¦             if line_has(&slots.line, slot) == 0 && !usb_loose(hw, slot) { ¦             if !usb_loose(hw, slot) {
-# Outside the proofs: the requests that a drive has which neither answers nor stops are never over for their
-# machines (that a request ends is not part of a contract).
-~rv_vm ¦ vm-hung-keeps-requests ¦             if stopped < DRIVES || drive_hung(hw, drive) { ¦             if stopped < DRIVES {
-# Outside the proofs: it is never looked at again whether such a drive has stopped, so it is not used again.
-~rv_vm ¦ vm-hung-for-good ¦         drive_over(hw, &mut slots.line, drive);⏎ ¦
+# The requests that a drive has which neither answers nor stops are never over for their machines.
+rv_vm ¦ vm-hung-keeps-requests ¦             if stopped < DRIVES || drive_hung(slots, drive) { ¦             if stopped < DRIVES || drive_hung(slots, stopped) {
+# Of a hung drive no request is ended, as it is taken for the one that stopped, which is none.
+rv_vm ¦ vm-hung-ends-none ¦ drive_ends(hw, layout, turns, slots, drive); ¦ drive_ends(hw, layout, turns, slots, stopped);
+# A machine's request to a hung drive takes a slot, and waits.
+rv_vm ¦ vm-hung-takes-slot ¦     if drive_hung(slots, drive_of(hw, vm)) { ¦     if drive_hung(slots, drive_of(hw, vm)) && vm == 0 {
+# Outside the proofs: it is never looked at again whether such a drive has stopped, so it is not used again (that it is
+# looked at is not part of a contract).
+~rv_vm ¦ vm-hung-for-good ¦         drive_over(hw, slots, drive);⏎ ¦
 # Outside the proofs: a drive's request that ended while the volumes waited is never looked at (that a
 # machine gets its answer is not part of a contract).
 ~rv_vm ¦ vm-over-forgotten ¦         if slots.busy[slot as usize] == OVER { ¦         if slots.busy[slot as usize] == OVER && false {
