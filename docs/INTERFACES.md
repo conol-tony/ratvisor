@@ -178,7 +178,7 @@ the `.fill` are one number, changed together.
 | 24576–28671 | `rv_vm` | 64 for each machine. **The stride stays 64, and all are taken**: 62 is `VM_CLOUD` (what it starts with: 0 the small Ubuntu, 1 the cloud image, 2 the UEFI firmware), 63 `VM_HELD` |
 | 45056–45567 | `rv_vm` | whether a processor was called |
 | 45568–78335 | `rv_vm` | 512 for each machine, 8 for each of its processors |
-| 78336–78399 | `rv_nvme` | 16 for each drive |
+| 78336–78399 | | free. `rv_nvme` had each drive's state here; it is in `Slots` now, which the proofs know |
 | 78912–78975 | `rv_nvme` | one count for each machine |
 | 78976–78980 | `rv_nic` | the card's state |
 | 78984–79111, 79112–83207 | `rv_net` | IPv6, and when each IPv6 connection was used |

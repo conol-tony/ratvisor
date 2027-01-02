@@ -74,6 +74,16 @@ New, and described in the [README](README.md#a-system-from-an-iso-image):
 - A disk image for a USB stick has to be made anew, with an `initrd` that `tools/make-guest.sh` made from this version: an older one lacks the `reboot` and `shutdown` below.
 - Such a machine cannot be suspended or cloned as it runs yet. Tested in QEMU only.
 
+### Contracts that say more
+
+Nothing that a user sees is different.
+
+- **Whether an NVMe drive is hung is proved now.** Which drive works, did not start, or was told to stop and has not was in a shared word, of which the proofs know nothing. It is in the
+  table of the requests now (`Slots`), so `drive_hung` says yes exactly if it is so, and after each look at the drives no request waits for a hung one.
+- **The address outside is the lease's.** `outside_address` only promised a number below 2³², so one that was always 0 would have passed
+  ([#2](https://github.com/conol-tony/ratvisor/issues/2)). For IPv6, `outside_six` has the link's address, or 0 if its time or the router's is over at some time; that this time is now is not proved, as
+  the contracts have no clock.
+
 ### Microcode
 
 - **Microcode updates at boot, on Intel's processors.** If `\EFI\ratvisor\microcode.bin` is there, each processor loads the newest update of it that is meant
