@@ -1807,8 +1807,9 @@ fn placed(hw: &Hw, vm: u64) -> u64
 /// Gives a slot's request, or the next part of it, to where its machine's disk is.
 fn give_part(hw: &Hw, slots: &mut Slots, slot: u64) -> bool
     requires { (slot < 32) × (specs.get_or slots.old.waits slot 0 ≡ 1) }
-    ensures same { specs.SameWanted slots.old slots.new }
-    ensures no { result ≡ false → slots.new ≡ record slots.old { line = slots.new.line } }
+    ensures same { specs.WantedStill slots.old slots.new }
+    ensures opens { specs.Opens slots.old slots.new slot }
+    ensures no { result ≡ false → slots.new ≡ record slots.old { state = slots.new.state; line = slots.new.line } }
     ensures goes { result ≡ true → specs.get_or slots.new.busy slot 0 ≡ 1 }
     ensures others { (i : ℕ) → i ≢ slot → specs.get_or slots.new.busy i 0 ≡ specs.get_or slots.old.busy i 0 }
 {
@@ -1935,6 +1936,8 @@ fn drives_done(hw: &mut Hw, layout: &Layout, turns: &mut Turns, slots: &mut Slot
 fn drive_ends(hw: &mut Hw, layout: &Layout, turns: &mut Turns, slots: &mut Slots, drive: u64)
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
+    ensures only { specs.EndsOnly slots.old slots.new }
+    ensures none { drive < 4 → specs.NoneWith slots.new hw.new.disk drive 32 }
 {
     let mut slot: u64 = 0;
     while slot < DISK_SLOTS {
@@ -1952,9 +1955,11 @@ fn drive_ends(hw: &mut Hw, layout: &Layout, turns: &mut Turns, slots: &mut Slots
 /// Ends the requests of each drive that has had one of them for too long. It says whether any drive has work.
 /// If such a drive does not even stop, its requests are over for the machines all the same; but their slots
 /// are not used again until it has stopped, since it may still reach for their buffers (`slot_for`).
+/// So after this no machine waits for a drive that is hung.
 fn drives_late(hw: &mut Hw, layout: &Layout, turns: &mut Turns, slots: &mut Slots) -> bool
     requires { specs.LayoutFits (specs.layout_of layout.now) × specs.Shells hw.old }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
+    ensures ended { specs.NoneHung slots.new hw.new.disk 32 }
 {
     let mut busy = false;
     let mut slot: u64 = 0;
@@ -1963,7 +1968,7 @@ fn drives_late(hw: &mut Hw, layout: &Layout, turns: &mut Turns, slots: &mut Slot
             busy = true;
             let drive = drive_of(hw, slots.vm[slot as usize]);
             let stopped = slot_late(hw, slots, slot);
-            if stopped < DRIVES || drive_hung(hw, drive) {
+            if stopped < DRIVES || drive_hung(slots, drive) {
                 drive_ends(hw, layout, turns, slots, drive);
             }
         }
@@ -1971,7 +1976,7 @@ fn drives_late(hw: &mut Hw, layout: &Layout, turns: &mut Turns, slots: &mut Slot
     }
     let mut drive: u64 = 0;
     while drive < DRIVES {
-        drive_over(hw, &mut slots.line, drive);
+        drive_over(hw, slots, drive);
         drive += 1;
     }
     busy
@@ -2059,8 +2064,11 @@ fn drive_take(hw: &mut Hw, layout: &Layout, turns: &mut Turns, slots: &mut Slots
           × specs.VmFits (specs.layout_of layout.now) (specs.vm_of base size 0) × specs.OfVm hw.old vm base size × (vm < 64)
     }
     ensures { specs.CopiesOnlyIn hw.old hw.new }
+    ensures hung {
+        (drive : ℕ) → specs.Is slots.old.state drive 3 → hw.old.disk (vm % 65) 1 ≡ drive + 1 → slots.new ≡ slots.old
+    }
 {
-    if drive_hung(hw, drive_of(hw, vm)) {
+    if drive_hung(slots, drive_of(hw, vm)) {
         return hung_take(hw, layout, turns, base, size, vm);
     }
     let slot = slot_for(hw, slots, vm);

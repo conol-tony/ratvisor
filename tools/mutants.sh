@@ -1548,7 +1548,32 @@ rv_nvme ¦ nvme-answer-other-drive ¦ line_has(&slots.line, slot) == drive + 1; 
 # What is left in the queue from the round before is taken for an answer.
 rv_nvme ¦ nvme-answer-from-before ¦ (if line_seen(&slots.line, drive) < ENTRIES { 1 } else { 0 }) ¦ (if line_seen(&slots.line, drive) < ENTRIES { 0 } else { 1 })
 # A drive that did not stop is said to have.
-rv_nvme ¦ nvme-hung-is-stopped ¦         hw_word_put(hw, drive_word(drive, STATE), HUNG);⏎        return DRIVES; ¦         hw_word_put(hw, drive_word(drive, STATE), HUNG);⏎        return drive;
+rv_nvme ¦ nvme-hung-is-stopped ¦     if stopped { drive } else { DRIVES } ¦     if stopped { drive } else { drive }
+# A drive that did not stop is not written down as hung: the next request would be given to it.
+rv_nvme ¦ nvme-hung-unwritten ¦ if stopped { NEW } else { HUNG }; ¦ if stopped { NEW } else { WORKS };
+# No drive is ever said to be hung, so its machines wait for it for ever.
+rv_nvme ¦ nvme-hung-never ¦     drive < DRIVES && slots.state[drive as usize] == HUNG ¦     drive < DRIVES && slots.state[drive as usize] == HUNG && drive >= DRIVES
+# A drive that works, or did not start, is said to be hung too.
+rv_nvme ¦ nvme-hung-any ¦     drive < DRIVES && slots.state[drive as usize] == HUNG ¦     drive < DRIVES && slots.state[drive as usize] != NEW
+# A drive that has stopped at last stays hung.
+rv_nvme ¦ nvme-over-still-hung ¦     slots.state[drive as usize] = NEW;⏎    true ¦     slots.state[drive as usize] = HUNG;⏎    true
+# A hung drive is given commands.
+rv_nvme ¦ nvme-hung-works ¦     state[drive as usize] == WORKS⏎ ¦     state[drive as usize] != DEAD⏎
+# A drive that is hung already is told to stop once more, and then counts as set up anew.
+rv_nvme ¦ nvme-late-hung-too ¦ 30000)⏎        || slots.state[drive as usize] != WORKS⏎    { ¦ 30000)⏎        || slots.state[drive as usize] == NEW⏎    {
+# A drive that the firmware got back is set up again at the next request.
+rv_nvme ¦ nvme-stopped-is-new ¦         slots.state[drive as usize] = DEAD; ¦         slots.state[drive as usize] = NEW;
+# A request for one drive has the next one, which may be hung, as not used yet: it is set up while it may still reach for its buffers.
+rv_nvme ¦ nvme-go-resets-other ¦     hand(&mut slots.line, hw, drive, slot, &next.words); ¦     slots.state[((drive + 1) % DRIVES) as usize] = NEW;⏎    hand(&mut slots.line, hw, drive, slot, &next.words);
+# So does the answer of another drive.
+rv_nvme ¦ nvme-answer-resets-other ¦     slots.said[slot as usize] = done;⏎    slots.busy[slot as usize] = 0; ¦     slots.said[slot as usize] = done;⏎    slots.state[((drive + 1) % DRIVES) as usize] = NEW;⏎    slots.busy[slot as usize] = 0;
+# So does a request for a USB disk.
+rv_usb ¦ usb-go-resets-drive ¦     slots.since[slot as usize] = turn;⏎ ¦     slots.since[slot as usize] = turn;⏎    slots.state[0] = 0;⏎
+# So does a command of the volumes' area that took too long.
+rv_area ¦ area-late-resets-other ¦                 all_over(hw, slots, late);⏎ ¦                 all_over(hw, slots, late);⏎                slots.state[((late + 1) % DRIVES) as usize] = 0;⏎
+# Outside the proofs: a drive that was told to stop and did not is not written down as hung, and is used on (that it did not stop is
+# what the drive says, which no contract has). tools/test-regress.sh sees it, with a drive that works, does not answer for 30 s and does not stop.
+~rv_nvme ¦ nvme-late-not-hung ¦     told_to_stop(&mut slots.state, drive, stopped); ¦     if stopped {⏎        told_to_stop(&mut slots.state, drive, stopped);⏎    }
 
 # ---- rv_usb
 
@@ -2306,6 +2331,16 @@ rv_net ¦ six-takes-not-autonomous ¦ at_one(m, at + 2) == 64 && at_one(m, at + 
 rv_net ¦ six-router-stays ¦         link.router_until = 0; ¦         link.router_until = now;
 # The name server is taken from the wrong place of the option.
 rv_net ¦ six-names-place ¦ link.names = at_six(m, at + 8); ¦ link.names = at_six(m, at);
+# ratvisor's own address outside is never known: the shell shows none, and a gateway may have the network outside (ratvisor#2).
+rv_net ¦ outside-address-none ¦     ensures is { result ≡ lease.now.address % 4294967296 }⏎{⏎    address(lease)⏎} ¦     ensures is { result ≡ lease.now.address % 4294967296 }⏎{⏎    0⏎}
+# The IPv6 address outside is never shown.
+rv_net ¦ outside-six-none ¦     served(&lease.six, now)⏎ ¦     Six { high: 0, low: 0 }⏎
+# The IPv6 address outside is kept when no router serves it any more.
+rv_net ¦ outside-six-router-over ¦     if link.until <= now || link.router_until <= now { ¦     if link.until <= now {
+# The IPv6 address outside is kept when its own time is over.
+rv_net ¦ outside-six-time-over ¦     if link.until <= now || link.router_until <= now { ¦     if link.router_until <= now {
+# Outside the proofs: the shell asks for the IPv6 address as at the start, so its time is never over (the contracts have no clock).
+~rv_shell ¦ outside-six-no-clock ¦ outside_six(lease, seconds(hw)) ¦ outside_six(lease, 0)
 # An option is stepped over by too little.
 rv_net ¦ six-option-step ¦         at += size * 8; ¦         at += size;
 # The headers are written after the machine has got the frame; over IPv6; and for what answers a connection.
@@ -2460,7 +2495,7 @@ rv_area ¦ area-wait-failure-hidden ¦             return done < DISK_SLOTS; ¦ 
 # Another slot's command that is over is taken for the area's.
 rv_area ¦ area-wait-any-slot ¦ if done < 64 && done % DISK_SLOTS == AREA_SLOT { ¦ if done < 64 {
 # A drive that no longer works is taken for one that did the command.
-rv_area ¦ area-wait-dead-drive ¦         if !drive_works(hw, &mut slots.line, drive) {⏎            return false; ¦         if !drive_works(hw, &mut slots.line, drive) {⏎            return true;
+rv_area ¦ area-wait-dead-drive ¦         if !drive_works(hw, &mut slots.line, &mut slots.state, drive) {⏎            return false; ¦         if !drive_works(hw, &mut slots.line, &mut slots.state, drive) {⏎            return true;
 # A command that took too long counts as done.
 rv_area ¦ area-wait-late-is-done ¦                 all_over(hw, slots, late);⏎                return false; ¦                 all_over(hw, slots, late);⏎                return true;
 # A request is over after its first part.
@@ -2615,11 +2650,15 @@ rv_vm ¦ vm-slot-of-area ¦     while slot < MACHINE_SLOTS {⏎        if slots.
 rv_vm ¦ retry-not-given ¦     if !more || !give_part(hw, slots, slot) { ¦     if !more {
 # A slot is used again while a drive that did not stop still has a command in it.
 rv_vm ¦ vm-slot-still-with-drive ¦             if line_has(&slots.line, slot) == 0 && !usb_loose(hw, slot) { ¦             if !usb_loose(hw, slot) {
-# Outside the proofs: the requests that a drive has which neither answers nor stops are never over for their
-# machines (that a request ends is not part of a contract).
-~rv_vm ¦ vm-hung-keeps-requests ¦             if stopped < DRIVES || drive_hung(hw, drive) { ¦             if stopped < DRIVES {
-# Outside the proofs: it is never looked at again whether such a drive has stopped, so it is not used again.
-~rv_vm ¦ vm-hung-for-good ¦         drive_over(hw, &mut slots.line, drive);⏎ ¦
+# The requests that a drive has which neither answers nor stops are never over for their machines.
+rv_vm ¦ vm-hung-keeps-requests ¦             if stopped < DRIVES || drive_hung(slots, drive) { ¦             if stopped < DRIVES || drive_hung(slots, stopped) {
+# Of a hung drive no request is ended, as it is taken for the one that stopped, which is none.
+rv_vm ¦ vm-hung-ends-none ¦ drive_ends(hw, layout, turns, slots, drive); ¦ drive_ends(hw, layout, turns, slots, stopped);
+# A machine's request to a hung drive takes a slot, and waits.
+rv_vm ¦ vm-hung-takes-slot ¦     if drive_hung(slots, drive_of(hw, vm)) { ¦     if drive_hung(slots, drive_of(hw, vm)) && vm == 0 {
+# Outside the proofs: it is never looked at again whether such a drive has stopped, so it is not used again (that it is
+# looked at is not part of a contract).
+~rv_vm ¦ vm-hung-for-good ¦         drive_over(hw, slots, drive);⏎ ¦
 # Outside the proofs: a drive's request that ended while the volumes waited is never looked at (that a
 # machine gets its answer is not part of a contract).
 ~rv_vm ¦ vm-over-forgotten ¦         if slots.busy[slot as usize] == OVER { ¦         if slots.busy[slot as usize] == OVER && false {

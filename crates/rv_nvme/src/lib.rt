@@ -58,11 +58,11 @@ const SETUP: u64 = 0;
 const SETUP_DONE: u64 = 0x1000;
 const ABOUT: u64 = 0x2000;
 
-// The drives' and slots' words among those that the processors share.
+// The machines' words of this crate among those that the processors share. The drives' states were there too, and are in
+// `Slots.state` now: nobody but the shell's processor has to do with a drive, and of a shared word nothing is known.
 const WORDS: u64 = 78336;
-const STATE: u64 = 0;
 
-// A drive's state.
+// A drive's state, in `Slots.state`.
 const NEW: u64 = 0;
 const WORKS: u64 = 1;
 const DEAD: u64 = 2;
@@ -95,12 +95,6 @@ const ENTRIES: u64 = 64;
 pub const FLUSH: u64 = 0;
 pub const WRITE: u64 = 1;
 pub const READ: u64 = 2;
-
-fn drive_word(drive: u64, word: u64) -> u64
-    ensures { result < 78400 }
-{
-    WORDS + drive % DRIVES * 16 + word % 16
-}
 
 /// Of a slot in `Slots.busy`: the drive has done with it, and `said` has how it went.
 pub const OVER: u64 = 2;
@@ -263,7 +257,8 @@ unsafe extern "C" {
 /// The last slot is that of the request that the firmware has. `tries` is how often a part of the request was tried
 /// again. `waits` is 1 from when a request is taken from the machine until the machine is told that it has ended; and `on`
 /// has, by machine, the number of the USB device with its disk, and 1, or 0. `anew` is how often the machine's ring had
-/// begun anew when the request was taken from it: one that has begun anew since is not told of the request.
+/// begun anew when the request was taken from it: one that has begun anew since is not told of the request. `state` has how
+/// each drive is: not used yet (0), or it works (1), or did not start (2), or was told to stop and has not (3, `drive_hung`).
 ///
 /// Whatever a drive has, or has done and nobody looked at, its machine still waits for (`open`). That is so of every such
 /// table at all times, so also when the volumes' code, which knows nothing of slots, has had it.
@@ -284,6 +279,7 @@ pub struct Slots {
     pub waits: [u64; 33],
     pub anew: [u64; 33],
     pub on: [u64; 64],
+    pub state: [u64; 4],
     pub line: Line,
     pub board: Board,
     ghost open: { specs.Awaited busy waits },
@@ -293,6 +289,7 @@ pub struct Slots {
 pub fn new_slots(hw: &Hw) -> Slots
     ensures { (s : ℕ) → result.line.out s ≡ 0 }
     ensures known { (drive which : ℕ) → drive < 4 → which < 2 → result.line.known drive which ≡ 0 }
+    ensures unused { (drive : ℕ) → specs.get_or result.state drive 0 ≡ 0 }
 {
     Slots {
         busy: [0; 33],
@@ -310,6 +307,7 @@ pub fn new_slots(hw: &Hw) -> Slots
         waits: [0; 33],
         anew: [0; 33],
         on: [0; 64],
+        state: [NEW; 4],
         line: line_new(hw),
         board: board_new(hw),
     }
@@ -483,24 +481,27 @@ fn drive_start(hw: &Hw, line: &mut Line, drive: u64) -> bool
 pub fn drive_of(hw: &Hw, vm: u64) -> u64
     ensures { result ≤ 4 }
     ensures which { result < 4 → result + 1 ≡ hw.now.disk (vm % 65) 1 }
+    ensures none { result ≡ 4 → (hw.now.disk (vm % 65) 1 ≡ 0) ⊎ (4 < hw.now.disk (vm % 65) 1) }
 {
     let drive = hw_disk_at(hw, vm % 65, 1);
     if drive >= 1 && drive <= DRIVES { drive - 1 } else { DRIVES }
 }
 
-/// Whether a drive works; one that ratvisor has not used yet is set up first.
-pub fn drive_works(hw: &Hw, line: &mut Line, drive: u64) -> bool
+/// Whether a drive works; one that ratvisor has not used yet is set up first. One that is hung, or did not start, stays so.
+pub fn drive_works(hw: &Hw, line: &mut Line, state: &mut [u64; 4], drive: u64) -> bool
     ensures { specs.After line.old line.new × (line.new.turn ≡ line.old.turn) }
     ensures out { (s : ℕ) → (line.new.out s ≡ 0) ⊎ (line.new.out s ≡ line.old.out s) }
+    ensures works { result ≡ true → specs.Is state.new drive 1 }
+    ensures states { specs.Started state.old state.new drive }
 {
     if drive >= DRIVES || !hw_nvme_there(hw, drive) {
         return false;
     }
-    if hw_word_get(hw, drive_word(drive, STATE)) == NEW {
+    if state[drive as usize] == NEW {
         let works = drive_start(hw, line, drive);
-        hw_word_put(hw, drive_word(drive, STATE), if works { WORKS } else { DEAD });
+        state[drive as usize] = if works { WORKS } else { DEAD };
     }
-    hw_word_get(hw, drive_word(drive, STATE)) == WORKS
+    state[drive as usize] == WORKS
 }
 
 /// The most bytes that the drive takes at once, or a slot's buffer if that is less. Pages are 4 KiB.
@@ -625,11 +626,12 @@ fn hand(line: &mut Line, hw: &Hw, drive: u64, slot: u64, words: &[u64; 8])
 /// request goes through `machine_go`.
 pub fn slot_go(hw: &Hw, slots: &mut Slots, slot: u64) -> bool
     requires { (slot < 32) × (slot ≡ 31 → specs.Ready slots.old) × (slot ≢ 31 → specs.get_or slots.old.waits slot 0 ≡ 1) }
-    ensures same { specs.SameWanted slots.old slots.new }
+    ensures same { specs.WantedStill slots.old slots.new }
+    ensures opens { specs.Opens slots.old slots.new slot }
     ensures later { specs.After slots.old.line slots.new.line }
     ensures gave { result ≡ true → specs.Gave slots.old slots.new slot }
     ensures kept { result ≡ false → (slots.new.line.turn ≡ slots.old.line.turn) }
-    ensures no { result ≡ false → slots.new ≡ record slots.old { line = slots.new.line } }
+    ensures no { result ≡ false → slots.new ≡ record slots.old { state = slots.new.state; line = slots.new.line } }
     ensures goes { result ≡ true → specs.get_or slots.new.busy slot 0 ≡ 1 }
     ensures others { (i : ℕ) → i ≢ slot → specs.get_or slots.new.busy i 0 ≡ specs.get_or slots.old.busy i 0 }
     ensures on { (slots.new.on ≡ slots.old.on) × (slots.new.tries ≡ slots.old.tries) }
@@ -641,7 +643,7 @@ pub fn slot_go(hw: &Hw, slots: &mut Slots, slot: u64) -> bool
         return false;
     }
     let drive = placed - 1;
-    if !drive_works(hw, &mut slots.line, drive) || line_has(&slots.line, slot) != 0
+    if !drive_works(hw, &mut slots.line, &mut slots.state, drive) || line_has(&slots.line, slot) != 0
         || !line_known(&slots.line, drive, 0)
     {
         return false;
@@ -671,8 +673,9 @@ pub fn slot_go(hw: &Hw, slots: &mut Slots, slot: u64) -> bool
 /// The same for a machine's request to its partition. The volumes' area's slot is not for those.
 pub fn machine_go(hw: &Hw, slots: &mut Slots, slot: u64) -> bool
     requires { (slot < 32) × (specs.get_or slots.old.waits slot 0 ≡ 1) }
-    ensures same { specs.SameWanted slots.old slots.new }
-    ensures no { result ≡ false → slots.new ≡ record slots.old { line = slots.new.line } }
+    ensures same { specs.WantedStill slots.old slots.new }
+    ensures opens { specs.Opens slots.old slots.new slot }
+    ensures no { result ≡ false → slots.new ≡ record slots.old { state = slots.new.state; line = slots.new.line } }
     ensures goes { result ≡ true → specs.get_or slots.new.busy slot 0 ≡ 1 }
     ensures others { (i : ℕ) → i ≢ slot → specs.get_or slots.new.busy i 0 ≡ specs.get_or slots.old.busy i 0 }
     ensures on { slots.new.on ≡ slots.old.on }
@@ -726,7 +729,7 @@ pub fn nvme_poll(hw: &Hw, slots: &mut Slots, drive: u64) -> u64
     ensures given_up { 64 < result → specs.GivenUp slots.old slots.new (result - 65) }
     ensures ends { specs.Ends slots.old slots.new result }
 {
-    if drive >= DRIVES || !hw_nvme_there(hw, drive) || hw_word_get(hw, drive_word(drive, STATE)) != WORKS {
+    if drive >= DRIVES || !hw_nvme_there(hw, drive) || slots.state[drive as usize] != WORKS {
         return 64;
     }
     // The drive turns its mark each time that it has gone round its queue of 64.
@@ -753,53 +756,74 @@ pub fn nvme_poll(hw: &Hw, slots: &mut Slots, drive: u64) -> u64
 /// it is not used again until it has (`drive_over`).
 pub fn slot_late(hw: &Hw, slots: &mut Slots, slot: u64) -> u64
     requires { slot < 32 }
-    ensures same { specs.SameAsked slots.old slots.new }
+    ensures same { specs.AskedStill slots.old slots.new }
     ensures later { specs.After slots.old.line slots.new.line × (slots.new.line.turn ≡ slots.old.line.turn) }
+    ensures only { slots.new ≡ record slots.old { state = slots.new.state; line = slots.new.line } }
     ensures low { result ≤ 4 }
-    ensures none { result ≡ 4 → slots.new ≡ slots.old }
+    ensures none { result ≡ 4 → slots.new ≡ record slots.old { state = slots.new.state } }
+    ensures hangs {
+        result ≡ 4 → (slots.new.state ≡ slots.old.state)
+          ⊎ ((drive : ℕ) × (hw.now.disk (specs.get_or slots.old.vm slot 0 % 65) 1 ≡ drive + 1) × specs.Hangs slots.old.state slots.new.state drive)
+    }
     ensures over { result < 4 → specs.Cleared slots.old.line slots.new.line result }
+    ensures anew { result < 4 → specs.Is slots.old.state result 1 × (slots.new.state ≡ specs.set slots.old.state result 0) }
 {
     let drive = drive_of(hw, slots.vm[slot as usize]);
     if drive >= DRIVES || slots.busy[slot as usize] != 1 || !past(hw, slots.since[slot as usize], 30000)
-        || hw_word_get(hw, drive_word(drive, STATE)) != WORKS
+        || slots.state[drive as usize] != WORKS
     {
         return DRIVES;
     }
-    if !drive_stop(hw, drive) || !line_clear(&mut slots.line, hw, drive) {
-        hw_word_put(hw, drive_word(drive, STATE), HUNG);
-        return DRIVES;
-    }
-    hw_word_put(hw, drive_word(drive, STATE), NEW);
-    drive
+    let stopped = drive_stop(hw, drive) && line_clear(&mut slots.line, hw, drive);
+    told_to_stop(&mut slots.state, drive, stopped);
+    if stopped { drive } else { DRIVES }
+}
+
+/// Writes down what became of a drive that worked and was told to stop: it is set up anew when it is used next, or it is hung.
+fn told_to_stop(state: &mut [u64; 4], drive: u64, stopped: bool)
+    requires { specs.Is state.old drive 1 }
+    ensures stops { stopped ≡ true → state.new ≡ specs.set state.old drive 0 }
+    ensures hangs { stopped ≡ false → specs.Hangs state.old state.new drive }
+{
+    state[drive as usize] = if stopped { NEW } else { HUNG };
 }
 
 /// Whether a drive was told to stop and has not.
-pub fn drive_hung(hw: &Hw, drive: u64) -> bool
-    ensures { result ≡ true → drive < 4 }
+pub fn drive_hung(slots: &Slots, drive: u64) -> bool
+    ensures { result ≡ true → specs.Is slots.now.state drive 3 }
+    ensures not { result ≡ false → ¬ specs.Is slots.now.state drive 3 }
 {
-    drive < DRIVES && hw_word_get(hw, drive_word(drive, STATE)) == HUNG
+    drive < DRIVES && slots.state[drive as usize] == HUNG
 }
 
 /// Looks whether a drive that did not stop now has. Then all that it had is over, and it is set up anew when it is used next.
-pub fn drive_over(hw: &Hw, line: &mut Line, drive: u64) -> bool
-    ensures { specs.After line.old line.new × (line.new.turn ≡ line.old.turn) }
+pub fn drive_over(hw: &Hw, slots: &mut Slots, drive: u64) -> bool
+    ensures { specs.After slots.old.line slots.new.line × (slots.new.line.turn ≡ slots.old.line.turn) }
+    ensures same { slots.new ≡ record slots.old { state = slots.new.state; line = slots.new.line } }
+    ensures over {
+        result ≡ true → specs.Is slots.old.state drive 3 × specs.Cleared slots.old.line slots.new.line drive
+          × (slots.new.state ≡ specs.set slots.old.state drive 0)
+    }
+    ensures no { result ≡ false → slots.new ≡ slots.old }
 {
-    if !drive_hung(hw, drive) || !line_clear(line, hw, drive) {
+    if !drive_hung(slots, drive) || !line_clear(&mut slots.line, hw, drive) {
         return false;
     }
-    hw_word_put(hw, drive_word(drive, STATE), NEW);
+    slots.state[drive as usize] = NEW;
     true
 }
 
-/// Stops the drives, for the firmware to have them back.
-pub fn nvme_stop(hw: &Hw)
+/// Stops the drives, for the firmware to have them back. None is used again after this.
+pub fn nvme_stop(hw: &Hw, slots: &mut Slots)
+    ensures { slots.new ≡ record slots.old { state = slots.new.state } }
+    ensures dead { (drive : ℕ) → drive < 4 → specs.get_or slots.new.state drive 0 ≡ 2 }
 {
     let mut drive: u64 = 0;
     while drive < DRIVES {
         if hw_nvme_there(hw, drive) {
             drive_stop(hw, drive);
-            hw_word_put(hw, drive_word(drive, STATE), DEAD);
         }
+        slots.state[drive as usize] = DEAD;
         drive += 1;
     }
 }

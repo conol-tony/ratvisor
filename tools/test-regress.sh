@@ -8,7 +8,8 @@
 # no place; the console of a machine that has another's number; a machine that is asked to stand still; `system boot` with a
 # network card that does not stop; which processors a machine is given to where they are of two kinds, P and E cores; when a machine's gate opens as it starts, and that it stays shut after a start that does not end; a place that is worn out; which inventories the shell takes; what is said of the network card and its uplink; and a disk's answer that comes while the USB controller goes back. Then net-uplink.py's cards that do not do as they are told. Needs no KVM and no root.
 #
-# A CD drive: what it says of itself, and requests that it does not do.
+# A CD drive: what it says of itself, and requests that it does not do. An NVMe drive that is set up, gets a request, and
+# neither answers it in 30 s nor stops: it is hung then, its requests fail, and it is used again when it has stopped. And one that stops.
 #
 # usage: test-regress.sh [OUT]      (default OUT: build/regress; run tools/build.sh first)
 set -euo pipefail
@@ -66,9 +67,9 @@ objects+=($out/regress.rts)
 $rattle imports --crate-name regress --output $out/imports.o "${objects[@]}" $library/core/core.rts
 gcc -c -O1 -ffreestanding -fno-stack-protector -fno-pic -mno-red-zone -mgeneral-regs-only -Iboot -I$out -o $out/regress.o tools/regress/regress.c
 # The assembly layer as it is built, with the names of the memory that the script looks at.
-objcopy $(printf -- '--globalize-symbol=%s ' shared_words given_words vm_ranges rv_sectors rv_mac rv_buffer area_memory rv_nic rv_nic_kind rv_files cpu_count taken_words) build/hv.o $out/hv.o
+objcopy $(printf -- '--globalize-symbol=%s ' shared_words given_words vm_ranges rv_sectors rv_mac rv_buffer area_memory rv_nic rv_nic_kind rv_files cpu_count taken_words rv_nvme rv_disk_at) build/hv.o $out/hv.o
 wraps=()
-for name in hw_vm_ask16 hw_vm_get16 hw_vm_put16 hw_vm_put64 hw_vm_say hw_vm_buffer hw_out8 hw_in8 hw_rdmsr hw_wrmsr hw_ipi hw_vmread hw_vmwrite hw_vmclear hw_vmptrld hw_store_page hw_nic_get hw_nic_put hw_usb_there hw_usb_get hw_usb_put hw_word_put hw_index hw_cpus hw_cpuid hw_wait hw_fresh hw_slot_save hw_slot_out hw_slot_in; do wraps+=(--wrap=$name); done
+for name in hw_vm_ask16 hw_vm_get16 hw_vm_put16 hw_vm_put64 hw_vm_say hw_vm_buffer hw_out8 hw_in8 hw_rdmsr hw_wrmsr hw_ipi hw_vmread hw_vmwrite hw_vmclear hw_vmptrld hw_store_page hw_nic_get hw_nic_put hw_usb_there hw_usb_get hw_usb_put hw_word_put hw_index hw_cpus hw_cpuid hw_wait hw_fresh hw_slot_save hw_slot_out hw_slot_in hw_nvme_put line_setup; do wraps+=(--wrap=$name); done
 ld -m elf_x86_64 -static -nostdlib -z noexecstack --no-warn-rwx-segments -T boot/hv.ld -e t_start "${wraps[@]}" -o $out/regress.image $out/hv.o $out/regress.o $out/imports.o
 $rattle link --unproved --crate-name regress --table-space 65536 --output $out/regress --image $out/regress.image "${objects[@]}" $library/core/core.rts
 chmod +x $out/regress

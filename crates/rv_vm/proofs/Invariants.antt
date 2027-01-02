@@ -10,7 +10,7 @@ from Rattle.rv_vm.crate.given use
     answered-given, park-given, parked-given, drained-given, exchange-given, export-given, import-given, reserve_place-given, reserve-given, fork_copy-given, fork_wipe-given,
     release-given, device_in-given, slot_fits-given, hand_in-given, hand_out-given, wipe_stage-given, part_in-given, profile_in-given, clear_place-given, discard-given, forgo-given, send_profile-given, calls_over-given
 from Rattle.rv_area.specs use Coherent
-from Rattle.rv_vm.specs use ClearOnly, Quiet, SameFork, SameWindow, Stepped, HasRecord, SameBinding, vector_words, settled, with_share, OnlyPlace, HasTimer, time_left, with_zeros, AsksOnly, Placed, Walked, walk, lengths, Ordered, PostsIn, SendsBelow, AllCarry, Changed, SamePlace, TakesAt, Filled, IsFree, Awaited, Showed, Full, open_places, PutsIn, PutsOnlyIn, Joined, TakesOnly, vcpu_at, StartsBelow, test_bit, Between, CopiesOnlyIn, OnlyAt, Waits, word, GivesBelow, HasBelow, OnlyFields, entry_controls, get_or, with_fields, HeldAt, HoldsOnly, Looked, OnlyOf, Orderly, Quiet, Shells, Restored, VmLaunchable, VmResumable, config_of, layout_of, root, together, vm_of, xcr0_ok
+from Rattle.rv_vm.specs use ClearOnly, EndsOnly, NoneHung, NoneWith, Quiet, SameFork, SameWindow, Stepped, HasRecord, SameBinding, vector_words, settled, with_share, OnlyPlace, HasTimer, time_left, with_zeros, AsksOnly, Placed, Walked, walk, lengths, Ordered, PostsIn, SendsBelow, AllCarry, Changed, SamePlace, TakesAt, Filled, IsFree, Awaited, Showed, Full, open_places, PutsIn, PutsOnlyIn, Joined, TakesOnly, vcpu_at, StartsBelow, test_bit, Between, CopiesOnlyIn, OnlyAt, Waits, word, GivesBelow, HasBelow, OnlyFields, entry_controls, get_or, with_fields, HeldAt, HoldsOnly, Looked, OnlyOf, Orderly, Quiet, Shells, Restored, VmLaunchable, VmResumable, config_of, layout_of, root, together, vm_of, xcr0_ok
 from Rv.Machine use ready
 from Prim.Native.Nat use ◌%◌, ◌*◌, ◌-◌, ◌/◌
 from RattleGenerated.Prelude use ◌+◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌
@@ -89,12 +89,17 @@ drives_done = record {
 
 abbrev pub drives_late {𝓁} : drives_late-given {𝓁, _}
 drives_late = record {
-  loop-slot = λ now. CopiesOnlyIn now.args.hw.old now.hw.old × Awaited now.slots.old.busy now.slots.old.waits;
-  loop-drive = λ now. CopiesOnlyIn now.args.hw.old now.hw.old × Awaited now.slots.old.busy now.slots.old.waits;
+  loop-slot = λ now. CopiesOnlyIn now.args.hw.old now.hw.old × Awaited now.slots.old.busy now.slots.old.waits
+    × (now.slot ≤ 32) × NoneHung now.slots.old now.hw.old.disk now.slot;
+  loop-drive = λ now. CopiesOnlyIn now.args.hw.old now.hw.old × Awaited now.slots.old.busy now.slots.old.waits
+    × NoneHung now.slots.old now.hw.old.disk 32;
 }
 
 abbrev pub drive_ends {𝓁} : drive_ends-given {𝓁, _}
-drive_ends = record { loop-slot = λ now. CopiesOnlyIn now.args.hw.old now.hw.old × Awaited now.slots.old.busy now.slots.old.waits; }
+drive_ends = record {
+  loop-slot = λ now. CopiesOnlyIn now.args.hw.old now.hw.old × Awaited now.slots.old.busy now.slots.old.waits
+    × (now.slot ≤ 32) × EndsOnly now.args.slots.old now.slots.old × (now.args.drive < 4 → NoneWith now.slots.old now.hw.old.disk now.args.drive now.slot);
+}
 
 abbrev pub slot_for {𝓁} : slot_for-given {𝓁, _}
 slot_for = record {

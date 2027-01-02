@@ -5,6 +5,7 @@ use rv_area::{Disks, detach, disk_sectors, give, has_partition, new_disks, set_b
 use ratvisor::handle;
 use rv_exit::guest_cpuid;
 use rv_hw::{Config, GuestRegs, Hw, Layout, hw_nic_profile, hw_ring_put};
+use rv_nvme::drive_hung;
 use rv_net::{NO_TALK, NO_TALK_SIX, Talk, TalkSix, stage_of};
 use rv_shell::{Report, Shell, admit, job_report, job_step, new_shell, settle_places, start_again, take_key, tend_uplink, shut_in_doubt, test_area, test_graph, test_publish, test_slot, test_uplink, test_way};
 use rv_vm::{alike, profile, start, tell_kind};
@@ -144,6 +145,27 @@ pub extern "C" fn t_disk_step(hw: &mut Hw, layout: &Layout, turns: &mut Turns, d
 {
     let request = disk_step(hw, layout, turns, disks, answer);
     request.kind + request.head % 128 * 256
+}
+
+/// A drive's state, or whether it is hung, or how many slots have a request.
+#[unsafe(no_mangle)]
+pub extern "C" fn t_drive(disks: &mut Disks, what: u64, drive: u64) -> u64
+{
+    if what == 0 {
+        disks.slots.state[(drive % 4) as usize]
+    } else if what == 1 {
+        drive_hung(&disks.slots, drive) as u64
+    } else {
+        let mut many: u64 = 0;
+        let mut slot: u64 = 0;
+        while slot < 33 {
+            if disks.slots.busy[slot as usize] != 0 {
+                many += 1;
+            }
+            slot += 1;
+        }
+        many
+    }
 }
 
 #[unsafe(no_mangle)]

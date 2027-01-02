@@ -23,7 +23,7 @@ from Rattle.rv_vm.types use Fork, Local, Request, Saved, Stage, Turns
 from Rattle.rv_hw.types use GuestRegs
 pub from Rattle.rv_hw.specs use Told
 pub from Rattle.rv_hw.specs use registers, with_zeros
-pub from Rattle.rv_nvme.specs use Awaited, Ends, SameAsked, SameWanted
+pub from Rattle.rv_nvme.specs use Awaited, Ends, Is, Opens, SameAsked, SameWanted, WantedStill
 pub from Rattle.rv_area.specs use Orderly
 pub from Rv.Machine use stamp, with_window
 pub from Rattle.rv_state.specs use DevicesFit, Fits, ProfileFits, vector_mask
@@ -162,6 +162,19 @@ abbrev pub Frees : Slots Slate Traffic → Slots Slate Traffic → ℕ → Type 
 Frees old new slot = (new ≡ record old { busy = new.busy; waits = new.waits })
   × (get_or new.waits slot 0 ≡ 0) × (get_or new.busy slot 0 ≡ 0)
   × ((i : ℕ) → i ≢ slot → (get_or new.waits i 0 ≡ get_or old.waits i 0) × (get_or new.busy i 0 ≡ get_or old.busy i 0))
+
+-- Nothing of the table differs but which requests have ended; and none has begun.
+abbrev pub EndsOnly : Slots Slate Traffic → Slots Slate Traffic → Type 0
+EndsOnly old new = (new ≡ record old { busy = new.busy; waits = new.waits })
+  × ((s : ℕ) → get_or new.busy s 0 ≡ 1 → get_or old.busy s 0 ≡ 1)
+
+-- No slot below `n` has a request that drive `drive` has; `disk` says where the machines' disks are.
+abbrev pub NoneWith : Slots Slate Traffic → (ℕ → ℕ → ℕ) → ℕ → ℕ → Type 0
+NoneWith slots disk drive n = (s : ℕ) → s < n → get_or slots.busy s 0 ≡ 1 → disk (get_or slots.vm s 0 % 65) 1 ≢ drive + 1
+
+-- No slot below `n` has a request that a hung drive has.
+abbrev pub NoneHung : Slots Slate Traffic → (ℕ → ℕ → ℕ) → ℕ → Type 0
+NoneHung slots disk n = (drive : ℕ) → Is slots.state drive 3 → NoneWith slots disk drive n
 
 -- Where the data of a slot is in the buffer; and the lesser of two numbers.
 abbrev pub data_of : ℕ → ℕ
