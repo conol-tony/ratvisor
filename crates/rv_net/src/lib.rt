@@ -506,8 +506,8 @@ fn turn(h: &mut Head, protocol: u64, l4: u64, sender: bool, to: u64, port: u64)
 // Words, the time, and the addresses.
 // ------------------------------------------------------------------------------------------------
 
-/// Seconds since the processor started.
-fn seconds(hw: &Hw) -> u64
+/// Seconds since the processor started. That it is that is not said: the contracts have no clock.
+pub fn seconds(hw: &Hw) -> u64
     ensures { result < 2 ^ 60 }
 {
     let khz = hw_tsc_khz(hw) % 0x1_0000_0000;
@@ -1938,18 +1938,10 @@ fn link_local(high: u64) -> bool
     high / 0x40_0000_0000_0000 == 0x3fa
 }
 
-/// The address outside, or 0 while there is none that a router serves. That `now` is the time is not said: the contracts have no
-/// clock.
-fn address_six(hw: &Hw, link: &Link) -> Six
-    ensures { (result.high ≡ 0) ⊎ (result ≡ link.now.address) }
-    ensures is { (now : ℕ) × (now < 2 ^ 60) × (result ≡ specs.served link.now now) }
-{
-    served(link, seconds(hw))
-}
-
-/// The address outside at a time: none once the address's own time or the router's is over.
+/// The address outside at the time `now`, or 0 if there is none that a router serves then: once the address's own time or the router's is over.
 fn served(link: &Link, now: u64) -> Six
-    ensures { result ≡ specs.served link.now now }
+    ensures { (result.high ≡ 0) ⊎ (result ≡ link.now.address) }
+    ensures is { result ≡ specs.served link.now now }
 {
     if link.until <= now || link.router_until <= now {
         return Six { high: 0, low: 0 };
@@ -2144,7 +2136,7 @@ fn tell(hw: &mut Hw, layout: &Layout, turns: &mut Turns, link: &Link, vm: u64)
     ensures copies { specs.Between hw.old.share hw.new.share (hw.old.share.at (vm % 64)) (hw.old.share.long (vm % 64)) 133120 1524 1 }
     ensures told { specs.Told hw.old hw.new vm }
 {
-    let leads = address_six(hw, link).high != 0;
+    let leads = served(link, seconds(hw)).high != 0;
     let net = network(hw, vm);
     let most = link.most;
     let names = leads && link.names.high != 0;
@@ -2158,13 +2150,13 @@ fn hear(hw: &mut Hw, link: &mut Link, from: Six, mac: u64, m: u64, end: u64)
     ensures { hw.new ≡ hw.old }
 {
     let now = seconds(hw);
-    let had = address_six(hw, link).high;
+    let had = served(link, seconds(hw)).high;
     let own = made_from(turned(hw_net_mac(hw)));
     if heard_six(link, &message(hw, m, end), from, own, now) {
         hw_word_put(hw, SIX_TRIES, 0);
         learn_six(link, from, mac, true);
     }
-    if address_six(hw, link).high != had {
+    if served(link, seconds(hw)).high != had {
         hw_word_put(hw, SIX_SOON, 64);
     }
 }
@@ -2523,7 +2515,7 @@ fn from_machine_six(hw: &mut Hw, layout: &Layout, turns: &mut Turns, link: &mut 
         return nothing(true);
     }
     // Only from its own network.
-    let outside = address_six(hw, link);
+    let outside = served(link, seconds(hw));
     if from.high != net || outside.high == 0 || protocol == ICMP6 && kind != 128 {
         return nothing(true);
     }
@@ -2659,7 +2651,7 @@ fn from_outside_six(hw: &mut Hw, layout: &Layout, turns: &mut Turns, link: &mut 
     let kind = if protocol == ICMP6 { two(&h, 40) / 256 } else { 0 };
     let from = six_in(&h, 8);
     let to = six_in(&h, 24);
-    let outside = address_six(hw, link);
+    let outside = served(link, seconds(hw));
     if kind >= 133 {
         // From this link only, which the 255 hops left show.
         if get8(hw, ip + 7) != 255 || get8(hw, l4 + 1) != 0 || sum_six(hw, ip, rest, ICMP6) != 0 {
@@ -2946,11 +2938,11 @@ fn deliver(hw: &mut Hw, layout: &Layout, turns: &mut Turns, vm: u64, from: u64, 
     net_give(hw, layout, turns, vm, from, len)
 }
 
-/// The IPv6 address outside, for the shell to show, or 0.
-pub fn outside_six(hw: &Hw, lease: &Lease) -> Six
-    ensures { (now : ℕ) × (now < 2 ^ 60) × (result ≡ specs.served lease.now.six now) }
+/// The IPv6 address outside at the time `now` (`seconds`), for the shell to show, or 0.
+pub fn outside_six(lease: &Lease, now: u64) -> Six
+    ensures { result ≡ specs.served lease.now.six now }
 {
-    address_six(hw, &lease.six)
+    served(&lease.six, now)
 }
 
 /// The network's work, on the bootstrap processor. `received` is the length of the frame from
