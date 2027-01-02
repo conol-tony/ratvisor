@@ -1563,6 +1563,17 @@ rv_nvme ¦ nvme-hung-works ¦     state[drive as usize] == WORKS⏎ ¦     state
 rv_nvme ¦ nvme-late-hung-too ¦ 30000)⏎        || slots.state[drive as usize] != WORKS⏎    { ¦ 30000)⏎        || slots.state[drive as usize] == NEW⏎    {
 # A drive that the firmware got back is set up again at the next request.
 rv_nvme ¦ nvme-stopped-is-new ¦         slots.state[drive as usize] = DEAD; ¦         slots.state[drive as usize] = NEW;
+# A request for one drive has the next one, which may be hung, as not used yet: it is set up while it may still reach for its buffers.
+rv_nvme ¦ nvme-go-resets-other ¦     hand(&mut slots.line, hw, drive, slot, &next.words); ¦     slots.state[((drive + 1) % DRIVES) as usize] = NEW;⏎    hand(&mut slots.line, hw, drive, slot, &next.words);
+# So does the answer of another drive.
+rv_nvme ¦ nvme-answer-resets-other ¦     slots.said[slot as usize] = done;⏎    slots.busy[slot as usize] = 0; ¦     slots.said[slot as usize] = done;⏎    slots.state[((drive + 1) % DRIVES) as usize] = NEW;⏎    slots.busy[slot as usize] = 0;
+# So does a request for a USB disk.
+rv_usb ¦ usb-go-resets-drive ¦     slots.since[slot as usize] = turn;⏎ ¦     slots.since[slot as usize] = turn;⏎    slots.state[0] = 0;⏎
+# So does a command of the volumes' area that took too long.
+rv_area ¦ area-late-resets-other ¦                 all_over(hw, slots, late);⏎ ¦                 all_over(hw, slots, late);⏎                slots.state[((late + 1) % DRIVES) as usize] = 0;⏎
+# Outside the proofs: a drive that was told to stop and did not is not written down as hung, and is used on (that it did not stop is
+# what the drive says, which no contract has). tools/test-regress.sh sees it, with a drive that works, does not answer for 30 s and does not stop.
+~rv_nvme ¦ nvme-late-not-hung ¦     told_to_stop(&mut slots.state, drive, stopped); ¦     if stopped {⏎        told_to_stop(&mut slots.state, drive, stopped);⏎    }
 
 # ---- rv_usb
 

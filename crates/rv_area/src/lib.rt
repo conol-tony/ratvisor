@@ -187,7 +187,8 @@ fn all_over(hw: &Hw, slots: &mut Slots, drive: u64)
 /// Waits until the drive has done the area's command, and says whether it went well. That is about the command that
 /// the drive had in the area's slot when this began, and about no other.
 fn wait(hw: &Hw, slots: &mut Slots) -> bool
-    ensures { specs.SameAsked slots.old slots.new }
+    ensures { specs.AskedStill slots.old slots.new }
+    ensures stay { specs.HungStay slots.old.state slots.new.state }
     ensures later { specs.After slots.old.line slots.new.line × (slots.new.line.turn ≡ slots.old.line.turn) }
     ensures said {
         result ≡ true → (slots.old.line.out 31 ≢ 0)
@@ -225,6 +226,7 @@ pub fn area_driven(hw: &Hw) -> bool
 fn works(hw: &Hw, line: &mut Line, state: &mut [u64; 4]) -> bool
     ensures { specs.After line.old line.new × (line.new.turn ≡ line.old.turn) }
     ensures out { (line.new.out 31 ≡ 0) ⊎ (line.new.out 31 ≡ line.old.out 31) }
+    ensures stay { specs.HungStay state.old state.new }
 {
     usb_has(hw, AREA_DISK) || drive_works(hw, line, state, drive_of(hw, AREA_DISK))
 }
@@ -233,7 +235,8 @@ fn works(hw: &Hw, line: &mut Line, state: &mut [u64; 4]) -> bool
 /// `NOT_DONE`.
 fn next_part(hw: &Hw, slots: &mut Slots) -> u64
     requires { specs.Ready slots.old × (specs.get_or slots.old.vm 31 0 ≡ 64) }
-    ensures same { specs.SameAsked slots.old slots.new }
+    ensures same { specs.AskedStill slots.old slots.new }
+    ensures stay { specs.HungStay slots.old.state slots.new.state }
     ensures did {
         result ≢ 18446744073709551615 → specs.After slots.old.line slots.new.line
           × (slots.new.line.turn ≡ slots.old.line.turn + 1)

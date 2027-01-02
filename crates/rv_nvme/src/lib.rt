@@ -626,7 +626,8 @@ fn hand(line: &mut Line, hw: &Hw, drive: u64, slot: u64, words: &[u64; 8])
 /// request goes through `machine_go`.
 pub fn slot_go(hw: &Hw, slots: &mut Slots, slot: u64) -> bool
     requires { (slot < 32) × (slot ≡ 31 → specs.Ready slots.old) × (slot ≢ 31 → specs.get_or slots.old.waits slot 0 ≡ 1) }
-    ensures same { specs.SameWanted slots.old slots.new }
+    ensures same { specs.WantedStill slots.old slots.new }
+    ensures opens { specs.Opens slots.old slots.new slot }
     ensures later { specs.After slots.old.line slots.new.line }
     ensures gave { result ≡ true → specs.Gave slots.old slots.new slot }
     ensures kept { result ≡ false → (slots.new.line.turn ≡ slots.old.line.turn) }
@@ -672,7 +673,8 @@ pub fn slot_go(hw: &Hw, slots: &mut Slots, slot: u64) -> bool
 /// The same for a machine's request to its partition. The volumes' area's slot is not for those.
 pub fn machine_go(hw: &Hw, slots: &mut Slots, slot: u64) -> bool
     requires { (slot < 32) × (specs.get_or slots.old.waits slot 0 ≡ 1) }
-    ensures same { specs.SameWanted slots.old slots.new }
+    ensures same { specs.WantedStill slots.old slots.new }
+    ensures opens { specs.Opens slots.old slots.new slot }
     ensures no { result ≡ false → slots.new ≡ record slots.old { state = slots.new.state; line = slots.new.line } }
     ensures goes { result ≡ true → specs.get_or slots.new.busy slot 0 ≡ 1 }
     ensures others { (i : ℕ) → i ≢ slot → specs.get_or slots.new.busy i 0 ≡ specs.get_or slots.old.busy i 0 }
@@ -754,7 +756,7 @@ pub fn nvme_poll(hw: &Hw, slots: &mut Slots, drive: u64) -> u64
 /// it is not used again until it has (`drive_over`).
 pub fn slot_late(hw: &Hw, slots: &mut Slots, slot: u64) -> u64
     requires { slot < 32 }
-    ensures same { specs.SameAsked slots.old slots.new }
+    ensures same { specs.AskedStill slots.old slots.new }
     ensures later { specs.After slots.old.line slots.new.line × (slots.new.line.turn ≡ slots.old.line.turn) }
     ensures only { slots.new ≡ record slots.old { state = slots.new.state; line = slots.new.line } }
     ensures low { result ≤ 4 }
@@ -764,7 +766,7 @@ pub fn slot_late(hw: &Hw, slots: &mut Slots, slot: u64) -> u64
           ⊎ ((drive : ℕ) × (hw.now.disk (specs.get_or slots.old.vm slot 0 % 65) 1 ≡ drive + 1) × specs.Hangs slots.old.state slots.new.state drive)
     }
     ensures over { result < 4 → specs.Cleared slots.old.line slots.new.line result }
-    ensures anew { result < 4 → slots.new.state ≡ specs.set slots.old.state result 0 }
+    ensures anew { result < 4 → specs.Is slots.old.state result 1 × (slots.new.state ≡ specs.set slots.old.state result 0) }
 {
     let drive = drive_of(hw, slots.vm[slot as usize]);
     if drive >= DRIVES || slots.busy[slot as usize] != 1 || !past(hw, slots.since[slot as usize], 30000)

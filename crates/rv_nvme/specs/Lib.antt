@@ -342,6 +342,16 @@ Started old new drive = (new ≡ old) ⊎ (Is old drive 0 × ((new ≡ set old d
 abbrev pub Hangs : List ℕ → List ℕ → ℕ → Type 0
 Hangs old new drive = Is old drive 1 × (new ≡ set old drive 3)
 
+-- What becomes of the drives' states when slot `slot` is given to its drive, which `place` has: only that drive's state may differ,
+-- and only if it was not used yet. So a hung drive is hung after it.
+abbrev pub Opens : Slots Slate Traffic → Slots Slate Traffic → ℕ → Type 0
+Opens old new slot = (new.state ≡ old.state)
+  ⊎ ((drive : ℕ) × (old.line.place (get_or old.vm slot 0 % 65) 1 ≡ drive + 1) × Started old.state new.state drive)
+
+-- No hung drive is taken for anything else.
+abbrev pub HungStay : List ℕ → List ℕ → Type 0
+HungStay old new = (drive : ℕ) → Is old drive 3 → Is new drive 3
+
 -- What the area's slot asks for is what it may have.
 abbrev pub Ready : Slots Slate Traffic → Type 0
 Ready slots = (get_or slots.kind 31 0 ≡ slots.line.right.kind)
@@ -350,8 +360,8 @@ Ready slots = (get_or slots.kind 31 0 ≡ slots.line.right.kind)
 -- Whose requests the slots have, and what is asked, is what it was.
 abbrev pub SameWanted : Slots Slate Traffic → Slots Slate Traffic → Type 0
 SameWanted old new =
-    new ≡ record old { busy = new.busy; since = new.since; tries = new.tries; said = new.said; part = new.part; on = new.on; state = new.state;
-                       line = new.line; board = new.board }
+    new ≡ record old { busy = new.busy; since = new.since; tries = new.tries; said = new.said; part = new.part; on = new.on; line = new.line;
+                       board = new.board }
 
 -- The same, and no slot is taken that was free, but the area's.
 abbrev pub NoneTaken : Slots Slate Traffic → Slots Slate Traffic → Type 0
@@ -359,6 +369,13 @@ NoneTaken old new = (i : ℕ) → i ≢ 31 → get_or old.busy i 0 ≡ 0 → get
 
 abbrev pub SameAsked : Slots Slate Traffic → Slots Slate Traffic → Type 0
 SameAsked old new = SameWanted old new × NoneTaken old new
+
+-- The same two, but for the drives' states.
+abbrev pub WantedStill : Slots Slate Traffic → Slots Slate Traffic → Type 0
+WantedStill old new = SameWanted (record old { state = new.state }) new
+
+abbrev pub AskedStill : Slots Slate Traffic → Slots Slate Traffic → Type 0
+AskedStill old new = WantedStill old new × NoneTaken old new
 
 -- Whatever a drive has, or has done and nobody looked at, its machine still waits for. The volumes' area's slot is
 -- ratvisor's own. This is the invariant of `Slots`.
