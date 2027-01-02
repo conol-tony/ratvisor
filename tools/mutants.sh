@@ -2306,6 +2306,16 @@ rv_net ¦ six-takes-not-autonomous ¦ at_one(m, at + 2) == 64 && at_one(m, at + 
 rv_net ¦ six-router-stays ¦         link.router_until = 0; ¦         link.router_until = now;
 # The name server is taken from the wrong place of the option.
 rv_net ¦ six-names-place ¦ link.names = at_six(m, at + 8); ¦ link.names = at_six(m, at);
+# ratvisor's own address outside is never known: the shell shows none, and a gateway may have the network outside (ratvisor#2).
+rv_net ¦ outside-address-none ¦     ensures is { result ≡ lease.now.address % 4294967296 }⏎{⏎    address(lease)⏎} ¦     ensures is { result ≡ lease.now.address % 4294967296 }⏎{⏎    0⏎}
+# The IPv6 address outside is never shown.
+rv_net ¦ outside-six-none ¦     address_six(hw, &lease.six)⏎ ¦     Six { high: 0, low: 0 }⏎
+# The IPv6 address outside is kept when no router serves it any more.
+rv_net ¦ outside-six-router-over ¦     if link.until <= now || link.router_until <= now { ¦     if link.until <= now {
+# The IPv6 address outside is kept when its own time is over.
+rv_net ¦ outside-six-time-over ¦     if link.until <= now || link.router_until <= now { ¦     if link.router_until <= now {
+# Outside the proofs: the IPv6 address is asked for as at the start, so its time is never over (the contracts have no clock).
+~rv_net ¦ outside-six-no-clock ¦     served(link, seconds(hw)) ¦     served(link, 0)
 # An option is stepped over by too little.
 rv_net ¦ six-option-step ¦         at += size * 8; ¦         at += size;
 # The headers are written after the machine has got the frame; over IPv6; and for what answers a connection.

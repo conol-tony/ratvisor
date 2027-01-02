@@ -1938,11 +1938,19 @@ fn link_local(high: u64) -> bool
     high / 0x40_0000_0000_0000 == 0x3fa
 }
 
-/// The address outside, or 0 while there is none that a router serves.
+/// The address outside, or 0 while there is none that a router serves. That `now` is the time is not said: the contracts have no
+/// clock.
 fn address_six(hw: &Hw, link: &Link) -> Six
     ensures { (result.high ≡ 0) ⊎ (result ≡ link.now.address) }
+    ensures is { (now : ℕ) × (now < 2 ^ 60) × (result ≡ specs.served link.now now) }
 {
-    let now = seconds(hw);
+    served(link, seconds(hw))
+}
+
+/// The address outside at a time: none once the address's own time or the router's is over.
+fn served(link: &Link, now: u64) -> Six
+    ensures { result ≡ specs.served link.now now }
+{
     if link.until <= now || link.router_until <= now {
         return Six { high: 0, low: 0 };
     }
@@ -2940,6 +2948,7 @@ fn deliver(hw: &mut Hw, layout: &Layout, turns: &mut Turns, vm: u64, from: u64, 
 
 /// The IPv6 address outside, for the shell to show, or 0.
 pub fn outside_six(hw: &Hw, lease: &Lease) -> Six
+    ensures { (now : ℕ) × (now < 2 ^ 60) × (result ≡ specs.served lease.now.six now) }
 {
     address_six(hw, &lease.six)
 }
@@ -3126,9 +3135,11 @@ fn meanwhile(hw: &mut Hw, layout: &Layout, turns: &mut Turns, lease: &mut Lease,
     nothing(true)
 }
 
-/// The address outside, for the shell to show, or 0.
+/// The address outside, or 0 while there is none: for the shell to show, and for what may not be in the network outside
+/// (`rv_switch::edit_gateway`).
 pub fn outside_address(lease: &Lease) -> u64
     ensures { result < 2 ^ 32 }
+    ensures is { result ≡ lease.now.address % 4294967296 }
 {
     address(lease)
 }
