@@ -78,11 +78,13 @@ New, and described in the [README](README.md#a-system-from-an-iso-image):
 
 Nothing that a user sees is different.
 
-- **Whether an NVMe drive is hung is proved now.** Which drive works, did not start, or was told to stop and has not was in a shared word, of which the proofs know nothing. It is in the
-  table of the requests now (`Slots`), so `drive_hung` says yes exactly if it is so, and after each look at the drives no request waits for a hung one.
+- **What ratvisor has written down of each NVMe drive is in the proofs now**: not used yet, works, did not start, or hung, which is told to stop and did not. It was in a shared word, of which the
+  proofs know nothing, and is in the table of the requests now (`Slots`). Proved is that `drive_hung` says yes exactly if the table has the drive as hung; that each step which gives a drive a command, takes an answer
+  or waits for the volumes' area leaves a hung drive hung; and that after each look at the drives no request waits for one. **Not proved** is that a drive that does not stop is written down as hung,
+  which a compiled test shows for one such drive; that a hung one is looked at again; and that a drive that says it has stopped has.
 - **The address outside is the lease's.** `outside_address` only promised a number below 2³², so one that was always 0 would have passed
-  ([#2](https://github.com/conol-tony/ratvisor/issues/2)). For IPv6, `outside_six` has the link's address, or 0 if its time or the router's is over at some time; that this time is now is not proved, as
-  the contracts have no clock.
+  ([#2](https://github.com/conol-tony/ratvisor/issues/2)). For IPv6, `outside_six` is given the time, and is the link's address, or 0 exactly if its time or the router's is over then. That the
+  time that it is given is the time now is not proved, as the contracts have no clock.
 
 ### Microcode
 

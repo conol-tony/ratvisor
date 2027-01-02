@@ -655,10 +655,13 @@ length that were read from the ring (`record`), and the one that reaches the dri
 that does not wait cannot be ended (`Closes`), one that failed is with a drive again or has ended (`part_done`), and what is copied to the machine is no longer than what it asked for. An
 earlier version bounded it by the size of the buffer, so that a machine which changed its request meanwhile could have got what
 another's had left there. Both hold on the path of the volumes too (`volume_take`), and a request to a drive that hangs copies nothing to the
-machine but its status (`hung_take`). Whether a drive is hung, which is that it was told to stop and has not, is part of the same table
-(`state` in `Slots`), and `drive_hung` says yes exactly if the table has it so. It is written when a drive is told to stop (`told_to_stop`), and taken back
-only when the drive has stopped and its queues are cleared (`drive_over`), or when ratvisor ends. After each look at the drives no request in the table waits
-for a hung one (`NoneHung`), and a new request to one leaves the table as it was (`hung` of `drive_take`). For a volume, `VolumeDone` says all of
+machine but its status (`hung_take`). Which drives ratvisor counts as hung, as they were told to stop and did not, is part of the same table
+(`state` in `Slots`), and `drive_hung` says yes exactly if the table has it so. A hung drive stays so until `line_clear` finds that it has stopped
+(`drive_over`), or ratvisor ends. That is proved of each step: one that gives a drive a command (`Opens`), takes an answer (`SameAsked`) or waits for the volumes'
+area (`HungStay`); the functions that put these together do not say it. After each look at the drives no
+request in the table waits for one (`NoneHung`), and a new request to one leaves the table as it was (`hung` of `drive_take`). Not proved is that a
+drive that did not stop is written down as hung: no contract has what a drive says to that. `tools/test-regress.sh` tests it, with a drive that works, leaves a
+request unanswered for 30 s and does not stop. For a volume, `VolumeDone` says all of
 one request from end to end: what the ring had next was asked of the volume that this machine has, for as many bytes as the request
 said; the machine is told that it went well only if the volumes' code said so, and of this request; and it gets at most the bytes that it asked for, and none if
 it failed. `Hung` says of a hung drive that the error is for the request that was taken. Both say it, as
@@ -2481,8 +2484,8 @@ do not. The main gaps:
 - An NVMe drive that neither answers nor stops is not used again until it has stopped. The machines are told that their requests
   failed, those that it had and each new one, but the buffers that it had are kept from any other use, as it may still reach for
   them. Volumes on it cannot be used meanwhile. ratvisor looks again and again whether it has stopped, and then sets it up anew.
-  Proved is that after each look at the drives no request in the table waits for a hung drive. Not proved is that it is looked at
-  again, that each request ends, or that a drive that says it has stopped has.
+  Proved is that after each look at the drives no request in the table waits for a drive that the table has as hung. Not proved is that a drive
+  that does not stop is written down there, which is tested; that it is looked at again; that each request ends; or that a drive that says it has stopped has.
 - With the shell, ratvisor keeps 18 MiB more of memory for itself, for the volumes, also without any.
 - Screen: `rv_screen` shows one console row per `rv_serial::put_text` call and cuts any line longer
   than the screen's columns rather than wrapping it. What appears
